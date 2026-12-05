@@ -1,0 +1,113 @@
+#!/usr/bin/env python3
+"""Exercise Spotify native karaoke transport against local Rx/Xposed fixtures only."""
+import subprocess
+
+from regression_runtime import REPORTS, ROOT, java_tool
+
+work = REPORTS / "karaoke-transport"
+module = ROOT / "spotify-module/src/main/java/dev/ivlyrics/spotify"
+sources = {
+    "de/robv/android/xposed/XC_MethodHook.java": '''package de.robv.android.xposed;
+public class XC_MethodHook {
+ public static final class MethodHookParam {public Object thisObject; public boolean hasThrowable(){return false;}}
+ public static final class Unhook { public void unhook(){} }
+ protected void afterHookedMethod(MethodHookParam p) throws Throwable {}
+}''',
+    "de/robv/android/xposed/XposedBridge.java": '''package de.robv.android.xposed;
+import java.lang.reflect.*; import java.util.*;
+public final class XposedBridge {
+ private static final Map<Class<?>,XC_MethodHook> captures=new HashMap<>();
+ public static Set<XC_MethodHook.Unhook> hookAllConstructors(Class<?> c,XC_MethodHook h){captures.put(c,h);return Set.of(new XC_MethodHook.Unhook());}
+ public static XC_MethodHook.Unhook hookMethod(Member m,XC_MethodHook h){if(m instanceof Constructor<?>)captures.put(m.getDeclaringClass(),h);return new XC_MethodHook.Unhook();}
+ public static void observed(Object value) throws Throwable {
+  XC_MethodHook hook=captures.get(value.getClass()); if(hook==null)throw new AssertionError("missing capture hook "+value.getClass());
+  XC_MethodHook.MethodHookParam p=new XC_MethodHook.MethodHookParam();p.thisObject=value;hook.afterHookedMethod(p);
+ }
+}''',
+    "io/reactivex/rxjava3/functions/Consumer.java": "package io.reactivex.rxjava3.functions; public interface Consumer { void accept(Object value); }",
+    "io/reactivex/rxjava3/disposables/Disposable.java": "package io.reactivex.rxjava3.disposables; public interface Disposable { void dispose(); }",
+    **{f"io/reactivex/rxjava3/core/{kind}.java": f'''package io.reactivex.rxjava3.core;
+import io.reactivex.rxjava3.functions.Consumer; import io.reactivex.rxjava3.disposables.Disposable;
+public final class {kind} {{
+ final byte[] response; public {kind}(byte[] value){{response=value;}}
+ public Disposable subscribe(Consumer ok,Consumer fail){{ok.accept(response);return ()->{{}};}}
+}}''' for kind in ("Single", "Observable")},
+    "com/spotify/esperanto/esperantocosmos/CosmosTransport.java": '''package com.spotify.esperanto.esperantocosmos;
+import java.util.concurrent.LinkedBlockingQueue; import io.reactivex.rxjava3.core.*;
+public final class CosmosTransport {
+ public record Call(String service,String method,byte[] payload) {}
+ public final LinkedBlockingQueue<Call> calls=new LinkedBlockingQueue<>();
+ public byte[] event;
+ public Single callSingle(String svc,String rpc,byte[] data){calls.add(new Call(svc,rpc,data));return new Single(new byte[0]);}
+ public Observable callStream(String svc,String rpc,byte[] data){calls.add(new Call(svc,rpc,data));return new Observable(event);}
+}''',
+    "com/spotify/music/SpotifyApplication.java": "package com.spotify.music; public class SpotifyApplication {}",
+    "p/lqr.java": "package p; public final class lqr {public final kqr fo=new kqr(); public lqr(com.spotify.music.SpotifyApplication app){} }",
+    "p/kqr.java": "package p; public final class kqr {public Object get(){return new ky4();} }",
+    "p/ky4.java": "package p; public final class ky4 {public static boolean v2; public boolean b(){return v2;} }",
+    "dev/ivlyrics/spotify/KaraokeTransportRegression.java": r'''package dev.ivlyrics.spotify;
+import java.io.ByteArrayOutputStream; import java.nio.charset.StandardCharsets; import java.util.Arrays;
+import java.util.concurrent.ArrayBlockingQueue; import java.util.concurrent.TimeUnit;
+import com.spotify.esperanto.esperantocosmos.CosmosTransport; import de.robv.android.xposed.XposedBridge;
+public final class KaraokeTransportRegression {
+ static int checks;
+ static void check(boolean pass,String message){checks++;if(!pass)throw new AssertionError(message);}
+ static CosmosTransport.Call call(CosmosTransport transport,String name,byte... bytes)throws Exception{
+  CosmosTransport.Call call=transport.calls.poll(4,TimeUnit.SECONDS);
+  check(call!=null&&call.service().equals("spotify.karaoke_esperanto.proto.KaraokeService"),"native SingAlong service");
+  check(call.method().equals(name)&&Arrays.equals(call.payload(),bytes),"native "+name+" request bytes");
+  return call;
+ }
+ static void status(CosmosTransport transport,boolean enabled,byte... payload)throws Exception{
+  var outcome=new ArrayBlockingQueue<Boolean>(1);
+  SpotifyKaraokeTransport.postStatus(enabled,new SpotifyKaraokeTransport.Result(){
+   public void onComplete(){outcome.add(true);}public void onError(Throwable ignore){outcome.add(false);}
+  });
+  call(transport,"PostStatus",payload);
+  check(Boolean.TRUE.equals(outcome.poll(4,TimeUnit.SECONDS)),"command acknowledged by host");
+ }
+ public static void main(String[] args)throws Throwable{
+  boolean maskField=Boolean.parseBoolean(args[0]);
+  SpotifyKaraokeTransport.install(KaraokeTransportRegression.class.getClassLoader());
+  CosmosTransport transport=new CosmosTransport();XposedBridge.observed(transport);
+  if(maskField){
+   check(!SpotifyKaraokeTransport.isReady(),"must not guess a rollout setting before host config is captured");
+   XposedBridge.observed(new p.lqr(new com.spotify.music.SpotifyApplication()));
+  }
+  check(SpotifyKaraokeTransport.isReady(),"native transport is captured");
+  status(transport,true);
+  if(maskField){p.ky4.v2=true;status(transport,true,(byte)16,(byte)1);}
+  status(transport,false,(byte)8,(byte)1);
+  byte[] track="spotify:track:0000000000000000000001".getBytes(StandardCharsets.US_ASCII);
+  var event=new ByteArrayOutputStream();event.write(18);event.write(track.length);event.writeBytes(track);
+  transport.event=event.toByteArray();
+  var ready=new ArrayBlockingQueue<String>(1);
+  var subscription=SpotifyKaraokeTransport.subscribeEvents(new SpotifyKaraokeTransport.Events(){
+   public void onEvent(int id,String uri,String error,int code){ready.add(id==0&&code==0?uri:"unexpected event");}
+   public void onError(Throwable error){ready.add("error");}
+  });
+  call(transport,"SubscribeToEvents");
+  check(new String(track,StandardCharsets.US_ASCII).equals(ready.poll(4,TimeUnit.SECONDS)),"native MASK_READY and track URI decode");
+  subscription.dispose();
+  System.out.println("KARAOKE_TRANSPORT_PASSED mask_field="+maskField+" checks="+checks);
+ }
+}''',
+}
+
+for new_schema in (False, True):
+    fixture = work / ("mask-v2" if new_schema else "legacy")
+    request = "com/spotify/karaoke/esperanto/proto/KaraokePostStatusRequest.java"
+    field = "public static final int MASK_VERSION_FIELD_NUMBER=2;" if new_schema else ""
+    provided = {**sources, request: "package com.spotify.karaoke.esperanto.proto; "
+                "public final class KaraokePostStatusRequest {" + field + "}"}
+    fixture.mkdir(parents=True, exist_ok=True)
+    files = []
+    for name, content in provided.items():
+        path = fixture / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content)
+        files.append(path)
+    subprocess.run([java_tool("javac"), "-d", str(fixture), str(module / "SpotifyKaraokeTransport.java"),
+                    *map(str, files)], check=True)
+    subprocess.run([java_tool("java"), "-cp", str(fixture), "dev.ivlyrics.spotify.KaraokeTransportRegression",
+                    str(new_schema).lower()], check=True)

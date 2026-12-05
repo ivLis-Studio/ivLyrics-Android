@@ -15,7 +15,7 @@ Spotify 안에서 ivLyrics 가사를 보고 싶은 분을 위한 LSPosed/LSPatch
 | LSPosed | 루팅과 동작하는 LSPosed 환경, Spotify에 대한 모듈 활성화가 필요합니다. 모듈 APK의 최소 조건은 Android 8.0이며 로더·Spotify 조건이 추가로 적용됩니다. |
 | LSPatch | Android 9 이상, LSPatch 관리자와 패치할 Spotify APK가 필요합니다. 루팅 없이 호스트 APK를 패치하는 방식입니다. |
 
-현재 모듈이 인식하는 Spotify 버전은 **9.1.80.2221 / 9.1.42.2058**뿐입니다. 다른 버전에서는 가사 UI 연결을 적용하지 않습니다. 이 Spotify APK는 ivLyrics 릴리스에 포함되지 않으므로 직접 적법하게 확보해야 합니다. 버전이 일치해도 모든 기기·OS·로더에서의 동작을 보장하지는 않습니다.
+현재 모듈이 인식하는 Spotify 호스트는 **9.2.6.2785 / 9.2.4.2659 / 9.1.80.2221 / 9.1.42.2058**입니다. 9.2.x는 버전 번호와 빌드 번호를 모두 확인합니다. 다른 빌드에는 가사 UI 연결을 적용하지 않습니다. Spotify APK는 ivLyrics 릴리스에 포함되지 않으므로 직접 적법하게 확보해야 합니다. 9.2.x 매핑은 Spotify 서명이 확인된 APK와 테스트에서 검증했으며, 패치한 기기에서의 재생은 아직 확인하지 않았습니다.
 
 실기기 기준 구성은 루팅된 LSPosed입니다. [공식 LSPatch](https://github.com/LSPosed/LSPatch)는 보관 상태인 레거시 프로젝트입니다. 최신 Android나 Spotify와의 호환성을 전제로 설치하지 마세요.
 
@@ -49,12 +49,10 @@ Spotify 안에서 ivLyrics 가사를 보고 싶은 분을 위한 LSPosed/LSPatch
 - 모듈의 설정·캐시·모델은 Spotify 쪽 저장 공간에 보관되며 독립 앱과 자동 공유되지 않습니다.
 - 직접 가진 LRC/TXT 파일은 **설정 → 현재 재생 곡 설정 → 가사 제공자 → 가사 파일 불러오기**에서 현재 곡에 추가할 수 있습니다. 온라인 가사보다 우선 표시되며, 같은 메뉴에서 삭제할 수 있습니다. [파일 형식과 저장 안내](../README.md#내-lrc-파일로-가사-추가하기)를 참고하세요.
 
-### Spotify 9.1.80.2221에서 사용할 수 있는 기능
+### 한 줄 미리보기와 Spotify SingAlong
 
-- 곡 제목 위 한 줄 가사도 ivLyrics를 사용합니다. Spotify의 **Lyrics · On/Off** 설정으로 표시 여부를 바꾸고, 가사를 누르면 전체 가사를 엽니다.
-- 지원 곡의 전체 가사 오른쪽 아래에는 Spotify 기본 SingAlong의 마이크 버튼이 나타납니다. **OFF → LOW → HIGH → OFF**로 바뀌며 화면을 터치하면 나타났다가 3초 뒤 숨습니다. Spotify가 해당 곡을 지원해야 하며 온라인·기기 내 재생·오디오 품질 조건을 따릅니다. LOW 오디오 품질에서는 사용할 수 없습니다. 기능 플래그나 곡 지원 여부를 해제하는 기능은 아닙니다.
-
-이 두 기능을 9.1.42.2058이나 독립 앱에서도 사용할 수 있다는 뜻은 아닙니다.
+- **9.1.80.2221과 지원되는 9.2.x**에서는 제목 위 한 줄 가사를 Spotify의 **Lyrics · On/Off**로 켜고 끌 수 있습니다. 가사를 누르면 ivLyrics 전체 가사가 열립니다. 9.2.x에서는 미리보기가 Spotify의 곡·재생 조건을 따릅니다. 한 줄 미리보기가 없는 곡도 ivLyrics 가사 카드에서 전체 가사를 열 수 있습니다.
+- **9.1.80.2221과 지원되는 9.2.x**에서는 Spotify 기본 SingAlong 마이크 버튼도 연동됩니다. 지원 곡의 전체 가사 오른쪽 아래에서 **OFF → LOW → HIGH → OFF**로 바뀌며 화면을 터치하면 나타났다가 3초 뒤 숨습니다. Spotify가 지원하는 곡과 온라인·기기 내 재생 조건을 따릅니다. LOW 오디오 품질에서는 사용할 수 없으며, 기능 플래그나 곡 지원 여부를 해제하지 않습니다.
 
 ## 업데이트와 문제 해결
 
@@ -79,7 +77,7 @@ Download **`ivLyrics-LSPatch-v<version>.apk`** from the [latest release](https:/
 
 ### Requirements and installation
 
-Only Spotify **9.1.80.2221 / 9.1.42.2058** are recognized. Other versions are left without UI hooks. Obtain a supported Spotify APK lawfully yourself; it is not shipped here. Recognition does not guarantee every device, OS, or loader combination. The physical-device baseline is rooted LSPosed. [Official LSPatch](https://github.com/LSPosed/LSPatch) is archived and is a legacy route, without an assurance of compatibility with current Android or Spotify.
+The module recognizes Spotify **9.2.6.2785 / 9.2.4.2659 / 9.1.80.2221 / 9.1.42.2058**. The 9.2.x profiles check both the version name and build number; unknown builds receive no UI hooks. Obtain a supported Spotify APK lawfully yourself; it is not shipped here. The 9.2.x bindings were checked against Spotify-signed APKs and in tests, but have not been tested in patched playback on a device. The physical-device baseline is rooted LSPosed. [Official LSPatch](https://github.com/LSPosed/LSPatch) is archived and is a legacy route, without an assurance of compatibility with current Android or Spotify.
 
 For **LSPatch** (Android 9+, no root):
 
@@ -103,7 +101,9 @@ Open **Current track settings** or long-press the title/artist area for language
 
 Bing, Google, DeepL, and Local AI are **translation-only**; pronunciation needs a configured AI provider and model. **Move Local AI ahead of online providers to try it first; disable all other online translation providers for local-only lyric translation.** Enabling it alone does not change priority. Local AI needs Android 9+, a 64-bit ARM process, a downloaded model, and enough memory; engine loading may fail under LSPatch or another host configuration. Lyric lookup, downloads, and other online features still use the internet. Module settings, caches, and models are stored within Spotify and are separate from the standalone app.
 
-On **9.1.80.2221**, the lyric preview above the title uses ivLyrics and follows Spotify's **Lyrics · On/Off** option. Tap it for full lyrics. Supported songs can also show Spotify's native SingAlong microphone button at the lower right of full lyrics: **OFF → LOW → HIGH → OFF**. It appears on entry/touch and hides after three idle seconds. Spotify's track support, online mode, local playback, and audio-quality restrictions apply; LOW audio quality is excluded. It does not unlock feature flags or unsupported tracks. These features are not promised for 9.1.42.2058 or the standalone app.
+On **9.1.80.2221 and the supported 9.2.x builds**, the lyric preview above the title uses ivLyrics and follows Spotify's **Lyrics · On/Off** option. Tap it for full lyrics. On 9.2.x, inline playback follows Spotify's existing track and playback eligibility. The ivLyrics card remains available for music tracks without an inline preview.
+
+On **9.1.80.2221 and the supported 9.2.x builds**, Spotify's native SingAlong microphone button is available at the lower right of full lyrics for supported songs: **OFF → LOW → HIGH → OFF**. It appears on entry/touch and hides after three idle seconds. Spotify's track support, online mode, local playback, and audio-quality restrictions apply; LOW audio quality is excluded. It does not unlock feature flags or unsupported tracks.
 
 To use your own LRC/TXT file, open **Settings → Current track settings → Lyrics Providers → Import lyrics file**. It takes priority over online lyrics and can be removed in the same menu. See the [file format and storage guide](../README_EN.md#add-lyrics-from-your-own-lrc-file); module imports are stored inside Spotify, separately from the standalone app.
 
@@ -122,7 +122,7 @@ Both products use `:shared` for lyrics, ivSync, translation, caching, and render
 
 Music tracks get at most one lyrics card, including when Spotify omits its lyrics card or reports no lyrics. Episodes and podcast-embedded tracks stay excluded.
 
-On 9.1.80.2221, the inline preview shares the card's lyrics/translations, merges simultaneous vocals into one row, follows ivLyrics alignment, and scrolls long rows with playback timing. The native Lyrics On/Off menu remains available without Spotify-hosted lyrics and preserves its saved state. Canvas/video-player restrictions still apply; DJ/automix music can show the preview while DJ speech stays hidden. The Now Playing audio/video switch is hidden. See [INLINE_MAPPING.md](INLINE_MAPPING.md) for native menu gates and regression coverage.
+The inline preview shares the card's lyrics/translations, merges simultaneous vocals into one row, follows ivLyrics alignment, and scrolls long rows with playback timing. The native Lyrics On/Off menu preserves its saved state. Canvas/playback restrictions still apply; mixing alone does not hide the preview, while DJ speech stays hidden. On 9.1.80.2221 only, the menu remains available without Spotify-hosted lyrics and the Now Playing audio/video switch is hidden. See [INLINE_MAPPING.md](INLINE_MAPPING.md) for native gates and regression coverage.
 
 The SingAlong button is beside the full-page provider credits. It stays hidden while eligibility is being checked or when the track is unsupported, and follows Spotify's native feature requirements.
 

@@ -4,12 +4,17 @@ import android.app.Application;
 import android.app.Instrumentation;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.PackageInfo;
 import android.media.session.MediaSession;
+import android.os.Build;
 import android.util.Log;
+import java.lang.reflect.Field;
+import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import de.robv.android.xposed.IXposedHookLoadPackage;
 import de.robv.android.xposed.IXposedHookZygoteInit;
 import de.robv.android.xposed.XC_MethodHook;
@@ -24,7 +29,6 @@ import kr.ivlis.ivlyricsandroid.SpotifyMetadataBridge;
 public final class SpotifyXposedHooks implements IXposedHookLoadPackage, IXposedHookZygoteInit {
     private static final String TAG = "ivLyricsLSPatch";
     private static final String HOST = "com.spotify.music";
-    private static final String FULLSCREEN = "com.spotify.lyrics.fullscreenview.page.LyricsFullscreenPageActivity";
     private static volatile boolean installed;
     private static String modulePath;
 
@@ -43,23 +47,21 @@ public final class SpotifyXposedHooks implements IXposedHookLoadPackage, IXposed
                 synchronized (SpotifyXposedHooks.class) {
                     if (installed) return;
                     try {
-                        String version = context.getPackageManager().getPackageInfo(HOST, 0).versionName;
-                        boolean oldVersion;
-                        if ("9.1.80.2221".equals(version)) oldVersion = false;
-                        else if ("9.1.42.2058".equals(version)) oldVersion = true;
-                        else {
-                            Log.e(TAG, "Unsupported Spotify version; UI hooks not installed");
+                        PackageInfo host = context.getPackageManager().getPackageInfo(HOST, 0);
+                        long versionCode = Build.VERSION.SDK_INT >= 28 ? host.getLongVersionCode() : host.versionCode;
+                        SpotifyHostProfile profile = SpotifyHostProfile.forVersion(host.versionName, versionCode);
+                        if (profile == null) {
+                            Log.e(TAG, "Unsupported Spotify version " + host.versionName + " (" + versionCode + ")");
                             return;
                         }
                         ContextBridge.initialize(modulePath);
-                        SpotifyKaraokeTransport.install(loader);
-                        SpotifyKaraokePlayback.install(loader, oldVersion);
                         SpotifyLyricsHost.install();
                         SpotifyWebViewSupport.install();
                         IvLyricsBridge.initialize(context);
-                        installHooks(loader, oldVersion);
+                        installCoreHooks(loader, profile);
                         installed = true;
-                        Log.i(TAG, "Native lyrics hooks installed for Spotify " + version);
+                        Log.i(TAG, "Native lyrics hooks installed for Spotify " + host.versionName);
+                        installExtras(loader, profile);
                     } catch (Throwable error) {
                         failure("INSTALL", error);
                     }
@@ -69,78 +71,128 @@ public final class SpotifyXposedHooks implements IXposedHookLoadPackage, IXposed
         Log.i(TAG, "Module loaded for Spotify main process");
     }
 
-    private static void installHooks(ClassLoader loader, boolean oldVersion) throws ReflectiveOperationException {
-        List<XC_MethodHook.Unhook> installedHooks = new ArrayList<>();
-        boolean committed = false;
-        try {
-        Class<?> cardOwner = Class.forName(oldVersion ? "p.zt01" : "p.g5a0", false, loader);
-        Class<?> composer = Class.forName(oldVersion ? "p.gge" : "p.ryz", false, loader);
+    private static Method cardRenderer(ClassLoader loader, SpotifyHostProfile profile) throws ReflectiveOperationException {
+        SpotifyHostProfile.Card mapping = profile.card;
+        Class<?> cardOwner = SpotifyHostProfile.type(loader, mapping.rendererOwner());
+        Class<?> composer = SpotifyHostProfile.type(loader, profile.compose.composer());
+        int index = mapping.composerIndex();
         Method cardRenderer = null;
         for (Method method : cardOwner.getDeclaredMethods()) {
             Class<?>[] types = method.getParameterTypes();
-            if (method.getName().equals(oldVersion ? "b" : "a") && Modifier.isStatic(method.getModifiers()) &&
-                method.getReturnType() == void.class && types.length == 10 && types[8] == composer && types[9] == int.class) {
+            if (method.getName().equals(mapping.rendererMethod()) && Modifier.isStatic(method.getModifiers()) &&
+                method.getReturnType() == void.class && types.length == index + 2
+                && types[index] == composer && types[index + 1] == int.class) {
                 if (cardRenderer != null) throw new NoSuchMethodException("Ambiguous native lyrics card renderer");
                 cardRenderer = method;
             }
         }
         if (cardRenderer == null) throw new NoSuchMethodException("Native lyrics card renderer not found");
-        installedHooks.add(XposedBridge.hookMethod(cardRenderer, new XC_MethodHook() {
-            @Override protected void beforeHookedMethod(MethodHookParam param) {
-                try {
-                    ComposeAdapter.renderCard(param.args[8]);
-                    param.setResult(null);
-                } catch (Throwable error) { failure("CARD_RENDER", error); }
-            }
-        }));
+        return cardRenderer;
+    }
 
-        Class<?> trackType = Class.forName("com.spotify.player.model.ContextTrack", false, loader);
-        Class<?> availabilityOwner = Class.forName(oldVersion ? "p.pf30" : "p.yca0", false, loader);
-        Method availability = oldVersion ? availabilityOwner.getDeclaredMethod("a", trackType)
-            : availabilityOwner.getDeclaredMethod("d", trackType, String.class);
+    private static void installCoreHooks(ClassLoader loader, SpotifyHostProfile profile) throws ReflectiveOperationException {
+        SpotifyHostProfile.Card mapping = profile.card;
+        Method renderer = cardRenderer(loader, profile);
+        ComposeAdapter.AndroidView cardView = ComposeAdapter.cardView(loader, profile.compose);
+        ComposeAdapter.Availability card = new ComposeAdapter.Availability(loader, mapping);
+        Class<?> availabilityOwner = SpotifyHostProfile.type(loader, mapping.availabilityOwner());
+        Field branch = mapping.availabilityBranch() == null ? null : availabilityOwner.getField(mapping.availabilityBranch());
+        Method availability = branch == null ? availabilityOwner.getDeclaredMethod(mapping.availabilityMethod(), card.track, String.class)
+                : availabilityOwner.getDeclaredMethod(mapping.availabilityMethod(), card.track);
         if (!availability.getReturnType().getName().equals("io.reactivex.rxjava3.core.Maybe")) {
             throw new NoSuchMethodException("Native lyrics availability return type changed");
         }
-        installedHooks.add(XposedBridge.hookMethod(availability, new XC_MethodHook() {
-            @Override protected void beforeHookedMethod(MethodHookParam param) {
-                SpotifyKaraokeEligibility.onCardProvider(param.thisObject, param.args[0]);
-                SpotifyMetadataBridge.onContextTrack(param.args[0]);
-                Object replacement = ComposeAdapter.cardAvailability(param.thisObject, param.args[0]);
-                if (replacement != null) param.setResult(replacement);
-            }
-        }));
-
-        // Keep the host's registered component and Android lifecycle. Only the instantiated
-        // Activity implementation changes; SpotifyLyricsActivity supplies its own wrapped resources.
-        installedHooks.add(XposedHelpers.findAndHookMethod(Instrumentation.class, "newActivity", ClassLoader.class,
-            String.class, Intent.class, new XC_MethodHook() {
+        SpotifyHostProfile.type(loader, ContextBridge.HOST_LYRICS_ACTIVITY);
+        List<XC_MethodHook.Unhook> hooks = new ArrayList<>();
+        try {
+            hooks.add(XposedBridge.hookMethod(renderer, new XC_MethodHook() {
                 @Override protected void beforeHookedMethod(MethodHookParam param) {
-                    if (!FULLSCREEN.equals(param.args[1])) return;
-                    Intent intent = (Intent) param.args[2];
-                    intent.putExtra(IvLyricsBridge.EXTRA_EMBEDDED_MODE, true);
-                    intent.putExtra(BaseLyricsActivity.EXTRA_OPEN_LYRICS_PAGE, true);
-                    param.setResult(new SpotifyLyricsActivity());
-                    Log.i(TAG, "Native full lyrics component replaced with SpotifyLyricsActivity");
+                    try {
+                        cardView.render(param.args[mapping.composerIndex()]);
+                        param.setResult(null);
+                    } catch (InvocationTargetException error) {
+                        // AndroidView entered Compose: the native body cannot reuse that composer.
+                        param.setThrowable(error.getCause() == null ? error : error.getCause());
+                        failure("CARD_RENDER", error);
+                    } catch (ReflectiveOperationException | RuntimeException error) { failure("CARD_BINDING", error); }
+                }
+            }));
+            hooks.add(XposedBridge.hookMethod(availability, new XC_MethodHook() {
+                @Override protected void beforeHookedMethod(MethodHookParam param) {
+                    try {
+                        if (branch != null && branch.getInt(param.thisObject) != 0) return;
+                        Object track = param.args[0];
+                        if (profile.supportsSingAlong()) {
+                            SpotifyKaraokeEligibility.onCardProvider(param.thisObject, track);
+                        }
+                        String uri = card.uri(track);
+                        Map<String, String> metadata = card.metadata(track);
+                        SpotifyMetadataBridge.onContextTrack(uri, metadata);
+                        Object replacement = ComposeAdapter.createSongCard(card, uri, metadata);
+                        param.setResult(replacement == null ? card.empty : card.maybeJust.newInstance(replacement));
+                    } catch (ReflectiveOperationException | RuntimeException error) { failure("CARD_AVAILABILITY", error); }
                 }
             }));
 
-        installedHooks.addAll(XposedBridge.hookAllConstructors(MediaSession.class, new XC_MethodHook() {
-            @Override protected void afterHookedMethod(MethodHookParam param) {
-                if (param.hasThrowable()) return;
-                // Public MediaSession constructors begin with (Context, String tag).
-                if (param.args.length < 2 || !(param.args[0] instanceof Context)
-                        || !(param.args[1] instanceof String)) return;
-                try { ComposeAdapter.onMediaSession((MediaSession) param.thisObject, (String) param.args[1]); }
-                catch (Throwable error) { failure("MEDIA_SESSION", error); }
-            }
-        }));
+            // Keep the host component and Android lifecycle, substituting only its implementation.
+            hooks.add(XposedHelpers.findAndHookMethod(Instrumentation.class, "newActivity", ClassLoader.class,
+                String.class, Intent.class, new XC_MethodHook() {
+                    @Override protected void beforeHookedMethod(MethodHookParam param) {
+                        if (!ContextBridge.HOST_LYRICS_ACTIVITY.equals(param.args[1])) return;
+                        Intent intent = (Intent) param.args[2];
+                        intent.putExtra(IvLyricsBridge.EXTRA_EMBEDDED_MODE, true);
+                        intent.putExtra(BaseLyricsActivity.EXTRA_OPEN_LYRICS_PAGE, true);
+                        param.setResult(new SpotifyLyricsActivity());
+                        Log.i(TAG, "Native full lyrics component replaced with SpotifyLyricsActivity");
+                    }
+                }));
 
+            hooks.addAll(XposedBridge.hookAllConstructors(MediaSession.class, new XC_MethodHook() {
+                @Override protected void afterHookedMethod(MethodHookParam param) {
+                    if (param.hasThrowable()) return;
+                    // Public MediaSession constructors begin with (Context, String tag).
+                    if (param.args.length < 2 || !(param.args[0] instanceof Context)
+                            || !(param.args[1] instanceof String)) return;
+                    try { ComposeAdapter.onMediaSession((MediaSession) param.thisObject, (String) param.args[1]); }
+                    catch (RuntimeException error) { failure("MEDIA_SESSION", error); }
+                }
+            }));
+            hooks.add(SpotifyLyricsCardPresence.install(loader, mapping, card));
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError error) {
+            unhook(hooks);
+            throw error;
+        }
+    }
+
+    private static void installExtras(ClassLoader loader, SpotifyHostProfile profile) {
+        optional("TRACK_METADATA", hooks -> hookMetadataParsers(loader, hooks));
+        if (profile.order != null) optional("CARD_ORDER", hooks -> hooks.add(SpotifyLyricsOrder.install(loader, profile)));
+        if (profile.inline != null) optional("INLINE", hooks -> SpotifyInlineLyrics.install(loader, profile, hooks));
+        if (profile.supportsSingAlong()) optional("KARAOKE", hooks -> {
+            SpotifyKaraokeTransport.install(loader);
+            SpotifyKaraokePlayback.install(loader, profile);
+            Class<?> provider = SpotifyHostProfile.type(loader, profile.card.availabilityOwner());
+            hooks.addAll(XposedBridge.hookAllConstructors(provider, new XC_MethodHook() {
+                @Override protected void afterHookedMethod(MethodHookParam param) {
+                    if (!param.hasThrowable()) SpotifyKaraokeEligibility.onCardProvider(param.thisObject, null);
+                }
+            }));
+        });
+        // These unrelated, optional features still use the 9.1.80-only bindings.
+        if (profile == SpotifyHostProfile.V9_1_80) {
+            optional("METADATA_CLIENT", hooks -> hookMetadataClient(loader, hooks));
+            optional("VIDEO_BUTTON", hooks -> hooks.addAll(SpotifyVideoButton.install(loader)));
+        }
+    }
+
+    private static void hookMetadataParsers(ClassLoader loader, List<XC_MethodHook.Unhook> hooks)
+            throws ReflectiveOperationException {
         int parserHooks = 0;
         for (String name : new String[]{"com.spotify.metadata.classic.proto.Metadata$Track", "com.spotify.metadata.proto.Metadata$Track"}) {
             Class<?> type = Class.forName(name, false, loader);
             for (Method method : type.getDeclaredMethods()) {
                 if (Modifier.isStatic(method.getModifiers()) && method.getReturnType() == type && method.getParameterTypes().length == 1) {
-                    installedHooks.add(XposedBridge.hookMethod(method, new XC_MethodHook() {
+                    hooks.add(XposedBridge.hookMethod(method, new XC_MethodHook() {
                         @Override protected void afterHookedMethod(MethodHookParam param) {
                             if (!param.hasThrowable()) SpotifyMetadataBridge.onTrackMetadata(param.getResult());
                         }
@@ -154,46 +206,49 @@ public final class SpotifyXposedHooks implements IXposedHookLoadPackage, IXposed
         for (Method method : batch.getDeclaredMethods()) {
             if (Modifier.isStatic(method.getModifiers()) && method.getReturnType() == batch &&
                 method.getParameterTypes().length == 1 && method.getParameterTypes()[0] == byte[].class) {
-                installedHooks.add(XposedBridge.hookMethod(method, new XC_MethodHook() {
+                hooks.add(XposedBridge.hookMethod(method, new XC_MethodHook() {
                     @Override protected void afterHookedMethod(MethodHookParam param) {
                         if (!param.hasThrowable()) SpotifyMetadataBridge.onMetadataBatch(param.getResult());
                     }
                 }));
             }
         }
-        if (!oldVersion) {
-            Class<?> metadataClient = Class.forName("p.w1x", false, loader);
-            installedHooks.addAll(XposedBridge.hookAllConstructors(metadataClient, new XC_MethodHook() {
-                @Override protected void afterHookedMethod(MethodHookParam param) {
-                    if (!param.hasThrowable()) SpotifyMetadataBridge.onMetadataClient(param.thisObject);
-                }
-            }));
-            // Also observe existing instances if dependency construction predates Application.attach.
-            installedHooks.add(XposedHelpers.findAndHookMethod(metadataClient, "b",
-                Class.forName("p.yh", false, loader), new XC_MethodHook() {
-                    @Override protected void beforeHookedMethod(MethodHookParam param) {
-                        SpotifyMetadataBridge.onMetadataClient(param.thisObject);
-                    }
-                }));
-        }
-        installedHooks.add(SpotifyLyricsCardPresence.install(loader, oldVersion));
-        if (!oldVersion) {
-            // The native server can omit the card entirely; capture its repository independently.
-            installedHooks.addAll(XposedBridge.hookAllConstructors(availabilityOwner, new XC_MethodHook() {
-                @Override protected void afterHookedMethod(MethodHookParam param) {
-                    if (!param.hasThrowable()) SpotifyKaraokeEligibility.onCardProvider(param.thisObject, null);
-                }
-            }));
-        }
-        if (!oldVersion) installedHooks.add(SpotifyLyricsOrder.install(loader));
-        if (!oldVersion) installedHooks.addAll(SpotifyInlineLyrics.install(loader));
-        if (!oldVersion) installedHooks.addAll(SpotifyVideoButton.install(loader));
-        committed = true;
-        } finally {
-            if (!committed) {
-                for (XC_MethodHook.Unhook hook : installedHooks) hook.unhook();
+    }
+
+    private static void hookMetadataClient(ClassLoader loader, List<XC_MethodHook.Unhook> hooks)
+            throws ReflectiveOperationException {
+        Class<?> client = SpotifyHostProfile.type(loader, "p.w1x");
+        Method request = client.getDeclaredMethod("b", SpotifyHostProfile.type(loader, "p.yh"));
+        hooks.addAll(XposedBridge.hookAllConstructors(client, new XC_MethodHook() {
+            @Override protected void afterHookedMethod(MethodHookParam param) {
+                if (!param.hasThrowable()) SpotifyMetadataBridge.onMetadataClient(param.thisObject);
             }
+        }));
+        // Observe instances constructed before Application.attach as well.
+        hooks.add(XposedBridge.hookMethod(request, new XC_MethodHook() {
+            @Override protected void beforeHookedMethod(MethodHookParam param) {
+                SpotifyMetadataBridge.onMetadataClient(param.thisObject);
+            }
+        }));
+    }
+
+    @FunctionalInterface
+    private interface HookGroup {
+        void install(List<XC_MethodHook.Unhook> hooks) throws ReflectiveOperationException;
+    }
+
+    private static void optional(String stage, HookGroup group) {
+        List<XC_MethodHook.Unhook> hooks = new ArrayList<>();
+        try {
+            group.install(hooks);
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError error) {
+            unhook(hooks);
+            failure(stage, error);
         }
+    }
+
+    private static void unhook(List<XC_MethodHook.Unhook> hooks) {
+        for (int i = hooks.size() - 1; i >= 0; i--) hooks.get(i).unhook();
     }
 
     private static void failure(String stage, Throwable error) {

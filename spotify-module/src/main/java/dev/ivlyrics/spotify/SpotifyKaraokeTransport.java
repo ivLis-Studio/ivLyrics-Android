@@ -1,5 +1,7 @@
 package dev.ivlyrics.spotify;
 
+import java.lang.reflect.Constructor;
+import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
 import java.nio.charset.StandardCharsets;
@@ -60,6 +62,7 @@ public final class SpotifyKaraokeTransport {
             // Calls also reveal an instance whose constructor ran before Application.attach.
             hooks.add(XposedBridge.hookMethod(candidate.callSingle, capture));
             hooks.add(XposedBridge.hookMethod(candidate.callStream, capture));
+            if (candidate.maskVersion != null) hooks.add(candidate.maskVersion.hookProvider());
             binding = candidate;
         } catch (Throwable ignored) {
             for (XC_MethodHook.Unhook hook : hooks) {
@@ -68,21 +71,22 @@ public final class SpotifyKaraokeTransport {
         }
     }
 
-    /** Transport presence only, not account/track eligibility or native mask readiness. */
+    /** The transport and any host configuration it needs are available. */
     public static boolean isReady() {
         Binding current = binding;
-        return current != null && current.transport != null;
+        return current != null && current.transport != null
+                && (current.maskVersion == null || current.maskVersion.provider != null);
     }
 
     public static Subscription subscribeEvents(Events events) {
         Objects.requireNonNull(events, "events");
-        return start("SubscribeToEvents", EMPTY, null, events);
+        return start("SubscribeToEvents", EMPTY, false, null, events);
     }
 
     public static Subscription postStatus(boolean enabled, Result result) {
         Objects.requireNonNull(result, "result");
         // Proto3 enum field 1: ENABLED=0 (the default), DISABLED=1.
-        return start("PostStatus", enabled ? EMPTY : new byte[]{8, 1}, result, null);
+        return start("PostStatus", enabled ? EMPTY : new byte[]{8, 1}, enabled, result, null);
     }
 
     public static Subscription setVolume(float volume, Result result) {
@@ -96,10 +100,11 @@ public final class SpotifyKaraokeTransport {
         // Protobuf float field 1, fixed32 in little-endian order.
         byte[] payload = new byte[]{13, (byte) bits, (byte) (bits >>> 8),
                 (byte) (bits >>> 16), (byte) (bits >>> 24)};
-        return start("PostVocalVolume", payload, result, null);
+        return start("PostVocalVolume", payload, false, result, null);
     }
 
-    private static Subscription start(String method, byte[] payload, Result result, Events events) {
+    private static Subscription start(String method, byte[] payload, boolean enabling,
+            Result result, Events events) {
         Pending pending = new Pending(result, events);
         WORKER.execute(() -> {
             if (pending.closed.get()) return;
@@ -111,8 +116,13 @@ public final class SpotifyKaraokeTransport {
             }
             try {
                 pending.owner = current;
+                byte[] request = payload;
+                if (enabling && current.maskVersion != null && current.maskVersion.usesV2()) {
+                    // Proto3 enum field 2: V1=0 (omitted), V2=1.
+                    request = new byte[]{16, 1};
+                }
                 Object source = (events == null ? current.callSingle : current.callStream)
-                        .invoke(transport, SERVICE, method, payload);
+                        .invoke(transport, SERVICE, method, request);
                 if (pending.closed.get()) return;
                 Object success = consumer(current, value -> pending.accept(value));
                 Object failure = consumer(current, value -> pending.fail("Spotify karaoke service request failed"));
@@ -153,6 +163,7 @@ public final class SpotifyKaraokeTransport {
         final Method subscribeSingle;
         final Method subscribeStream;
         final Method dispose;
+        final MaskVersion maskVersion;
         volatile Object transport;
 
         Binding(ClassLoader loader) throws ReflectiveOperationException {
@@ -170,6 +181,56 @@ public final class SpotifyKaraokeTransport {
             subscribeSingle = single.getMethod("subscribe", consumer, consumer);
             subscribeStream = observable.getMethod("subscribe", consumer, consumer);
             dispose = disposable.getMethod("dispose");
+            maskVersion = MaskVersion.bind(loader);
+        }
+    }
+
+    private static final class MaskVersion {
+        final Constructor<?> graphConstructor;
+        final Field providerField;
+        final Method getConfig;
+        final Method isV2;
+        volatile Object provider;
+
+        static MaskVersion bind(ClassLoader loader) throws ReflectiveOperationException {
+            try {
+                Class.forName("com.spotify.karaoke.esperanto.proto.KaraokePostStatusRequest", false, loader)
+                        .getField("MASK_VERSION_FIELD_NUMBER");
+            } catch (ClassNotFoundException | NoSuchFieldException ignored) {
+                return null;
+            }
+            return new MaskVersion(loader);
+        }
+
+        private MaskVersion(ClassLoader loader) throws ReflectiveOperationException {
+            // 9.2.6.2785: the SingAlong service's config supplier delegates to this graph provider.
+            Class<?> graph = Class.forName("p.lqr", false, loader);
+            Class<?> app = Class.forName("com.spotify.music.SpotifyApplication", false, loader);
+            Class<?> providerType = Class.forName("p.kqr", false, loader);
+            Class<?> config = Class.forName("p.ky4", false, loader);
+            graphConstructor = graph.getConstructor(app);
+            providerField = graph.getField("fo");
+            getConfig = providerType.getMethod("get");
+            isV2 = config.getMethod("b");
+            if (providerField.getType() != providerType || isV2.getReturnType() != boolean.class) {
+                throw new NoSuchMethodException("Unsupported Spotify karaoke mask configuration");
+            }
+        }
+
+        XC_MethodHook.Unhook hookProvider() {
+            return XposedBridge.hookMethod(graphConstructor, new XC_MethodHook() {
+                @Override protected void afterHookedMethod(MethodHookParam param) {
+                    if (param.hasThrowable()) return;
+                    try { provider = providerField.get(param.thisObject); }
+                    catch (IllegalAccessException ignored) { }
+                }
+            });
+        }
+
+        boolean usesV2() throws ReflectiveOperationException {
+            Object current = provider;
+            if (current == null) throw new IllegalStateException("Spotify karaoke mask configuration is unavailable");
+            return (boolean) isV2.invoke(getConfig.invoke(current));
         }
     }
 

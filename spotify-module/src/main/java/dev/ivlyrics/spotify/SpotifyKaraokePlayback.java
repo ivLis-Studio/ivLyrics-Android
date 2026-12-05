@@ -2,6 +2,8 @@ package dev.ivlyrics.spotify;
 
 import android.media.session.MediaController;
 import android.media.session.MediaSession;
+import android.media.session.PlaybackState;
+import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.util.Log;
@@ -15,18 +17,20 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import de.robv.android.xposed.XC_MethodHook;
 import de.robv.android.xposed.XposedBridge;
 
-/** Read-only Spotify 9.1.80 playback gates for its native karaoke service. */
+/** Read-only Spotify playback gates for its native karaoke service. */
 public final class SpotifyKaraokePlayback {
     public interface Listener {
         void onPlayback(boolean known, boolean allowed, String reason);
     }
 
     private static final String TAG = "ivLyricsKaraoke";
+    private static final String OFFLINE_EXTRA = "com.spotify.music.extra.OFFLINE_MODE";
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
     private static final Object LOCK = new Object();
     private static final AtomicBoolean QUEUED = new AtomicBoolean();
     private static boolean attempted;
     private static boolean supported;
+    private static volatile boolean useSessionOffline;
     private static boolean offlineKnown;
     private static boolean offline;
     private static boolean qualityKnown;
@@ -38,6 +42,8 @@ public final class SpotifyKaraokePlayback {
     // MediaController registration and listener ownership are confined to the main thread.
     private static MediaController controller;
     private static MediaController.Callback controllerCallback;
+    private static Boolean offlineFromSession;
+    private static Boolean offlineFromPlayback;
     private static Listener listener;
     private static Listener deliveredListener;
     private static String deliveredReason;
@@ -47,20 +53,23 @@ public final class SpotifyKaraokePlayback {
     private SpotifyKaraokePlayback() { }
 
     /** Compatibility failure is isolated from the lyrics UI; no host values are replaced. */
-    public static synchronized void install(ClassLoader loader, boolean oldVersion) {
+    static synchronized void install(ClassLoader loader, SpotifyHostProfile profile) {
+        if (!profile.supportsSingAlong()) return;
         synchronized (LOCK) {
             if (attempted) return;
             attempted = true;
         }
         List<XC_MethodHook.Unhook> hooks = new ArrayList<>();
         try {
-            if (oldVersion) return;
-            Binding mapping = new Binding(loader);
-            hooks.addAll(XposedBridge.hookAllConstructors(mapping.settings, new XC_MethodHook() {
-                @Override protected void afterHookedMethod(MethodHookParam param) {
-                    if (!param.hasThrowable()) mapping.readSettings(param.thisObject);
-                }
-            }));
+            boolean sessionOffline = profile != SpotifyHostProfile.V9_1_80;
+            Binding mapping = new Binding(loader, sessionOffline);
+            if (mapping.offlineField != null) {
+                hooks.addAll(XposedBridge.hookAllConstructors(mapping.offlineField.getDeclaringClass(), new XC_MethodHook() {
+                    @Override protected void afterHookedMethod(MethodHookParam param) {
+                        if (!param.hasThrowable()) mapping.readSettings(param.thisObject);
+                    }
+                }));
+            }
             hooks.addAll(XposedBridge.hookAllConstructors(mapping.playerState, new XC_MethodHook() {
                 @Override protected void afterHookedMethod(MethodHookParam param) {
                     if (!param.hasThrowable()) mapping.readQuality(param.thisObject, null);
@@ -72,7 +81,10 @@ public final class SpotifyKaraokePlayback {
                     if (!param.hasThrowable()) mapping.readQuality(param.thisObject, param.getResult());
                 }
             }));
-            synchronized (LOCK) { supported = true; }
+            synchronized (LOCK) {
+                useSessionOffline = sessionOffline;
+                supported = true;
+            }
         } catch (Throwable ignored) {
             for (XC_MethodHook.Unhook hook : hooks) {
                 try { hook.unhook(); } catch (Throwable ignoredUnhook) { }
@@ -122,6 +134,18 @@ public final class SpotifyKaraokePlayback {
                 if (controller == owner && controllerCallback == this) updateRoute(info);
             }
 
+            @Override public void onExtrasChanged(Bundle extras) {
+                if (!useSessionOffline || controller != owner || controllerCallback != this) return;
+                offlineFromSession = readOffline(extras);
+                deliverOfflineFromController();
+            }
+
+            @Override public void onPlaybackStateChanged(PlaybackState state) {
+                if (!useSessionOffline || controller != owner || controllerCallback != this) return;
+                offlineFromPlayback = readOffline(state == null ? null : state.getExtras());
+                deliverOfflineFromController();
+            }
+
             @Override public void onSessionDestroyed() {
                 if (controller != owner || controllerCallback != this) return;
                 detachController();
@@ -132,6 +156,17 @@ public final class SpotifyKaraokePlayback {
         try {
             controllerCallback = callback;
             owner.registerCallback(callback, MAIN);
+            if (useSessionOffline) {
+                // Spotify publishes OfflineMode in session extras or its PlaybackState,
+                // depending on which MediaSession implementation the device is using.
+                try { offlineFromSession = readOffline(owner.getExtras()); }
+                catch (RuntimeException ignored) { offlineFromSession = null; }
+                try {
+                    PlaybackState state = owner.getPlaybackState();
+                    offlineFromPlayback = readOffline(state == null ? null : state.getExtras());
+                } catch (RuntimeException ignored) { offlineFromPlayback = null; }
+                deliverOfflineFromController();
+            }
         } catch (Throwable ignored) {
             controllerCallback = null;
             updateRoute(null);
@@ -143,6 +178,33 @@ public final class SpotifyKaraokePlayback {
             try { controller.unregisterCallback(controllerCallback); } catch (Throwable ignored) { }
         }
         controllerCallback = null;
+        if (useSessionOffline) {
+            offlineFromSession = null;
+            offlineFromPlayback = null;
+            setOffline(null);
+        }
+    }
+
+    private static Boolean readOffline(Bundle extras) {
+        try {
+            Object value = extras == null ? null : extras.get(OFFLINE_EXTRA);
+            return value instanceof Boolean ? (Boolean) value : null;
+        } catch (RuntimeException ignored) { return null; }
+    }
+
+    private static void deliverOfflineFromController() {
+        setOffline(offlineFromSession != null ? offlineFromSession : offlineFromPlayback);
+    }
+
+    private static void setOffline(Boolean value) {
+        boolean known = value != null;
+        boolean isOffline = Boolean.TRUE.equals(value);
+        synchronized (LOCK) {
+            if (offlineKnown == known && offline == isOffline) return;
+            offlineKnown = known;
+            offline = isOffline;
+        }
+        scheduleDelivery();
     }
 
     private static void refreshRoute() {
@@ -197,7 +259,6 @@ public final class SpotifyKaraokePlayback {
     }
 
     private static final class Binding {
-        final Class<?> settings;
         final Class<?> playerState;
         final Field offlineField;
         final Field qualityField;
@@ -213,20 +274,28 @@ public final class SpotifyKaraokePlayback {
         boolean decodedKnown;
         boolean decodedLow;
 
-        Binding(ClassLoader loader) throws ReflectiveOperationException {
-            settings = Class.forName("p.xky0", false, loader);
+        Binding(ClassLoader loader, boolean sessionOffline) throws ReflectiveOperationException {
             playerState = Class.forName("com.spotify.player.model.AutoValue_PlayerState", false, loader);
-            offlineField = settings.getDeclaredField("a");
-            if (offlineField.getType() != boolean.class) throw new NoSuchFieldException("offline");
+            offlineField = sessionOffline ? null : Class.forName("p.xky0", false, loader).getDeclaredField("a");
+            if (offlineField != null) {
+                if (offlineField.getType() != boolean.class) throw new NoSuchFieldException("offline");
+                offlineField.setAccessible(true);
+            }
             qualityField = playerState.getDeclaredField("playbackQuality");
             timestampField = playerState.getDeclaredField("timestamp");
             qualityGetter = playerState.getDeclaredMethod("playbackQuality");
-            Class<?> optional = Class.forName("p.pgk0", false, loader);
+            // Guava Optional changes its obfuscated class name in every Spotify build.
+            // Resolve the checked c()/b() pair on this host's declared return type.
+            Class<?> optional = qualityGetter.getReturnType();
             optionalPresent = optional.getMethod("c");
             optionalGet = optional.getMethod("b");
             bitrateLevel = Class.forName("com.spotify.player.model.PlaybackQuality", false, loader)
                     .getMethod("bitrateLevel");
-            offlineField.setAccessible(true);
+            if (qualityField.getType() != optional || timestampField.getType() != long.class
+                    || optionalPresent.getReturnType() != boolean.class || optionalGet.getReturnType() != Object.class
+                    || !bitrateLevel.getReturnType().isEnum()) {
+                throw new NoSuchMethodException("Unexpected native playback-quality shape");
+            }
             qualityField.setAccessible(true);
             timestampField.setAccessible(true);
             qualityGetter.setAccessible(true);
@@ -234,22 +303,15 @@ public final class SpotifyKaraokePlayback {
 
         void readSettings(Object value) {
             try {
-                boolean next = offlineField.getBoolean(value);
-                synchronized (LOCK) {
-                    if (offlineKnown && offline == next) return;
-                    offlineKnown = true;
-                    offline = next;
-                }
-                scheduleDelivery();
+                setOffline(offlineField.getBoolean(value));
             } catch (Throwable ignored) {
+                setOffline(null);
                 synchronized (LOCK) {
-                    offlineKnown = false;
                     if (!settingsFailed) {
                         settingsFailed = true;
                         Log.w(TAG, "Playback offline state unavailable");
                     }
                 }
-                scheduleDelivery();
             }
         }
 

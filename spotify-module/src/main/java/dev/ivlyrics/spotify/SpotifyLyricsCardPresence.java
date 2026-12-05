@@ -4,9 +4,11 @@ import android.util.Log;
 import java.lang.reflect.Constructor;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
 import de.robv.android.xposed.XC_MethodHook;
 import de.robv.android.xposed.XposedBridge;
+import kr.ivlis.ivlyricsandroid.SpotifyMetadataBridge;
 
 /** Restores a song card when Spotify's server omits lyrics from the scroll sections. */
 final class SpotifyLyricsCardPresence {
@@ -14,15 +16,15 @@ final class SpotifyLyricsCardPresence {
 
     private SpotifyLyricsCardPresence() {}
 
-    static XC_MethodHook.Unhook install(ClassLoader loader, boolean oldVersion) throws ReflectiveOperationException {
-        Class<?> track = Class.forName("com.spotify.player.model.ContextTrack", false, loader);
-        Class<?> section = Class.forName(oldVersion ? "p.kca0" : "p.dvi0", false, loader);
-        Class<?> lyrics = Class.forName(oldVersion ? "p.uba0" : "p.iui0", false, loader);
-        Class<?> event = Class.forName(oldVersion ? "p.skr" : "p.mdw", false, loader);
-        Constructor<?> ready = oldVersion
-                ? event.getDeclaredConstructor(track, String.class, List.class)
-                : event.getDeclaredConstructor(track, String.class, List.class,
-                        List.class, Class.forName("p.mk61", false, loader));
+    static XC_MethodHook.Unhook install(ClassLoader loader, SpotifyHostProfile.Card mapping,
+                                       ComposeAdapter.Availability card) throws ReflectiveOperationException {
+        Class<?> section = SpotifyHostProfile.type(loader, mapping.sectionType());
+        Class<?> lyrics = card.cardType;
+        Class<?> event = SpotifyHostProfile.type(loader, mapping.readyEvent());
+        Constructor<?> ready = mapping.readyAuxiliary() == null
+                ? event.getDeclaredConstructor(card.track, String.class, List.class)
+                : event.getDeclaredConstructor(card.track, String.class, List.class, List.class,
+                        SpotifyHostProfile.type(loader, mapping.readyAuxiliary()));
         if (!section.isAssignableFrom(lyrics)) {
             throw new NoSuchMethodException("Native Now Playing section shape changed");
         }
@@ -36,10 +38,13 @@ final class SpotifyLyricsCardPresence {
                     if (!section.isInstance(value) || lyrics.isInstance(value)) return;
                 }
                 try {
-                    Object card = ComposeAdapter.createSongCard(oldVersion, param.args[0]);
-                    List<?> result = withLyricsIfMissing(original, lyrics, card);
+                    String uri = card.uri(param.args[0]);
+                    Map<String, String> metadata = card.metadata(param.args[0]);
+                    Object candidate = ComposeAdapter.createSongCard(card, uri, metadata);
+                    List<?> result = withLyricsIfMissing(original, lyrics, candidate);
                     if (result == original) return;
                     param.args[2] = result;
+                    SpotifyMetadataBridge.onContextTrack(uri, metadata);
                     if (REPORTED.compareAndSet(false, true)) {
                         Log.i("ivLyricsLSPatch", "Restored ivLyrics card omitted from native scroll sections");
                     }

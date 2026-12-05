@@ -26,7 +26,7 @@ source = ROOT / "spotify-module/src/main/java/dev/ivlyrics/spotify/SpotifyLyrics
 method = declaration(source.read_text(), "static List<?> withLyricsIfMissing(")
 adapter = source.with_name("ComposeAdapter.java")
 adapter_methods = [declaration(adapter.read_text(), signature) for signature in (
-    "static Object createSongCard(boolean oldVersion, Object track)",
+    "static Object createSongCard(Availability current, String uri, Map<String, String> metadata)",
     "private static String value(Map<String, String> metadata, String key)",
 )]
 work = REPORTS / "card-presence"
@@ -59,18 +59,15 @@ test.write_text("import java.util.*;\nimport java.lang.reflect.*;\npublic final 
         public SongCard(Model model) { this.model = model; }
     }
     private static final class Availability {
-        final Method uri = Track.class.getMethod("uri");
-        final Method metadata = Track.class.getMethod("metadata");
         final Object emptyLyrics = new Object();
         final Constructor<?> model = Model.class.getConstructor(Object.class, String.class,
                 String.class, String.class, String.class, String.class);
         final Constructor<?> card = SongCard.class.getConstructor(Model.class);
         Availability() throws ReflectiveOperationException { }
     }
-    private static Availability availabilityFor(boolean oldVersion, Object track)
-            throws ReflectiveOperationException {
+    private static Object cardFor(Availability binding, Track track) throws ReflectiveOperationException {
         // Substitute reflection bindings only; song eligibility runs production code unchanged.
-        return new Availability();
+        return createSongCard(binding, track.uri(), track.metadata());
     }
 
     private void check(String label, boolean condition) {
@@ -114,40 +111,36 @@ test.write_text("import java.util.*;\nimport java.lang.reflect.*;\npublic final 
                 withLyricsIfMissing(source, LyricsCard.class, null) == source);
     }
     private void songEligibility() throws ReflectiveOperationException {
-        for (boolean oldVersion : new boolean[]{false, true}) {
-            for (String hasLyrics : new String[]{null, "false", "true"}) {
-                Map<String, String> metadata = new HashMap<>();
-                metadata.put("title", "Synthetic song");
-                metadata.put("artist_name", "Fixture artist");
-                metadata.put("image_url", "fixture:image");
-                if (hasLyrics != null) metadata.put("has_lyrics", hasLyrics);
-                String label = "song eligibility, oldVersion=" + oldVersion + ", has_lyrics=" + hasLyrics;
-                Track track = new Track("spotify:track:synthetic-song", metadata);
-                Object candidate = createSongCard(oldVersion, track);
-                check(label + " produces a song card independently", candidate instanceof SongCard);
-                Model model = ((SongCard) candidate).model;
-                check(label + " uses the event track URI", track.uri.equals(model.uri));
-                check(label + " preserves title", "Synthetic song".equals(model.title));
-                check(label + " preserves artist", "Fixture artist".equals(model.artist));
-                check(label + " preserves image", "fixture:image".equals(model.image));
-                List<?> result = withLyricsIfMissing(Collections.emptyList(), LyricsCard.class, candidate);
-                check(label + " restores an absent server card", result.size() == 1 && result.get(0) == candidate);
-                for (String uri : new String[]{null, "", "spotify:episode:synthetic-episode",
-                        "spotify:ad:synthetic-ad", "spotify:local:synthetic-local"}) {
-                    check(label + " rejects non-song URI " + uri,
-                            createSongCard(oldVersion, new Track(uri, metadata)) == null);
-                }
-                metadata.put("parent_episode_uri", "spotify:episode:synthetic-parent");
-                check(label + " rejects episode-backed track",
-                        createSongCard(oldVersion, new Track(track.uri, metadata)) == null);
+        Availability binding = new Availability();
+        for (String hasLyrics : new String[]{null, "false", "true"}) {
+            Map<String, String> metadata = new HashMap<>();
+            metadata.put("title", "Synthetic song");
+            metadata.put("artist_name", "Fixture artist");
+            metadata.put("image_url", "fixture:image");
+            if (hasLyrics != null) metadata.put("has_lyrics", hasLyrics);
+            String label = "song eligibility, has_lyrics=" + hasLyrics;
+            Track track = new Track("spotify:track:synthetic-song", metadata);
+            Object candidate = cardFor(binding, track);
+            check(label + " produces a song card independently", candidate instanceof SongCard);
+            Model model = ((SongCard) candidate).model;
+            check(label + " uses the event track URI", track.uri.equals(model.uri));
+            check(label + " preserves title", "Synthetic song".equals(model.title));
+            check(label + " preserves artist", "Fixture artist".equals(model.artist));
+            check(label + " preserves image", "fixture:image".equals(model.image));
+            List<?> result = withLyricsIfMissing(Collections.emptyList(), LyricsCard.class, candidate);
+            check(label + " restores an absent server card", result.size() == 1 && result.get(0) == candidate);
+            for (String uri : new String[]{null, "", "spotify:episode:synthetic-episode",
+                    "spotify:ad:synthetic-ad", "spotify:local:synthetic-local"}) {
+                check(label + " rejects non-song URI " + uri, cardFor(binding, new Track(uri, metadata)) == null);
             }
-            SongCard sparse = (SongCard) createSongCard(oldVersion,
-                    new Track("spotify:track:next-song", Collections.emptyMap()));
-            check("metadata defaults do not hide eligible song", sparse != null);
-            check("new event never uses previous URI", "spotify:track:next-song".equals(sparse.model.uri));
-            check("missing metadata defaults to empty strings", sparse.model.title.isEmpty()
-                    && sparse.model.artist.isEmpty() && sparse.model.image.isEmpty());
+            metadata.put("parent_episode_uri", "spotify:episode:synthetic-parent");
+            check(label + " rejects episode-backed track", cardFor(binding, new Track(track.uri, metadata)) == null);
         }
+        SongCard sparse = (SongCard) cardFor(binding, new Track("spotify:track:next-song", Collections.emptyMap()));
+        check("metadata defaults do not hide eligible song", sparse != null);
+        check("new event never uses previous URI", "spotify:track:next-song".equals(sparse.model.uri));
+        check("missing metadata defaults to empty strings", sparse.model.title.isEmpty()
+                && sparse.model.artist.isEmpty() && sparse.model.image.isEmpty());
     }
     private void run() throws ReflectiveOperationException {
         Object live = new LiveEvent();

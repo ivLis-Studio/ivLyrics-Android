@@ -9,17 +9,17 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import de.robv.android.xposed.XC_MethodHook;
 import de.robv.android.xposed.XposedBridge;
 
-/** Keeps ivLyrics first among Spotify 9.1.80.2221's native Now Playing scroll cards. */
+/** Keeps ivLyrics first among native Now Playing scroll cards. */
 final class SpotifyLyricsOrder {
     private static final AtomicBoolean REPORTED = new AtomicBoolean();
 
     private SpotifyLyricsOrder() {}
 
-    static XC_MethodHook.Unhook install(ClassLoader loader) throws ReflectiveOperationException {
-        Class<?> owner = Class.forName("p.ivi0", false, loader);
-        Class<?> state = Class.forName("p.gx21", false, loader);
-        Class<?> section = Class.forName("p.dvi0", false, loader);
-        Class<?> lyrics = Class.forName("p.iui0", false, loader);
+    static XC_MethodHook.Unhook install(ClassLoader loader, SpotifyHostProfile profile) throws ReflectiveOperationException {
+        Class<?> owner = SpotifyHostProfile.type(loader, profile.order.owner());
+        Class<?> state = SpotifyHostProfile.type(loader, profile.order.state());
+        Class<?> section = SpotifyHostProfile.type(loader, profile.card.sectionType());
+        Class<?> lyrics = SpotifyHostProfile.type(loader, profile.card.section());
         Method filter = owner.getDeclaredMethod("c", state, Set.class);
         if (!Modifier.isStatic(filter.getModifiers()) || filter.getReturnType() != ArrayList.class
                 || !state.isInterface() || !section.isInterface() || !section.isAssignableFrom(lyrics)) {

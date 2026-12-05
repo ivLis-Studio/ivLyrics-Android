@@ -18,7 +18,7 @@ import de.robv.android.xposed.XC_MethodHook;
 import de.robv.android.xposed.XposedBridge;
 import kr.ivlis.ivlyricsandroid.IvLyricsBridge;
 
-/** Supplies Spotify 9.1.80's Now Playing lyric line and its existing visibility option. */
+/** Supplies Spotify's Now Playing lyric line and follows the host's existing visibility option. */
 final class SpotifyInlineLyrics {
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
     private static final List<WeakReference<InlineHost>> HOSTS = new ArrayList<>();
@@ -38,105 +38,98 @@ final class SpotifyInlineLyrics {
 
     private SpotifyInlineLyrics() {}
 
-    static List<XC_MethodHook.Unhook> install(ClassLoader loader) {
-        List<XC_MethodHook.Unhook> hooks = new ArrayList<>();
-        try {
-            Class<?> renderer = Class.forName("p.nba0", false, loader);
-            Class<?> visibility = Class.forName("p.cp5", false, loader);
-            Class<?> availability = Class.forName("p.jm7", false, loader);
-            Class<?> model = Class.forName("p.lba0", false, loader);
-            Class<?> composer = Class.forName("p.ryz", false, loader);
-            Object unit = Class.forName("p.x181", true, loader).getField("a").get(null);
-            Field renderBranch = intField(renderer, "a");
-            Field visibilityBranch = intField(visibility, "a");
-            Field playbackBranch = intField(availability, "a");
-            Field layoutBlocked = booleanField(visibility, "b");
-            Field preferenceEnabled = booleanField(visibility, "c");
-            Field playbackAvailable = booleanField(visibility, "d");
-            Field mixingBlocked = booleanField(visibility, "e");
-            Field automobileDevice = booleanField(availability, "b");
-            Field automobileException = booleanField(availability, "d");
-            Field videoPlayerMode = booleanField(availability, "c");
-            Method render = renderer.getDeclaredMethod("c1", Object.class, Object.class,
-                    Object.class, Object.class, Object.class);
-            Method visibilityUpdate = visibility.getDeclaredMethod("invokeSuspend", Object.class);
-            Method availabilityUpdate = availability.getDeclaredMethod("invokeSuspend", Object.class);
-
-            // jm7 case 1 combines native lyric presence with automobile/video-player restrictions.
-            // b is Connect AUTOMOBILE, d allows that device, c is track_player=video.
-            // This result also feeds the Lyrics On/Off menu. Observing it without replacing
-            // the native lyric check leaves the option absent on songs resolved by ivLyrics.
-            hooks.add(XposedBridge.hookMethod(availabilityUpdate, new XC_MethodHook() {
-                @Override protected void afterHookedMethod(MethodHookParam param) throws IllegalAccessException {
-                    if (param.hasThrowable() || playbackBranch.getInt(param.thisObject) != 1) return;
-                    automobileActive = automobileDevice.getBoolean(param.thisObject);
-                    automobileAllowed = automobileException.getBoolean(param.thisObject);
-                    videoPlayerBlocked = videoPlayerMode.getBoolean(param.thisObject);
-                    nativePlaybackAllows = Gates.playbackAllows(automobileActive, automobileAllowed, videoPlayerBlocked);
-                    param.setResult(nativePlaybackAllows);
-                    playbackObserved = true;
-                    updateHosts();
-                }
-            }));
-            // cp5 case 2 observes the existing key_lyrics_on_npv_visible setting, canvas
-            // visibility and mixing transitions. DJ/automix is a playback mode, not a
-            // reason to hide song lyrics; the shared preview excludes DJ speech itself.
-            hooks.add(XposedBridge.hookMethod(visibilityUpdate, new XC_MethodHook() {
-                @Override protected void afterHookedMethod(MethodHookParam param) throws IllegalAccessException {
-                    if (param.hasThrowable() || visibilityBranch.getInt(param.thisObject) != 2) return;
-                    userEnabled = preferenceEnabled.getBoolean(param.thisObject);
-                    canvasBlocked = layoutBlocked.getBoolean(param.thisObject);
-                    mixingActive = mixingBlocked.getBoolean(param.thisObject);
-                    nativeLayoutAllows = Gates.layoutAllows(canvasBlocked, mixingActive);
-                    param.setResult(Gates.show(nativeLayoutAllows,
-                            playbackAvailable.getBoolean(param.thisObject), userEnabled));
-                    visibilityObserved = true;
-                    updateHosts();
-                }
-            }));
-            hooks.addAll(SpotifyInlineLyricsMenu.install(loader));
-            hooks.add(XposedBridge.hookMethod(render, new XC_MethodHook() {
-                @Override protected void beforeHookedMethod(MethodHookParam param) throws IllegalAccessException {
-                    if (renderBranch.getInt(param.thisObject) != 0 || !model.isInstance(param.args[1])
-                            || !composer.isInstance(param.args[3])) return;
-                    if (!rendererObserved) { rendererObserved = true; updateHosts(); }
-                    try {
-                        ComposeAdapter.prepareInline(param.args[3]);
-                    } catch (ReflectiveOperationException | RuntimeException error) {
-                        Log.e("ivLyricsInline", "Inline mappings unavailable before composition", error);
-                        return;
-                    }
-                    // AndroidView opens Compose groups. Once entered, never run the native
-                    // body against that partially advanced composer on an invocation failure.
-                    param.setResult(unit);
-                    try {
-                        ComposeAdapter.renderInline(param.args[3]);
-                    } catch (ReflectiveOperationException | RuntimeException error) {
-                        Throwable cause = error instanceof InvocationTargetException
-                                && error.getCause() != null ? error.getCause() : error;
-                        Log.e("ivLyricsInline", "Native inline composition failed", cause);
-                        param.setThrowable(cause);
-                    }
-                }
-            }));
-            Log.i("ivLyricsInline", "Now Playing inline lyrics hooks installed");
-            return hooks;
-        } catch (ReflectiveOperationException | RuntimeException error) {
-            for (XC_MethodHook.Unhook hook : hooks) hook.unhook();
-            Log.e("ivLyricsInline", "Inline hooks unavailable: " + error.getClass().getSimpleName());
-            return new ArrayList<>();
+    static void install(ClassLoader loader, SpotifyHostProfile profile, List<XC_MethodHook.Unhook> hooks)
+            throws ReflectiveOperationException {
+        SpotifyHostProfile.Inline mapping = profile.inline;
+        Class<?> renderer = SpotifyHostProfile.type(loader, mapping.rendererOwner());
+        Class<?> visibility = SpotifyHostProfile.type(loader, mapping.visibilityOwner());
+        Class<?> model = SpotifyHostProfile.type(loader, mapping.model());
+        Class<?> composer = SpotifyHostProfile.type(loader, profile.compose.composer());
+        Object unit = SpotifyHostProfile.type(loader, mapping.unit()).getField("a").get(null);
+        Field renderBranch = field(renderer, "a", mapping.rendererBranchType());
+        Field visibilityBranch = field(visibility, "a", mapping.rendererBranchType());
+        Field layoutBlocked = field(visibility, "b", boolean.class);
+        Field preferenceEnabled = field(visibility, "c", boolean.class);
+        Field playbackAvailable = field(visibility, "d", boolean.class);
+        Field mixingBlocked = field(visibility, "e", boolean.class);
+        Method render = renderer.getDeclaredMethod(mapping.rendererMethod(), Object.class, Object.class,
+                Object.class, Object.class, Object.class);
+        Method visibilityUpdate = visibility.getDeclaredMethod("invokeSuspend", Object.class);
+        if (render.getReturnType() != Object.class || visibilityUpdate.getReturnType() != Object.class || unit == null) {
+            throw new NoSuchMethodException("Native inline lyrics shape changed");
         }
+        ComposeAdapter.AndroidView inlineView = ComposeAdapter.inlineView(loader, profile);
+        boolean legacy = profile == SpotifyHostProfile.V9_1_80;
+        if (legacy) {
+            hookLegacyPlayback(loader, hooks);
+            hooks.addAll(SpotifyInlineLyricsMenu.install(loader));
+        }
+        hooks.add(XposedBridge.hookMethod(visibilityUpdate, new XC_MethodHook() {
+            @Override protected void afterHookedMethod(MethodHookParam param) throws IllegalAccessException {
+                if (param.hasThrowable() || !(param.getResult() instanceof Boolean)
+                        || visibilityBranch.getInt(param.thisObject) != mapping.visibilityBranch()) return;
+                userEnabled = preferenceEnabled.getBoolean(param.thisObject);
+                canvasBlocked = layoutBlocked.getBoolean(param.thisObject);
+                mixingActive = mixingBlocked.getBoolean(param.thisObject);
+                nativeLayoutAllows = Gates.layoutAllows(canvasBlocked, mixingActive);
+                boolean allowed = playbackAvailable.getBoolean(param.thisObject);
+                if (!legacy) {
+                    // Newer hosts share availability with video reporting and the Lyrics menu.
+                    // Leave those checks intact and only adjust the inline layout's mixing gate.
+                    nativePlaybackAllows = allowed;
+                    playbackObserved = true;
+                }
+                param.setResult(Gates.show(nativeLayoutAllows, allowed, userEnabled));
+                visibilityObserved = true;
+                updateHosts();
+            }
+        }));
+        hooks.add(XposedBridge.hookMethod(render, new XC_MethodHook() {
+            @Override protected void beforeHookedMethod(MethodHookParam param) throws IllegalAccessException {
+                if (renderBranch.getInt(param.thisObject) != mapping.rendererBranch() || !model.isInstance(param.args[1])
+                        || !composer.isInstance(param.args[3])) return;
+                if (!rendererObserved) { rendererObserved = true; updateHosts(); }
+                try {
+                    inlineView.render(param.args[3]);
+                    param.setResult(unit);
+                } catch (InvocationTargetException error) {
+                    // AndroidView entered Compose; do not advance the same composer a second time.
+                    Throwable cause = error.getCause() == null ? error : error.getCause();
+                    param.setThrowable(cause);
+                    Log.e("ivLyricsInline", "Native inline composition failed", cause);
+                } catch (ReflectiveOperationException | RuntimeException error) {
+                    Log.e("ivLyricsInline", "Inline mapping failed before composition", error);
+                }
+            }
+        }));
+        Log.i("ivLyricsInline", "Now Playing inline lyrics hooks installed");
     }
 
-    private static Field intField(Class<?> type, String name) throws ReflectiveOperationException {
-        Field field = type.getField(name);
-        if (field.getType() != int.class) throw new NoSuchFieldException(name);
-        return field;
+    private static void hookLegacyPlayback(ClassLoader loader, List<XC_MethodHook.Unhook> hooks)
+            throws ReflectiveOperationException {
+        Class<?> availability = SpotifyHostProfile.type(loader, "p.jm7");
+        Field branch = field(availability, "a", int.class);
+        Field automobileDevice = field(availability, "b", boolean.class);
+        Field automobileException = field(availability, "d", boolean.class);
+        Field videoPlayerMode = field(availability, "c", boolean.class);
+        // 9.1.80's lyrics gate has no video-reporting side effect and can ignore native lyric presence.
+        hooks.add(XposedBridge.hookMethod(availability.getDeclaredMethod("invokeSuspend", Object.class), new XC_MethodHook() {
+            @Override protected void afterHookedMethod(MethodHookParam param) throws IllegalAccessException {
+                if (param.hasThrowable() || !(param.getResult() instanceof Boolean) || branch.getInt(param.thisObject) != 1) return;
+                automobileActive = automobileDevice.getBoolean(param.thisObject);
+                automobileAllowed = automobileException.getBoolean(param.thisObject);
+                videoPlayerBlocked = videoPlayerMode.getBoolean(param.thisObject);
+                nativePlaybackAllows = Gates.playbackAllows(automobileActive, automobileAllowed, videoPlayerBlocked);
+                param.setResult(nativePlaybackAllows);
+                playbackObserved = true;
+                updateHosts();
+            }
+        }));
     }
 
-    private static Field booleanField(Class<?> type, String name) throws ReflectiveOperationException {
+    private static Field field(Class<?> type, String name, Class<?> expected) throws ReflectiveOperationException {
         Field field = type.getField(name);
-        if (field.getType() != boolean.class) throw new NoSuchFieldException(name);
+        if (field.getType() != expected) throw new NoSuchFieldException(name);
         return field;
     }
 

@@ -224,8 +224,9 @@ resume.
 This exercises the page logic only, not Android touch dispatch or device timing.
 
 The inline hook regression runs production Xposed callbacks against synthetic
-Spotify 9.1.80 class shapes, including both upstream menu availability checks,
-DJ/mixing, saved visibility preferences, video restrictions, and menu-scope cleanup.
+Spotify 9.1.80 and 9.2.x class shapes. It checks the legacy menu gates and their
+scope cleanup, both new AndroidView bindings, build selection, saved preference,
+mixing, and native playback restrictions. It does not launch the Spotify APK.
 The inline lifecycle regression executes the production preview render/update methods
 against synthetic playback and view collaborators. It checks restoration after DJ
 speech, missing metadata, and toggling the preview, including loading and no-lyrics
@@ -298,6 +299,10 @@ checks song eligibility with synthetic reflection bindings: Spotify's `has_lyric
 flag does not affect song cards, and episode-backed tracks and other non-song URIs
 remain excluded. It requires only a JDK and does not simulate Android hooks or
 claim that device rendering passed.
+
+The module hook-cache regression also checks SingAlong playback gating on 9.2.4 and 9.2.6
+fixtures, including offline changes from the MediaSession and PlaybackState, Spotify Connect,
+LOW quality, missing state, and callbacks from replaced media sessions.
 
 The karaoke-controller regression runs the production module controller with
 deterministic scheduling and synthetic Spotify collaborators. It checks native

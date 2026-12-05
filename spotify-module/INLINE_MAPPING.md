@@ -1,4 +1,23 @@
-# Spotify 9.1.80.2221 inline lyrics mapping
+# Spotify lyrics UI mapping
+
+## Spotify 9.2.4.2659 and 9.2.6.2785
+
+Checked against Spotify-signed APKs on 2026-12-05. These are static APK checks, not patched-device playback tests.
+
+| Version | Android build | APK SHA-256 |
+| --- | ---: | --- |
+| 9.2.4.2659 | 148916405 | `d8d18386b3a02db6530264b8cb981e42692603898d91a9b1ac65f4b1d3fad840` |
+| 9.2.6.2785 | 149179431 | `c046380c5cf0c069cd6ac13e645b99bd808ca59996c07ba3559762b217e465de` |
+
+In both builds the card renderer has 11 arguments and the AndroidView interop takes the declared Composer interface, not its runtime implementation. The card provider and scroll-sections-ready event continue to supply a card for eligible music tracks even without native lyrics. The full-page Activity, playback MediaSession tag and passive metadata parsers still match. Class names and signatures are maintained in [SpotifyHostProfile.java](src/main/java/dev/ivlyrics/spotify/SpotifyHostProfile.java).
+
+The inline renderer consumes an empty model safely. Its presentation callback respects the saved Lyrics On/Off setting, Canvas, and the native playback gate; mixing alone does not suppress lyrics. The 9.2.x playback-availability flow also feeds native video behavior. Do not replace it with the legacy availability hook or override the native Lyrics menu gate on these builds. Tracks without native inline availability still have the card and full page. Active TrackV4 lookup and video-switch hiding retain their 9.1.80-specific bindings only.
+
+SingAlong reads Spotify's own per-song support and its playback gates. On 9.2.x, the captured Spotify MediaSession publishes its boolean offline setting as the `com.spotify.music.extra.OFFLINE_MODE` extra, either on the session or the PlaybackState. Audio quality still comes from native PlayerState (with a distinct Optional class per build) and playback must be local. Missing playback state does not permit activation.
+
+The native lookup reuses the Spotify lyrics repository and the current native playback ID. It requires Spotify's vocal-removal and Sing flags, a matching song, and a positive synced-lyrics capability. On 9.2.6 Spotify also selects the mask version from its native configuration; the module reads the same selector. In all versions the control waits for both a successful enable acknowledgement and the native `MASK_READY` event before changing volume.
+
+## Spotify 9.1.80.2221
 
 Verified against the locally saved host APK on 2026-09-07. Its manifest contains
 version `9.1.80.2221`; SHA-256:

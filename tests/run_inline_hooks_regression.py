@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
-"""Exercise production Xposed inline hooks against synthetic Spotify 9.1.80 host shapes."""
+"""Exercise production Xposed inline hooks against synthetic Spotify host shapes."""
+from pathlib import Path
 import subprocess
-from regression_runtime import ROOT, REPORTS, java_tool
+from tempfile import TemporaryDirectory
+from regression_runtime import ROOT, java_tool
 
-work = REPORTS / "inline-hooks"
-work.mkdir(parents=True, exist_ok=True)
 files = {
-"android/content/Context.java": 'package android.content; public class Context {}',
+"android/content/Context.java": 'package android.content; public class Context { public String getPackageName(){return "com.spotify.music";} }',
+"android/app/Activity.java": 'package android.app; public class Activity { public void finish(){} }',
+"android/media/session/MediaSession.java": 'package android.media.session; public class MediaSession {}',
 "android/os/Looper.java": 'package android.os; public class Looper { public static Looper getMainLooper(){return new Looper();} }',
 "android/os/Handler.java": 'package android.os; public class Handler { public Handler(Looper l){} public void post(Runnable r){r.run();} }',
 "android/util/Log.java": 'package android.util; public class Log { public static int d(String t,String s){return 0;} public static int i(String t,String s){return 0;} public static int e(String t,String s){return 0;} public static int e(String t,String s,Throwable e){return 0;} }',
@@ -23,9 +25,24 @@ public class ViewGroup extends View { public final List<View> children=new Array
  public void addView(View v,LayoutParams p){children.add(v);} public void removeView(View v){children.remove(v);} public void removeAllViews(){children.clear();}
 }''',
 "android/widget/FrameLayout.java": 'package android.widget; public class FrameLayout extends android.view.ViewGroup { public FrameLayout(android.content.Context c){super(c);} }',
-"kr/ivlis/ivlyricsandroid/IvLyricsBridge.java": 'package kr.ivlis.ivlyricsandroid; public class IvLyricsBridge { public static android.view.View createInlinePreview(android.content.Context c){return new android.view.View(c);} }',
-"dev/ivlyrics/spotify/ComposeAdapter.java": '''package dev.ivlyrics.spotify; public class ComposeAdapter {
- static int renders; static void prepareInline(Object c) throws ReflectiveOperationException {} public static void renderInline(Object c) throws ReflectiveOperationException {renders++;}
+"kr/ivlis/ivlyricsandroid/IvLyricsBridge.java": '''package kr.ivlis.ivlyricsandroid;
+import android.app.Activity; import android.content.Context; import android.media.session.MediaSession; import android.view.View;
+public class IvLyricsBridge {
+ public static void initialize(Context c){} public static void onMediaSession(MediaSession s){} public static void openLyrics(Activity a){}
+ public static View createPreview(Context c){return new View(c);}
+ public static View createInlinePreview(Context c){return new View(c);}
+}''',
+"kr/ivlis/ivlyricsandroid/SpotifyMetadataBridge.java": 'package kr.ivlis.ivlyricsandroid; public class SpotifyMetadataBridge { public static void onMediaSession(android.media.session.MediaSession s){} }',
+"dev/ivlyrics/spotify/SpotifyKaraokePlayback.java": 'package dev.ivlyrics.spotify; class SpotifyKaraokePlayback { static void onMediaSession(android.media.session.MediaSession s){} }',
+"p/AndroidViewFixture.java": '''package p; import android.view.View;
+public class AndroidViewFixture {
+ public static int renders; public static Object composer; public static View view;
+ public static void record(Object current, View created, String modifier, Object update, int flags, int defaults) {
+  if (!modifier.equals("empty,width,padding") || update != null || flags != 0 || defaults != 4) {
+   throw new AssertionError("unexpected inline AndroidView arguments");
+  }
+  renders++; composer=current; view=created;
+ }
 }''',
 "de/robv/android/xposed/XC_MethodHook.java": '''package de.robv.android.xposed;
 public class XC_MethodHook {
@@ -40,6 +57,7 @@ import java.lang.reflect.*; import java.util.*;
 public class XposedBridge {
  private static final Map<Method,XC_MethodHook> hooks=new HashMap<>();
  public static XC_MethodHook.Unhook hookMethod(Member m,XC_MethodHook h){hooks.put((Method)m,h);return h.new Unhook();}
+ public static boolean isHooked(Method m){return hooks.containsKey(m);}
  public interface Body {Object run() throws Throwable;}
  public static Object call(Method m,Object owner,Object[] args,Body body) throws Throwable {
   XC_MethodHook h=hooks.get(m); XC_MethodHook.MethodHookParam p=new XC_MethodHook.MethodHookParam(); p.thisObject=owner;p.args=args;
@@ -53,11 +71,6 @@ public class ContextTrack {private final String uri; private final Map<String,St
  public ContextTrack(String u,Map<String,String> m){uri=u;metadata=m;} public String uri(){return uri;} public Map<String,String> metadata(){return metadata;}
 }''',
 "p/jm7.java": 'package p; public class jm7 {public int a;public boolean b,c,d;public Object invokeSuspend(Object x){return false;}}',
-"p/cp5.java": 'package p; public class cp5 {public int a;public boolean b,c,d,e;public Object invokeSuspend(Object x){return false;}}',
-"p/nba0.java": 'package p; public class nba0 {public int a;public Object c1(Object a,Object b,Object c,Object d,Object e){return null;}}',
-"p/lba0.java": 'package p; public class lba0 {}',
-"p/ryz.java": 'package p; public class ryz {}',
-"p/x181.java": 'package p; public class x181 {public static final Object a=new Object();}',
 "p/b9p0.java": 'package p; public class b9p0 {public Object apply(Object x){return null;}}',
 "p/d2w0.java": 'package p; public class d2w0 {public static boolean e(com.spotify.player.model.ContextTrack t){return false;}}',
 "dev/ivlyrics/spotify/InlineHooksRegression.java": r'''package dev.ivlyrics.spotify;
@@ -71,9 +84,34 @@ public class InlineHooksRegression {
  static Object allow(ContextTrack t)throws Throwable{return XposedBridge.call(trackGate,null,new Object[]{t},()->Boolean.parseBoolean(t.metadata().get("has_lyrics")));}
  static Object menuFor(ContextTrack t)throws Throwable{return call(menu,new p.b9p0(),()->allow(t));}
  public static void main(String[] args)throws Throwable {
-  check(SpotifyInlineLyrics.install(InlineHooksRegression.class.getClassLoader()).size()==5,"all hook mappings installed");
-  availability=method(p.jm7.class,"invokeSuspend",Object.class);visibility=method(p.cp5.class,"invokeSuspend",Object.class);
+  availability=method(p.jm7.class,"invokeSuspend",Object.class);
   menu=method(p.b9p0.class,"apply",Object.class);trackGate=method(p.d2w0.class,"e",ContextTrack.class);
+  switch(args[0]) {
+   case "version selection" -> versions();
+   case "9.1.80" -> legacy();
+   case "9.2.4" -> modern(SpotifyHostProfile.V9_2_4, new p.vch0(), 2, new p.urh0(), new p.lvk(), p.vel1.a, new p.ww6());
+   case "9.2.6" -> modern(SpotifyHostProfile.V9_2_6, new p.rxh0(), 1, new p.e3i0(), new p.a1l(), p.j2m1.a, new p.cy6());
+   default -> throw new AssertionError("unknown test case " + args[0]);
+  }
+  System.out.println("INLINE_HOOKS_PASSED " + args[0] + " assertions=" + checks);
+ }
+ static void versions() {
+  check(SpotifyHostProfile.forVersion("9.1.42.2058", 1) == SpotifyHostProfile.V9_1_42, "legacy card-only version");
+  check(SpotifyHostProfile.forVersion("9.1.80.2221", 1) == SpotifyHostProfile.V9_1_80, "legacy inline version");
+  check(SpotifyHostProfile.forVersion("9.2.4.2659", 148916405) == SpotifyHostProfile.V9_2_4, "9.2.4 version");
+  check(SpotifyHostProfile.forVersion("9.2.6.2785", 149179431) == SpotifyHostProfile.V9_2_6, "9.2.6 version");
+  check(SpotifyHostProfile.forVersion("9.2.4.2659", 149179431) == null, "9.2.4 rejects mismatched code");
+  check(SpotifyHostProfile.forVersion("9.2.6.2785", 148916405) == null, "9.2.6 rejects mismatched code");
+  check(SpotifyHostProfile.forVersion("9.2.6.2786", 149179431) == null, "unknown patch version rejected");
+ }
+ static int install(SpotifyHostProfile profile)throws Exception {
+  var hooks = new ArrayList<XC_MethodHook.Unhook>();
+  SpotifyInlineLyrics.install(InlineHooksRegression.class.getClassLoader(), profile, hooks);
+  return hooks.size();
+ }
+ static void legacy()throws Throwable {
+  check(install(SpotifyHostProfile.V9_1_80)==5,"all hook mappings installed");
+  visibility=method(p.cp5.class,"invokeSuspend",Object.class);
   p.jm7 nativePlayback=new p.jm7();nativePlayback.a=1; p.cp5 nativeLayout=new p.cp5();nativeLayout.a=2;
   for(int bits=0;bits<128;bits++) {
    nativePlayback.b=(bits&1)!=0;nativePlayback.d=(bits&2)!=0;nativePlayback.c=(bits&4)!=0;
@@ -107,21 +145,138 @@ public class InlineHooksRegression {
   p.nba0 renderer=new p.nba0();
   Method render=method(p.nba0.class,"c1",Object.class,Object.class,Object.class,Object.class,Object.class);
   Object unit=XposedBridge.call(render,renderer,new Object[]{null,new p.lba0(),null,new p.ryz(),0},()->{throw new AssertionError("native renderer executed");});
-  check(unit==p.x181.a&&ComposeAdapter.renders==1,"empty native model uses ivLyrics composition");
-  System.out.println("INLINE_HOOKS_PASSED assertions="+checks);
+  check(unit==p.x181.a&&p.AndroidViewFixture.renders==1,"empty native model uses ivLyrics composition");
+ }
+ static void modern(SpotifyHostProfile profile, Object renderer, int renderBranch, Object model,
+                    Object composer, Object unit, Object layout)throws Throwable {
+  check(install(profile) == 2, "only inline visibility and renderer hooks installed");
+  check(!XposedBridge.isHooked(availability), "legacy playback availability hook absent");
+  check(!XposedBridge.isHooked(menu), "legacy menu hook absent");
+  check(!XposedBridge.isHooked(trackGate), "legacy menu track gate hook absent");
+  var legacyPlayback = new p.jm7();
+  legacyPlayback.a = 1;
+  check(call(availability, legacyPlayback, () -> false).equals(false), "native availability result retained");
+  var noLyrics = new ContextTrack("spotify:track:0123456789012345678901", Map.of());
+  check(menuFor(noLyrics).equals(false), "native menu still rejects tracks without native lyrics");
+
+  Method render = method(renderer.getClass(), "a1", Object.class, Object.class, Object.class, Object.class, Object.class);
+  Field branch = renderer.getClass().getField("a");
+  Object[] renderArgs = {null, model, null, composer, 0};
+  Object nativeResult = new Object();
+  branch.setByte(renderer, (byte)(renderBranch - 1));
+  check(XposedBridge.call(render, renderer, renderArgs, () -> nativeResult) == nativeResult, "other renderer branch retained");
+  branch.setByte(renderer, (byte)renderBranch);
+  renderArgs[1] = new Object();
+  check(XposedBridge.call(render, renderer, renderArgs, () -> nativeResult) == nativeResult, "unrelated model retained");
+  renderArgs[1] = model;
+  renderArgs[3] = new Object();
+  check(XposedBridge.call(render, renderer, renderArgs, () -> nativeResult) == nativeResult, "unrelated composer retained");
+  renderArgs[3] = composer;
+  check(p.AndroidViewFixture.renders == 0, "other renderer calls skip AndroidView");
+  check(XposedBridge.call(render, renderer, renderArgs, () -> nativeResult) == unit, "inline branch returns host Unit");
+  check(p.AndroidViewFixture.renders == 1 && p.AndroidViewFixture.composer == composer, "inline branch uses host AndroidView");
+  var host = (android.view.ViewGroup)p.AndroidViewFixture.view;
+  host.attach();
+  check(host.children.isEmpty(), "preview waits for layout availability");
+
+  Method visible = method(layout.getClass(), "invokeSuspend", Object.class);
+  Class<?> shape = layout.getClass();
+  Field layoutBranch = shape.getField("a");
+  Field canvas = shape.getField("b");
+  Field enabled = shape.getField("c");
+  Field available = shape.getField("d");
+  Field mixing = shape.getField("e");
+  enabled.setBoolean(layout, true);
+  available.setBoolean(layout, true);
+  mixing.setBoolean(layout, true);
+  layoutBranch.setByte(layout, (byte)2);
+  check(call(visible, layout, () -> false).equals(false), "other layout branch retained");
+  check(host.children.isEmpty(), "other layout branch leaves preview alone");
+  layoutBranch.setByte(layout, (byte)3);
+  check(call(visible, layout, () -> nativeResult) == nativeResult, "non-boolean coroutine result retained");
+  check(host.children.isEmpty(), "non-boolean result leaves preview alone");
+  for (int bits = 0; bits < 16; bits++) {
+   boolean canvasBlocked = (bits & 1) != 0;
+   boolean prefEnabled = (bits & 2) != 0;
+   boolean playbackAvailable = (bits & 4) != 0;
+   boolean mixingBlocked = (bits & 8) != 0;
+   canvas.setBoolean(layout, canvasBlocked);
+   enabled.setBoolean(layout, prefEnabled);
+   available.setBoolean(layout, playbackAvailable);
+   mixing.setBoolean(layout, mixingBlocked);
+   boolean expected = !canvasBlocked && prefEnabled && playbackAvailable;
+   check(call(visible, layout, () -> expected && !mixingBlocked).equals(expected), "layout flags " + bits);
+   check(host.children.size() == (expected ? 1 : 0), "preview follows layout flags " + bits);
+  }
+  host.detach();
  }
 }'''
 }
-for name, content in files.items():
-    path = work / name
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(content)
+
+
+def add_host_shapes(renderer, render_method, visibility, branch_type, model, unit, composer,
+                    function, modifier, android_view, view_method, empty, width, padding,
+                    padding_method, width_args):
+    files.update({
+        f"p/{renderer}.java": f"""package p; public class {renderer} {{
+ public {branch_type} a;
+ public Object {render_method}(Object a,Object b,Object c,Object d,Object e){{return null;}}
+}}""",
+        f"p/{visibility}.java": f"""package p; public class {visibility} {{
+ public {branch_type} a; public boolean b,c,d,e;
+ public Object invokeSuspend(Object value){{return false;}}
+}}""",
+        f"p/{model}.java": f"package p; public class {model} {{}}",
+        f"p/{composer}.java": f"package p; public class {composer} {{}}",
+        f"p/{unit}.java": f"package p; public class {unit} {{ public static final Object a=new Object(); }}",
+        f"{function.replace('.', '/')}.java": (
+            f"package {function.rsplit('.', 1)[0]}; public interface {function.rsplit('.', 1)[1]} {{"
+            " android.view.View invoke(android.content.Context context); }"
+        ),
+        f"p/{modifier}.java": f"package p; public record {modifier}(String stages) {{}}",
+        f"p/{empty}.java": f"package p; public class {empty} {{ public static final {modifier} a=new {modifier}(\"empty\"); }}",
+        f"p/{width}.java": f"""package p; public class {width} {{
+ public static {modifier} f({width_args}) {{
+  if (fraction != 1f) throw new AssertionError("unexpected width");
+  return new {modifier}(base.stages() + ",width");
+ }}
+}}""",
+        f"p/{padding}.java": f"""package p; public class {padding} {{
+ public static {modifier} {padding_method}(float horizontal,float vertical,int defaults,{modifier} base) {{
+  if (horizontal != 8f || vertical != 0f || defaults != 2) throw new AssertionError("unexpected padding");
+  return new {modifier}(base.stages() + ",padding");
+ }}
+}}""",
+        f"p/{android_view}.java": f"""package p; public class {android_view} {{
+ public static void {view_method}({function} factory,{modifier} modifier,{function} update,
+                                  {composer} composer,int flags,int defaults) {{
+  AndroidViewFixture.record(composer, factory.invoke(new android.content.Context()),
+                            modifier.stages(), update, flags, defaults);
+ }}
+}}""",
+    })
+
+
+add_host_shapes("nba0", "c1", "cp5", "int", "lba0", "x181", "ryz", "kotlin.jvm.functions.Function1",
+                "wmg0", "jy81", "b", "tmg0", "bo01", "tld1", "y", "float fraction,wmg0 base")
+add_host_shapes("vch0", "a1", "ww6", "byte", "urh0", "vel1", "lvk", "p.bn50",
+                "tzo0", "os5", "a", "qzo0", "htc1", "j6s1", "C", "tzo0 base,float fraction")
+add_host_shapes("rxh0", "a1", "cy6", "byte", "e3i0", "j2m1", "a1l", "p.xy50",
+                "ldp0", "ft5", "b", "idp0", "ded1", "dus1", "T", "ldp0 base,float fraction")
+
 source = ROOT / "spotify-module/src/main/java/dev/ivlyrics/spotify"
-subprocess.run([java_tool("javac"), "-d", str(work), *(str(work / name) for name in files),
-                str(source / "SpotifyInlineLyrics.java"), str(source / "SpotifyInlineLyricsMenu.java")], check=True)
-result = subprocess.run([java_tool("java"), "-cp", str(work), "dev.ivlyrics.spotify.InlineHooksRegression"],
-                        capture_output=True, text=True)
-report = "Production hooks with synthetic native/Android/Xposed fixtures; no device or account access.\n" + result.stdout + result.stderr
-(work / "result.txt").write_text(report)
-print(report, end="")
-raise SystemExit(result.returncode)
+with TemporaryDirectory(prefix="ivlyrics-inline-hooks-") as temp:
+    work = Path(temp)
+    for name, content in files.items():
+        path = work / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content)
+    production = ("SpotifyHostProfile.java", "ComposeAdapter.java", "SpotifyInlineLyrics.java",
+                  "SpotifyInlineLyricsMenu.java")
+    subprocess.run([java_tool("javac"), "-d", str(work), *(str(work / name) for name in files),
+                    *(str(source / name) for name in production)], check=True)
+    print("Production hooks and Compose adapter with synthetic host/Android/Xposed fixtures.", flush=True)
+    # Each host process starts with fresh hook registrations and inline gate state.
+    for case in ("version selection", "9.1.80", "9.2.4", "9.2.6"):
+        subprocess.run([java_tool("java"), "-cp", str(work), "dev.ivlyrics.spotify.InlineHooksRegression",
+                        case], check=True)

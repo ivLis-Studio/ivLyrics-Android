@@ -115,26 +115,20 @@ public final class SpotifyMetadataBridge {
         });
     }
 
-    public static void onContextTrack(Object track) {
-        if (track == null) return;
-        try {
-            String uri = NativeTrackIdentity.canonicalUri((String) track.getClass().getMethod("uri").invoke(track));
-            if (uri.isEmpty()) return;
-            @SuppressWarnings("unchecked") Map<String, String> metadata = (Map<String, String>) track.getClass().getMethod("metadata").invoke(track);
-            MAIN.post(() -> {
-                TrackSnapshot current = NowPlayingService.getLatestSnapshot();
-                if (current == null) return;
-                String currentUri = NativeTrackIdentity.canonicalUri(current.mediaId);
-                // A matching title/artist does not prove the same recording or album edition.
-                if (!uri.equals(currentUri)) return;
-                String isrc = NativeTrackIdentity.normalizedIsrc(metadata.get("isrc"));
-                if (isrc.isEmpty()) isrc = current.isrc;
-                NowPlayingService.enrichEmbeddedIsrc(current.mediaId, isrc);
-                SpotifyNativeMetadataClient.request(uri, !isrc.isEmpty());
-            });
-        } catch (ReflectiveOperationException | RuntimeException error) {
-            Log.w(TAG, "Public current-track identity failed: " + error.getClass().getSimpleName());
-        }
+    public static void onContextTrack(String trackUri, Map<String, String> metadata) {
+        String uri = NativeTrackIdentity.canonicalUri(trackUri);
+        if (uri.isEmpty()) return;
+        String nativeIsrc = NativeTrackIdentity.normalizedIsrc(metadata.get("isrc"));
+        MAIN.post(() -> {
+            TrackSnapshot current = NowPlayingService.getLatestSnapshot();
+            if (current == null) return;
+            String currentUri = NativeTrackIdentity.canonicalUri(current.mediaId);
+            // A matching title/artist does not prove the same recording or album edition.
+            if (!uri.equals(currentUri)) return;
+            String isrc = nativeIsrc.isEmpty() ? current.isrc : nativeIsrc;
+            NowPlayingService.enrichEmbeddedIsrc(current.mediaId, isrc);
+            SpotifyNativeMetadataClient.request(uri, !isrc.isEmpty());
+        });
     }
 
     private static void mergeCurrent() {
