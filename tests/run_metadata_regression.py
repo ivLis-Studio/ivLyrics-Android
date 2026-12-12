@@ -14,8 +14,8 @@ classes = work / "classes"
 classes.mkdir(parents=True, exist_ok=True)
 test_classpath = classpath(classes, json_jar(), compiled_classes("spotify-module"),
                            compiled_classes("shared"), android_jar())
-files = [SHARED / name for name in ["NowPlayingService.java", "TrackSnapshot.java", "LyricsProviderSelectionPlan.java", "LyricsResult.java", "SyncDataApplier.java", "SyncDataV6Codec.java", "LyricsRepository.java", "LrcRedWordSync.java", "ProviderLookupWindow.java"]]
-files += [MODULE / name for name in ["NativeTrackIdentity.java", "SpotifyMetadataBridge.java", "SpotifyNativeMetadataClient.java"]]
+files = [SHARED / name for name in ["NowPlayingService.java", "TrackSnapshot.java", "LyricsProviderSelectionPlan.java", "LyricsResult.java", "SyncDataApplier.java", "SyncDataV6Codec.java", "LyricsRepository.java", "LrcRedWordSync.java", "ProviderLookupWindow.java", "EmbeddedTrackLookup.java"]]
+files += [MODULE / name for name in ["NativeTrackIdentity.java", "SpotifyMetadataBridge.java", "SpotifyNativeMetadataClient.java", "SpotifyMetadataProfile.java"]]
 files += [ROOT / "tests/android/os/Handler.java", ROOT / "tests/android/os/Looper.java",
           ROOT / "tests/kr/ivlis/ivlyricsandroid/NativeMetadataRegression.java"]
 subprocess.run([java_tool("javac"), "-cp", test_classpath, "-d", str(classes), *map(str, files)], check=True)

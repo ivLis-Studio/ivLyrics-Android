@@ -54,7 +54,7 @@ public final class XposedBridge { public static Set<XC_MethodHook.Unhook> hookAl
 "p/pgk0.java": '''package p;
 public final class pgk0 { public int presentReads,getReads; public boolean fail; public final Object value;
  public pgk0(Object v){value=v;} public boolean c(){presentReads++;if(fail)throw new IllegalStateException();return value!=null;}
- public Object b(){getReads++;return value;} }''',
+ public Object b(){getReads++;return value;} public Object h(){return value;} }''',
 "com/spotify/player/model/PlaybackQuality.java": '''package com.spotify.player.model;
 public final class PlaybackQuality { public enum Level {LOW,HIGH,UNKNOWN} public int reads; public final Level level;
  public PlaybackQuality(Level l){level=l;} public Level bitrateLevel(){reads++;return level;} }''',
@@ -104,7 +104,9 @@ public final class ModuleHookCacheRegression {
   check(!allowed&&reason.equals("REMOTE"),"online cannot override Connect playback");
   controller.route(1);quality.invoke(binding,new AutoValue_PlayerState(2,optional(PlaybackQuality.Level.LOW)),null);Handler.drain();
   check(!allowed&&reason.equals("LOW_QUALITY"),"online local cannot override native low audio quality");
-  quality.invoke(binding,new AutoValue_PlayerState(3,high),null);Handler.drain();
+  quality.invoke(binding,new AutoValue_PlayerState(3,optional(PlaybackQuality.Level.UNKNOWN)),null);Handler.drain();
+  check(!known&&!allowed&&reason.equals("WAITING"),"unknown quality cannot enable online local playback");
+  quality.invoke(binding,new AutoValue_PlayerState(4,high),null);Handler.drain();
   check(allowed,"restoring local high quality is allowed");
 
   MediaController.Callback obsolete=controller.callback;
@@ -194,12 +196,158 @@ public final class ModuleHookCacheRegression {
  }
 }''',
 }
+
+eligibility_928 = {
+"io/reactivex/rxjava3/disposables/Disposable.java": '''package io.reactivex.rxjava3.disposables;
+public interface Disposable { void dispose(); }''',
+"io/reactivex/rxjava3/functions/Consumer.java": '''package io.reactivex.rxjava3.functions;
+public interface Consumer { void accept(Object value); }''',
+"io/reactivex/rxjava3/functions/Action.java": '''package io.reactivex.rxjava3.functions;
+public interface Action { void run(); }''',
+"io/reactivex/rxjava3/core/Flowable.java": '''package io.reactivex.rxjava3.core;
+import io.reactivex.rxjava3.functions.*; import io.reactivex.rxjava3.disposables.Disposable;
+public final class Flowable {
+ public Consumer observer;
+ public Disposable subscribe(Consumer next,Consumer error,Action complete){observer=next;return ()->observer=null;}
+ public void emit(Object state){observer.accept(state);}
+}''',
+"io/reactivex/rxjava3/core/Scheduler.java": '''package io.reactivex.rxjava3.core; public final class Scheduler {}''',
+"io/reactivex/rxjava3/schedulers/Schedulers.java": '''package io.reactivex.rxjava3.schedulers;
+import io.reactivex.rxjava3.core.Scheduler;
+public final class Schedulers { public static final Scheduler c=new Scheduler(); }''',
+"io/reactivex/rxjava3/core/Single.java": '''package io.reactivex.rxjava3.core;
+import io.reactivex.rxjava3.functions.Consumer;
+import io.reactivex.rxjava3.disposables.Disposable;
+import java.util.concurrent.TimeUnit;
+public final class Single {
+ public Consumer observer; public boolean disposed;
+ public Single subscribeOn(Scheduler scheduler){return this;}
+ public Single timeout(long millis,TimeUnit units){return this;}
+ public Disposable subscribe(Consumer next,Consumer error){observer=next;return ()->disposed=true;}
+ public void respond(Object response){observer.accept(response);}
+}''',
+"com/spotify/player/model/PlayerState.java": '''package com.spotify.player.model;
+public record PlayerState(p.wyu0 track,p.wyu0 playbackId) {}''',
+"p/h3j0.java": '''package p;
+public final class h3j0 { public final g7t0 a; public final t6d c;
+ public h3j0(g7t0 pool,t6d mapper){a=pool;c=mapper;} }''',
+"p/g7t0.java": "package p; public interface g7t0 { qeh1 c(); }",
+"p/qeh1.java": "package p; public final class qeh1 { public final reh1 b=new reh1(); }",
+"p/reh1.java": '''package p; import io.reactivex.rxjava3.core.Flowable;
+public final class reh1 { public final Flowable source=new Flowable(); public Flowable a(){return source;} }''',
+"p/t6d.java": '''package p;
+public final class t6d { public final byte a; public Object c,d;
+ public t6d(byte branch,Object repository,Object predicate){a=branch;c=repository;d=predicate;} }''',
+"p/rvi0.java": '''package p; import com.spotify.player.model.ContextTrack;
+public final class rvi0 { public boolean allowed; public boolean a(ContextTrack track){return allowed;} }''',
+"p/u3j0.java": '''package p; import io.reactivex.rxjava3.core.Single;
+public final class u3j0 {
+ public final md30 c=new md30(); public final a4j0 d;
+ public int calls; public String uri,id,extra; public yvi0 origin; public Single next;
+ public u3j0(a4j0 service){d=service;}
+ public Single d(String track,String playback,yvi0 requestOrigin,String optional){
+  calls++;uri=track;id=playback;origin=requestOrigin;extra=optional;return next=new Single();
+ }
+}''',
+"p/a4j0.java": "package p; public interface a4j0 {}",
+"p/md30.java": "package p; public final class md30 { public final eri0 a=new eri0(); }",
+"p/eri0.java": '''package p; public final class eri0 {
+ public final java.util.Map<Object,Object> entries=new java.util.HashMap<>();
+ public Object c(Object key){return entries.get(key);} }''',
+"p/yvi0.java": "package p; public enum yvi0 { CARD, NPV; public static final yvi0 c=NPV; }",
+"p/j8m.java": "package p; public final class j8m { public boolean removal,sing; }",
+"p/yg31.java": "package p; public interface yg31 { Object get(); }",
+**{f"p/{name}.java": f'''package p;
+public final class {name} implements a4j0 {{ public final yg31 b;
+ public {name}(j8m store){{b=()->new uw4(store);}} }}''' for name in ("b4j0", "iaj0")},
+"p/uw4.java": '''package p; public final class uw4 { public final j8m b;
+ public uw4(j8m store){b=store;} public boolean b(){return b.removal;} }''',
+"p/b05.java": '''package p; public final class b05 { private final j8m b;
+ public b05(boolean fallback,j8m store){if(fallback)throw new AssertionError("unexpected default");b=store;}
+ public boolean b(){return b.sing;} }''',
+"p/dei.java": "package p; public final class dei { public final psi0 a; public dei(psi0 lyrics){a=lyrics;} }",
+"p/psi0.java": '''package p; public final class psi0 { public final int b,h; public final osi0 g;
+ public psi0(int sync,int status,boolean removal){b=sync;h=status;g=new osi0(removal);} }''',
+"p/osi0.java": "package p; public final class osi0 { public final boolean a; public osi0(boolean supported){a=supported;} }",
+"dev/ivlyrics/spotify/KaraokeEligibility928Regression.java": '''package dev.ivlyrics.spotify;
+import android.os.Handler;
+import com.spotify.player.model.*;
+import io.reactivex.rxjava3.core.Flowable;
+import p.*;
+
+public final class KaraokeEligibility928Regression {
+ static final String TRACK="spotify:track:0000000000000000000001";
+ static final String OTHER="spotify:track:0000000000000000000002";
+ static int checks;
+ static boolean loaded,supported;
+ static void check(boolean condition,String message){checks++;if(!condition)throw new AssertionError(message);}
+ static void emit(Flowable source,String uri,String id){
+  source.emit(new PlayerState(new wyu0(uri==null?null:new ContextTrack(uri)),new wyu0(id)));
+  Handler.drain();
+ }
+ static void respond(u3j0 repo,int sync,int status,boolean removal){
+  repo.next.respond(new dei(new psi0(sync,status,removal)));Handler.drain();
+ }
+ public static void main(String[] args){
+  j8m flags=new j8m();u3j0 repo=new u3j0(new b4j0(flags));rvi0 predicate=new rvi0();
+  qeh1 pool=new qeh1();Flowable source=pool.b.source;
+  SpotifyKaraokeEligibility.setListener((uri,read,allowed)->{loaded=read;supported=allowed;});
+  SpotifyKaraokeEligibility.onTrack(TRACK);
+  SpotifyKaraokeEligibility.onCardProvider(new h3j0(()->pool,new t6d((byte)17,repo,predicate)),null);
+  check(source.observer==null,"wrong merged mapper branch is rejected");
+  t6d mapper=new t6d((byte)18,repo,predicate);h3j0 provider=new h3j0(()->pool,mapper);
+  SpotifyKaraokeEligibility.onCardProvider(provider,null);
+  check(SpotifyKaraokeEligibility.playerStateSource()==source,"constructor capture observes the native player source");
+  check(repo.calls==0&&!supported,"no native track snapshot yet");
+  flags.removal=true;flags.sing=true;
+  emit(source,TRACK,"playback-1");check(repo.calls==0&&!supported,"native predicate vetoes eligibility");
+  predicate.allowed=true;
+  emit(source,OTHER,"playback-2");check(repo.calls==0&&!supported,"different native URI is rejected");
+  emit(source,TRACK,null);check(repo.calls==0&&!supported,"missing playback ID is rejected");
+  flags.sing=false;
+  emit(source,TRACK,"playback-1");check(repo.calls==0&&!supported,"host Sing flag is required");
+  flags.sing=true;flags.removal=false;
+  SpotifyKaraokeEligibility.onTrack(TRACK);check(repo.calls==0&&!supported,"host vocal-removal flag is required");
+  flags.removal=true;
+  SpotifyKaraokeEligibility.onTrack(TRACK);
+  check(repo.calls==1&&TRACK.equals(repo.uri)&&"playback-1".equals(repo.id)
+      &&repo.origin==yvi0.NPV&&repo.extra==null,"request uses native NPV origin and current playback ID");
+  respond(repo,3,1,false);check(loaded&&!supported,"vocal-removal result is required");
+  emit(source,TRACK,"playback-2");respond(repo,3,2,true);check(loaded&&!supported,"native lyrics status is required");
+  emit(source,TRACK,"playback-3");respond(repo,2,1,true);check(loaded&&!supported,"native synced lyrics status is required");
+  emit(source,TRACK,"playback-4");respond(repo,3,1,true);check(loaded&&supported,"eligible native result enables support");
+  emit(source,TRACK,"playback-5");
+  check(repo.calls==5&&"playback-5".equals(repo.id)&&!supported,"same URI with new playback ID clears old eligibility");
+  var stale=repo.next;
+  emit(source,null,null);check(stale.disposed&&!loaded&&!supported,"missing native state cancels the request");
+  stale.respond(new dei(new psi0(3,1,true)));Handler.drain();
+  check(!loaded&&!supported,"late response after track loss cannot reopen eligibility");
+  repo.c.a.entries.put(TRACK,new dei(new psi0(3,1,true)));
+  emit(source,TRACK,"playback-6");check(repo.calls==5&&loaded&&supported,"host cache result uses the same checks");
+  flags.sing=false;SpotifyKaraokeEligibility.onTrack(TRACK);
+  check(!supported,"a cached response cannot override a revoked host flag");
+
+  flags.sing=true;u3j0 v3=new u3j0(new iaj0(flags));mapper.c=v3;
+  SpotifyKaraokeEligibility.onCardProvider(provider,null);
+  emit(source,TRACK,"playback-7");
+  check(v3.calls==1,"validated alternate lyrics service can request eligibility");
+  flags.removal=false;respond(v3,3,1,true);
+  check(!loaded&&!supported,"host flags are checked again when the request completes");
+  mapper.d=new Object();SpotifyKaraokeEligibility.onCardProvider(provider,null);
+  check(source.observer==null,"invalidated predicate detaches the previous source");
+  SpotifyKaraokeEligibility.stop();
+  System.out.println("KARAOKE_ELIGIBILITY_928_PASSED checks="+checks);
+ }
+}''',
+}
+
 production = [module / name for name in ("SpotifyKaraokePlayback.java", "SpotifyKaraokeEligibility.java", "SpotifyHostProfile.java")]
 results = []
-for version, optional_type in (("V9_1_80", "pgk0"), ("V9_2_4", "qft0"), ("V9_2_6", "lvt0")):
+for version, optional_type in (("V9_1_80", "pgk0"), ("V9_2_4", "qft0"), ("V9_2_6", "lvt0"), ("V9_2_8", "wyu0")):
     fixture = work / version
     files = []
-    for name, content in sources.items():
+    provided = sources if version != "V9_2_8" else {**sources, **eligibility_928}
+    for name, content in provided.items():
         path = fixture / name.replace("pgk0", optional_type)
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(content.replace("pgk0", optional_type))
@@ -209,6 +357,9 @@ for version, optional_type in (("V9_1_80", "pgk0"), ("V9_2_4", "qft0"), ("V9_2_6
     subprocess.run([java_tool("javac"), "-d", str(output), *map(str, production + files)], check=True)
     results.append(subprocess.run([java_tool("java"), "-cp", str(output), "dev.ivlyrics.spotify.ModuleHookCacheRegression", version],
                                   stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True))
+    if version == "V9_2_8":
+        results.append(subprocess.run([java_tool("java"), "-cp", str(output), "dev.ivlyrics.spotify.KaraokeEligibility928Regression"],
+                                      stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True))
 report="Production Spotify hook code; counted synthetic bindings, no device timings.\n"
 report += "".join(f"{p.relative_to(ROOT)} SHA256 {hashlib.sha256(p.read_bytes()).hexdigest()}\n" for p in production)
 report += "".join(result.stdout for result in results)

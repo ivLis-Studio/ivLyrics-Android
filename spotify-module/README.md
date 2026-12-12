@@ -15,7 +15,7 @@ Spotify 안에서 ivLyrics 가사를 보고 싶은 분을 위한 LSPosed/LSPatch
 | LSPosed | 루팅과 동작하는 LSPosed 환경, Spotify에 대한 모듈 활성화가 필요합니다. 모듈 APK의 최소 조건은 Android 8.0이며 로더·Spotify 조건이 추가로 적용됩니다. |
 | LSPatch | Android 9 이상, LSPatch 관리자와 패치할 Spotify APK가 필요합니다. 루팅 없이 호스트 APK를 패치하는 방식입니다. |
 
-현재 모듈이 인식하는 Spotify 호스트는 **9.2.6.2785 / 9.2.4.2659 / 9.1.80.2221 / 9.1.42.2058**입니다. 9.2.x는 버전 번호와 빌드 번호를 모두 확인합니다. 다른 빌드에는 가사 UI 연결을 적용하지 않습니다. Spotify APK는 ivLyrics 릴리스에 포함되지 않으므로 직접 적법하게 확보해야 합니다. 9.2.x 매핑은 Spotify 서명이 확인된 APK와 테스트에서 검증했으며, 패치한 기기에서의 재생은 아직 확인하지 않았습니다.
+현재 모듈이 인식하는 Spotify 호스트는 **9.2.8.2987 / 9.2.6.2785 / 9.2.4.2659 / 9.1.80.2221 / 9.1.42.2058**입니다. 9.2.x는 버전 번호와 빌드 번호를 모두 확인합니다. 다른 빌드에는 가사 UI 연결을 적용하지 않습니다. Spotify APK는 ivLyrics 릴리스에 포함되지 않으므로 직접 적법하게 확보해야 합니다. 9.2.x 매핑은 Spotify 서명이 확인된 APK와 테스트에서 검증했으며, 패치한 기기에서의 재생은 아직 확인하지 않았습니다.
 
 실기기 기준 구성은 루팅된 LSPosed입니다. [공식 LSPatch](https://github.com/LSPosed/LSPatch)는 보관 상태인 레거시 프로젝트입니다. 최신 Android나 Spotify와의 호환성을 전제로 설치하지 마세요.
 
@@ -63,7 +63,7 @@ Spotify 안에서 ivLyrics 가사를 보고 싶은 분을 위한 LSPosed/LSPatch
 | 설치했는데 변화가 없습니다 | 독립 앱이 아닌 모듈 APK인지, Spotify 버전이 정확한지, 로더 활성화·범위 또는 패치에 모듈 포함이 완료됐는지 확인하세요. 모듈 설치만으로 패치되지는 않습니다. |
 | 앱이 설치되지 않거나 업데이트가 거부됩니다 | 기존 설치본과 새 파일의 서명을 확인하세요. 모듈 자체의 서명과 패치된 Spotify의 서명은 별개입니다. 로컬 debug 빌드와 배포 모듈의 키가 다를 수도 있습니다. |
 | 가사가 없거나 잘못 나옵니다 | 인터넷·선택한 가사 제공자·수동 검색을 확인하고 현재 곡 캐시를 새로 불러오세요. |
-| 마이크 버튼이 없습니다 | 9.1.80.2221과 Spotify의 곡·재생 조건을 확인하세요. 지원 확인 중이거나 미지원 곡에서는 숨습니다. |
+| 마이크 버튼이 없습니다 | Spotify 버전과 곡·재생 조건을 확인하세요. 지원 확인 중이거나 미지원 곡에서는 숨습니다. |
 | Local AI가 실패합니다 | 프로세스의 64비트 지원, 모델 다운로드와 메모리를 확인하고 테스트하세요. 로컬 번역만 선택했다면 온라인 제공자로 자동 해결되지 않습니다. |
 | Spotify가 열리지 않습니다 | 모듈/로더 활성화를 해제해 다시 실행하고 로더 로그를 확인하세요. |
 
@@ -77,7 +77,7 @@ Download **`ivLyrics-LSPatch-v<version>.apk`** from the [latest release](https:/
 
 ### Requirements and installation
 
-The module recognizes Spotify **9.2.6.2785 / 9.2.4.2659 / 9.1.80.2221 / 9.1.42.2058**. The 9.2.x profiles check both the version name and build number; unknown builds receive no UI hooks. Obtain a supported Spotify APK lawfully yourself; it is not shipped here. The 9.2.x bindings were checked against Spotify-signed APKs and in tests, but have not been tested in patched playback on a device. The physical-device baseline is rooted LSPosed. [Official LSPatch](https://github.com/LSPosed/LSPatch) is archived and is a legacy route, without an assurance of compatibility with current Android or Spotify.
+The module recognizes Spotify **9.2.8.2987 / 9.2.6.2785 / 9.2.4.2659 / 9.1.80.2221 / 9.1.42.2058**. The 9.2.x profiles check both the version name and build number; unknown builds receive no UI hooks. Obtain a supported Spotify APK lawfully yourself; it is not shipped here. The 9.2.x bindings were checked against Spotify-signed APKs and in tests, but have not been tested in patched playback on a device. The physical-device baseline is rooted LSPosed. [Official LSPatch](https://github.com/LSPosed/LSPatch) is archived and is a legacy route, without an assurance of compatibility with current Android or Spotify.
 
 For **LSPatch** (Android 9+, no root):
 

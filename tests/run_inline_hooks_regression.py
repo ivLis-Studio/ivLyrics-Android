@@ -90,6 +90,7 @@ public class InlineHooksRegression {
    case "version selection" -> versions();
    case "9.1.80" -> legacy();
    case "9.2.4" -> modern(SpotifyHostProfile.V9_2_4, new p.vch0(), 2, new p.urh0(), new p.lvk(), p.vel1.a, new p.ww6());
+   case "9.2.8" -> modern(SpotifyHostProfile.V9_2_8, new p.hrg0(), 11, new p.z0j0(), new p.acl(), p.dkn1.a, new p.c1x());
    case "9.2.6" -> modern(SpotifyHostProfile.V9_2_6, new p.rxh0(), 1, new p.e3i0(), new p.a1l(), p.j2m1.a, new p.cy6());
    default -> throw new AssertionError("unknown test case " + args[0]);
   }
@@ -99,6 +100,9 @@ public class InlineHooksRegression {
   check(SpotifyHostProfile.forVersion("9.1.42.2058", 1) == SpotifyHostProfile.V9_1_42, "legacy card-only version");
   check(SpotifyHostProfile.forVersion("9.1.80.2221", 1) == SpotifyHostProfile.V9_1_80, "legacy inline version");
   check(SpotifyHostProfile.forVersion("9.2.4.2659", 148916405) == SpotifyHostProfile.V9_2_4, "9.2.4 version");
+  check(SpotifyHostProfile.forVersion("9.2.8.2987", 149442989) == SpotifyHostProfile.V9_2_8, "9.2.8 version");
+  check(SpotifyHostProfile.V9_2_8.supportsSingAlong(), "9.2.8 SingAlong enabled");
+  check(SpotifyHostProfile.forVersion("9.2.8.2987", 149179431) == null, "9.2.8 rejects mismatched code");
   check(SpotifyHostProfile.forVersion("9.2.6.2785", 149179431) == SpotifyHostProfile.V9_2_6, "9.2.6 version");
   check(SpotifyHostProfile.forVersion("9.2.4.2659", 149179431) == null, "9.2.4 rejects mismatched code");
   check(SpotifyHostProfile.forVersion("9.2.6.2785", 148916405) == null, "9.2.6 rejects mismatched code");
@@ -159,7 +163,8 @@ public class InlineHooksRegression {
   var noLyrics = new ContextTrack("spotify:track:0123456789012345678901", Map.of());
   check(menuFor(noLyrics).equals(false), "native menu still rejects tracks without native lyrics");
 
-  Method render = method(renderer.getClass(), "a1", Object.class, Object.class, Object.class, Object.class, Object.class);
+  boolean threeInputs = layout instanceof p.c1x;
+  Method render = method(renderer.getClass(), threeInputs ? "b1" : "a1", Object.class, Object.class, Object.class, Object.class, Object.class);
   Field branch = renderer.getClass().getField("a");
   Object[] renderArgs = {null, model, null, composer, 0};
   Object nativeResult = new Object();
@@ -184,25 +189,25 @@ public class InlineHooksRegression {
   Field layoutBranch = shape.getField("a");
   Field canvas = shape.getField("b");
   Field enabled = shape.getField("c");
-  Field available = shape.getField("d");
-  Field mixing = shape.getField("e");
+  Field available = threeInputs ? null : shape.getField("d");
+  Field mixing = shape.getField(threeInputs ? "d" : "e");
   enabled.setBoolean(layout, true);
-  available.setBoolean(layout, true);
+  if (!threeInputs) available.setBoolean(layout, true);
   mixing.setBoolean(layout, true);
-  layoutBranch.setByte(layout, (byte)2);
+  layoutBranch.setByte(layout, (byte)(threeInputs ? 3 : 2));
   check(call(visible, layout, () -> false).equals(false), "other layout branch retained");
   check(host.children.isEmpty(), "other layout branch leaves preview alone");
-  layoutBranch.setByte(layout, (byte)3);
+  layoutBranch.setByte(layout, (byte)(threeInputs ? 2 : 3));
   check(call(visible, layout, () -> nativeResult) == nativeResult, "non-boolean coroutine result retained");
   check(host.children.isEmpty(), "non-boolean result leaves preview alone");
   for (int bits = 0; bits < 16; bits++) {
    boolean canvasBlocked = (bits & 1) != 0;
    boolean prefEnabled = (bits & 2) != 0;
-   boolean playbackAvailable = (bits & 4) != 0;
+   boolean playbackAvailable = threeInputs || (bits & 4) != 0;
    boolean mixingBlocked = (bits & 8) != 0;
    canvas.setBoolean(layout, canvasBlocked);
    enabled.setBoolean(layout, prefEnabled);
-   available.setBoolean(layout, playbackAvailable);
+   if (!threeInputs) available.setBoolean(layout, playbackAvailable);
    mixing.setBoolean(layout, mixingBlocked);
    boolean expected = !canvasBlocked && prefEnabled && playbackAvailable;
    check(call(visible, layout, () -> expected && !mixingBlocked).equals(expected), "layout flags " + bits);
@@ -216,14 +221,14 @@ public class InlineHooksRegression {
 
 def add_host_shapes(renderer, render_method, visibility, branch_type, model, unit, composer,
                     function, modifier, android_view, view_method, empty, width, padding,
-                    padding_method, width_args):
+                    padding_method, width_args, flags="b,c,d,e"):
     files.update({
         f"p/{renderer}.java": f"""package p; public class {renderer} {{
  public {branch_type} a;
  public Object {render_method}(Object a,Object b,Object c,Object d,Object e){{return null;}}
 }}""",
         f"p/{visibility}.java": f"""package p; public class {visibility} {{
- public {branch_type} a; public boolean b,c,d,e;
+ public {branch_type} a; public boolean {flags};
  public Object invokeSuspend(Object value){{return false;}}
 }}""",
         f"p/{model}.java": f"package p; public class {model} {{}}",
@@ -264,6 +269,9 @@ add_host_shapes("vch0", "a1", "ww6", "byte", "urh0", "vel1", "lvk", "p.bn50",
 add_host_shapes("rxh0", "a1", "cy6", "byte", "e3i0", "j2m1", "a1l", "p.xy50",
                 "ldp0", "ft5", "b", "idp0", "ded1", "dus1", "T", "ldp0 base,float fraction")
 
+add_host_shapes("hrg0", "b1", "c1x", "byte", "z0j0", "dkn1", "acl", "p.ci60",
+                "yfq0", "vv5", "a", "vfq0", "koe1", "xfu1", "s", "yfq0 base,float fraction", "b,c,d")
+
 source = ROOT / "spotify-module/src/main/java/dev/ivlyrics/spotify"
 with TemporaryDirectory(prefix="ivlyrics-inline-hooks-") as temp:
     work = Path(temp)
@@ -277,6 +285,6 @@ with TemporaryDirectory(prefix="ivlyrics-inline-hooks-") as temp:
                     *(str(source / name) for name in production)], check=True)
     print("Production hooks and Compose adapter with synthetic host/Android/Xposed fixtures.", flush=True)
     # Each host process starts with fresh hook registrations and inline gate state.
-    for case in ("version selection", "9.1.80", "9.2.4", "9.2.6"):
+    for case in ("version selection", "9.1.80", "9.2.4", "9.2.6", "9.2.8"):
         subprocess.run([java_tool("java"), "-cp", str(work), "dev.ivlyrics.spotify.InlineHooksRegression",
                         case], check=True)

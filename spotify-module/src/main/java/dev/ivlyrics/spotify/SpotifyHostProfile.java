@@ -12,22 +12,29 @@ enum SpotifyHostProfile {
                     "p.iui0", "p.dvi0", "p.mdw", "p.mk61"),
             new Compose("p.ryz", "kotlin.jvm.functions.Function1", "p.wmg0", "p.jy81", "b", "p.p16"),
             new Order("p.ivi0", "p.gx21"),
-            new Inline("p.nba0", "c1", 0, int.class, "p.lba0", "p.x181", "p.cp5", 2,
+            new Inline("p.nba0", "c1", 0, int.class, "p.lba0", "p.x181", "p.cp5", 2, "d", "e",
                     "p.tmg0", "p.bo01", "p.tld1", "y", false)),
     V9_2_4("9.2.4.2659", 148916405,
             new Card("p.kdt1", "a", 9, "p.pth0", "d", null, "p.nkh0", "k", "p.akh0",
                     "p.kkr0", "p.clr0", "p.kt10", "p.pnj1"),
             new Compose("p.lvk", "p.bn50", "p.tzo0", "p.os5", "a", "p.ce7"),
             new Order("p.jlr0", "p.pef1"),
-            new Inline("p.vch0", "a1", 2, byte.class, "p.urh0", "p.vel1", "p.ww6", 3,
+            new Inline("p.vch0", "a1", 2, byte.class, "p.urh0", "p.vel1", "p.ww6", 3, "d", "e",
                     "p.qzo0", "p.htc1", "p.j6s1", "C", true)),
     V9_2_6("9.2.6.2785", 149179431,
             new Card("p.o1u1", "b", 9, "p.e5i0", "d", null, "p.rvh0", "k", "p.evh0",
                     "p.tyr0", "p.lzr0", "p.m520", "p.nak1"),
             new Compose("p.a1l", "p.xy50", "p.ldp0", "p.ft5", "b", "p.jf7"),
             new Order("p.szr0", "p.ezf1"),
-            new Inline("p.rxh0", "a1", 1, byte.class, "p.e3i0", "p.j2m1", "p.cy6", 3,
-                    "p.idp0", "p.ded1", "p.dus1", "T", true));
+            new Inline("p.rxh0", "a1", 1, byte.class, "p.e3i0", "p.j2m1", "p.cy6", 3, "d", "e",
+                    "p.idp0", "p.ded1", "p.dus1", "T", true)),
+    V9_2_8("9.2.8.2987", 149442989,
+            new Card("p.ssv1", "h", 9, "p.h3j0", "d", null, "p.eti0", "k", "p.rsi0",
+                    "p.l1t0", "p.d2t0", "p.nl20", "p.hsl1"),
+            new Compose("p.acl", "p.ci60", "p.yfq0", "p.vv5", "a", "p.ui7"),
+            new Order("p.j2t0", "p.dah1"),
+            new Inline("p.hrg0", "b1", 11, byte.class, "p.z0j0", "p.dkn1", "p.c1x", 2, null, "d",
+                    "p.vfq0", "p.koe1", "p.xfu1", "s", true));
 
     final String versionName;
     final long versionCode;
@@ -55,7 +62,7 @@ enum SpotifyHostProfile {
     }
 
     boolean supportsSingAlong() {
-        return this == V9_1_80 || this == V9_2_4 || this == V9_2_6;
+        return this == V9_1_80 || this == V9_2_4 || this == V9_2_6 || this == V9_2_8;
     }
 
     static Class<?> type(ClassLoader loader, String name) throws ClassNotFoundException {
@@ -73,6 +80,6 @@ enum SpotifyHostProfile {
 
     record Inline(String rendererOwner, String rendererMethod, int rendererBranch, Class<?> rendererBranchType,
                   String model, String unit, String visibilityOwner, int visibilityBranch,
-                  String emptyModifier, String widthOwner, String paddingOwner, String paddingMethod,
+                  String playbackField, String mixingField, String emptyModifier, String widthOwner, String paddingOwner, String paddingMethod,
                   boolean modifierFirst) {}
 }

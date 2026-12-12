@@ -25,7 +25,7 @@ final class NativeTrackIdentity {
     private NativeTrackIdentity(String uri, String isrc) { this.uri = uri; this.isrc = isrc; }
 
     static NativeTrackIdentity fromProto(Object track) throws ReflectiveOperationException {
-        String isrc = externalIsrc((Iterable<?>) field(track, "externalId_"), "type_", "id_");
+        String isrc = externalIsrc((Iterable<?>) field(track, "externalId_"), "type_", "id_", null);
         if (isrc.isEmpty()) return null;
         Object gid = field(track, "gid_");
         Method bytesMethod = members(gid.getClass()).bytesMethod(gid.getClass());
@@ -35,8 +35,12 @@ final class NativeTrackIdentity {
     }
 
     static NativeTrackIdentity fromTrackV4(Object track) throws ReflectiveOperationException {
+        return fromTrackV4(track, null);
+    }
+
+    static NativeTrackIdentity fromTrackV4(Object track, Class<?> externalIdType) throws ReflectiveOperationException {
         String uri = canonicalUri((String) field(track, "a"));
-        String isrc = externalIsrc((Iterable<?>) field(track, "j"), "b", "a");
+        String isrc = externalIsrc((Iterable<?>) field(track, "j"), "b", "a", externalIdType);
         return uri.isEmpty() || isrc.isEmpty() ? null : new NativeTrackIdentity(uri, isrc);
     }
 
@@ -52,8 +56,10 @@ final class NativeTrackIdentity {
         return ISRC_VALUE.matcher(normalized).matches() ? normalized : "";
     }
 
-    private static String externalIsrc(Iterable<?> ids, String typeField, String idField) throws ReflectiveOperationException {
+    private static String externalIsrc(Iterable<?> ids, String typeField, String idField, Class<?> expectedType)
+            throws ReflectiveOperationException {
         for (Object external : ids) {
+            if (expectedType != null && !expectedType.isInstance(external)) continue;
             if ("isrc".equalsIgnoreCase((String) field(external, typeField))) {
                 String isrc = normalizedIsrc((String) field(external, idField));
                 if (!isrc.isEmpty()) return isrc;

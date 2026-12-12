@@ -21,7 +21,7 @@ public final class SpotifyMetadataBridge {
         @Override protected boolean removeEldestEntry(Map.Entry<String, String> entry) { return size() > 256; }
     };
     private static final Map<MediaController, MediaController.Callback> CONTROLLERS = Collections.synchronizedMap(new WeakHashMap<>());
-    private static boolean observingPlayer;
+    private static final AtomicBoolean OBSERVING_PLAYER = new AtomicBoolean();
 
     private SpotifyMetadataBridge() {}
 
@@ -31,11 +31,9 @@ public final class SpotifyMetadataBridge {
     }
 
     private static void observePlayer() {
-        MAIN.post(() -> {
-            if (observingPlayer) return;
-            observingPlayer = true;
-            NowPlayingService.register(snapshot -> scheduleMerge());
-        });
+        if (OBSERVING_PLAYER.compareAndSet(false, true)) {
+            MAIN.post(() -> NowPlayingService.register(snapshot -> scheduleMerge()));
+        }
     }
 
     public static void onMediaSession(MediaSession session) {
@@ -90,7 +88,12 @@ public final class SpotifyMetadataBridge {
     }
 
     static boolean onRequestedTrackV4(String requestUri, Object track) throws ReflectiveOperationException {
-        NativeTrackIdentity identity = NativeTrackIdentity.fromTrackV4(track);
+        return onRequestedTrackV4(requestUri, track, null);
+    }
+
+    static boolean onRequestedTrackV4(String requestUri, Object track, Class<?> externalIdType)
+            throws ReflectiveOperationException {
+        NativeTrackIdentity identity = NativeTrackIdentity.fromTrackV4(track, externalIdType);
         if (identity == null) return false;
         // The native response envelope was matched to requestUri before accepting a relinked GID.
         if (cache(identity, requestUri)) scheduleMerge();
@@ -118,16 +121,20 @@ public final class SpotifyMetadataBridge {
     public static void onContextTrack(String trackUri, Map<String, String> metadata) {
         String uri = NativeTrackIdentity.canonicalUri(trackUri);
         if (uri.isEmpty()) return;
-        String nativeIsrc = NativeTrackIdentity.normalizedIsrc(metadata.get("isrc"));
+        String nativeIsrc = NativeTrackIdentity.normalizedIsrc(metadata == null ? null : metadata.get("isrc"));
+        // A card can arrive before MediaSession switches to this URI. Keep its exact
+        // identity for the later snapshot, without enriching the previous song.
+        if (!nativeIsrc.isEmpty()) {
+            synchronized (ISRC) { ISRC.put(uri, nativeIsrc); }
+        }
+        observePlayer();
         MAIN.post(() -> {
             TrackSnapshot current = NowPlayingService.getLatestSnapshot();
             if (current == null) return;
             String currentUri = NativeTrackIdentity.canonicalUri(current.mediaId);
             // A matching title/artist does not prove the same recording or album edition.
             if (!uri.equals(currentUri)) return;
-            String isrc = nativeIsrc.isEmpty() ? current.isrc : nativeIsrc;
-            NowPlayingService.enrichEmbeddedIsrc(current.mediaId, isrc);
-            SpotifyNativeMetadataClient.request(uri, !isrc.isEmpty());
+            mergeCurrent();
         });
     }
 

@@ -119,6 +119,7 @@ final class LyricsRepository {
             return size() > MEMORY_LYRICS_CACHE_MAX_ENTRIES;
         }
     };
+    private final EmbeddedTrackLookup embeddedTrackLookup = new EmbeddedTrackLookup();
     private final LocalLyricsStore localLyrics;
     private final Map<String, Bitmap> spotifyArtworkCache = new LinkedHashMap<String, Bitmap>(
             SPOTIFY_ARTWORK_CACHE_MAX_ENTRIES + 1,
@@ -367,6 +368,13 @@ final class LyricsRepository {
         if (result != null
                 && !result.contributors.isEmpty()
                 && !TrackSnapshot.normalizeIsrc(isrc).isEmpty()) {
+            return true;
+        }
+        // A cached karaoke result may predate track-ID resolution. Serve it immediately,
+        // but let a newly identified recording use the preferred community sync.
+        if (embeddedSpotify && isrc.isEmpty() && track != null && result != null
+                && !"manual".equals(result.selectionPolicyKey)
+                && embeddedTrackLookup.canLookup(track.trackId, android.os.SystemClock.elapsedRealtime())) {
             return true;
         }
         return LyricsProviderSelectionPlan.shouldRecheckCachedResult(result, settings, isrc);
@@ -804,13 +812,24 @@ final class LyricsRepository {
                 && track.isrc.isEmpty()
                 && cachedBase != null
                 && !cachedBase.isrc.isEmpty();
-        String isrcSource = isrc.isEmpty()
+        boolean fromTrackId = false;
+        if (embeddedSpotify && isrc.isEmpty() && !track.trackId.isEmpty()) {
+            try {
+                isrc = embeddedTrackLookup.resolve(track.trackId, android.os.SystemClock.elapsedRealtime(),
+                        id -> get(SYNC_DATA_BASE + "/identity?trackId=" + id
+                                + "&request-version=" + SYNC_DATA_REQUEST_VERSION, syncDataHeaders(), null, 1500, 1500));
+                fromTrackId = !isrc.isEmpty();
+            } catch (IOException | org.json.JSONException unavailable) {
+                log.write("isrc: track ID lookup unavailable, continuing with lyrics providers");
+            }
+        }
+        String isrcSource = fromTrackId ? "ivLyrics track ID" : isrc.isEmpty()
                 ? ""
                 : (isrcFromSpotify ? "Spotify Web API" : (isrcFromCache ? "lyrics cache" : "player metadata"));
         log.write(isrc.isEmpty()
                 ? (embeddedSpotify ? "isrc: awaiting native track metadata" : "isrc: unavailable after Spotify lookup")
                 : "isrc: " + isrc + " (" + isrcSource + ")");
-        if (embeddedSpotify) Log.i("ivLyricsSync", "Lookup: native ISRC " + (isrc.isEmpty() ? "pending" : "available"));
+        if (embeddedSpotify) Log.i("ivLyricsSync", "Lookup: ISRC " + (isrc.isEmpty() ? "pending" : isrcSource));
         if (!isrc.isEmpty()) {
             publishResolvedMetadata(trackKey, isrc, spotifyTrackId, callback);
         }
@@ -3874,12 +3893,17 @@ final class LyricsRepository {
     }
 
     private String get(String url, Map<String, String> headers, Map<String, String> responseHeaders) throws IOException {
+        return get(url, headers, responseHeaders, CONNECT_TIMEOUT_MS, READ_TIMEOUT_MS);
+    }
+
+    private String get(String url, Map<String, String> headers, Map<String, String> responseHeaders,
+                       int connectTimeoutMs, int readTimeoutMs) throws IOException {
         URL parsedUrl = URI.create(url).toURL();
         RequestCancellation.check();
         HttpURLConnection connection = (HttpURLConnection) parsedUrl.openConnection();
         try (RequestCancellation.AutoCloseableConnection registration = RequestCancellation.register(connection)) {
-            connection.setConnectTimeout(CONNECT_TIMEOUT_MS);
-            connection.setReadTimeout(READ_TIMEOUT_MS);
+            connection.setConnectTimeout(connectTimeoutMs);
+            connection.setReadTimeout(readTimeoutMs);
             connection.setRequestMethod("GET");
             connection.setRequestProperty("Accept", "application/json");
             connection.setRequestProperty("User-Agent", "ivLyrics-Android/0.1");

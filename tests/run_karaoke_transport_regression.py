@@ -58,13 +58,17 @@ public final class KaraokeTransportRegression {
   check(call.method().equals(name)&&Arrays.equals(call.payload(),bytes),"native "+name+" request bytes");
   return call;
  }
+ static final class Outcome implements SpotifyKaraokeTransport.Result {
+  final ArrayBlockingQueue<Boolean> values=new ArrayBlockingQueue<>(1);
+  public void onComplete(){values.add(true);}
+  public void onError(Throwable ignore){values.add(false);}
+  Boolean await()throws InterruptedException{return values.poll(4,TimeUnit.SECONDS);}
+ }
  static void status(CosmosTransport transport,boolean enabled,byte... payload)throws Exception{
-  var outcome=new ArrayBlockingQueue<Boolean>(1);
-  SpotifyKaraokeTransport.postStatus(enabled,new SpotifyKaraokeTransport.Result(){
-   public void onComplete(){outcome.add(true);}public void onError(Throwable ignore){outcome.add(false);}
-  });
+  var outcome=new Outcome();
+  SpotifyKaraokeTransport.postStatus(enabled,outcome);
   call(transport,"PostStatus",payload);
-  check(Boolean.TRUE.equals(outcome.poll(4,TimeUnit.SECONDS)),"command acknowledged by host");
+  check(Boolean.TRUE.equals(outcome.await()),"command acknowledged by host");
  }
  public static void main(String[] args)throws Throwable{
   boolean maskField=Boolean.parseBoolean(args[0]);
@@ -72,12 +76,19 @@ public final class KaraokeTransportRegression {
   CosmosTransport transport=new CosmosTransport();XposedBridge.observed(transport);
   if(maskField){
    check(!SpotifyKaraokeTransport.isReady(),"must not guess a rollout setting before host config is captured");
+   var early=new Outcome();
+   SpotifyKaraokeTransport.postStatus(true,early);
+   check(Boolean.FALSE.equals(early.await())&&transport.calls.isEmpty(),"missing config must prevent an enable RPC");
    XposedBridge.observed(new p.lqr(new com.spotify.music.SpotifyApplication()));
   }
   check(SpotifyKaraokeTransport.isReady(),"native transport is captured");
   status(transport,true);
   if(maskField){p.ky4.v2=true;status(transport,true,(byte)16,(byte)1);}
   status(transport,false,(byte)8,(byte)1);
+  var volume=new Outcome();
+  SpotifyKaraokeTransport.setVolume(0.25f,volume);
+  call(transport,"PostVocalVolume",(byte)13,(byte)0,(byte)0,(byte)128,(byte)62);
+  check(Boolean.TRUE.equals(volume.await()),"volume acknowledged by host");
   byte[] track="spotify:track:0000000000000000000001".getBytes(StandardCharsets.US_ASCII);
   var event=new ByteArrayOutputStream();event.write(18);event.write(track.length);event.writeBytes(track);
   transport.event=event.toByteArray();
@@ -89,17 +100,25 @@ public final class KaraokeTransportRegression {
   call(transport,"SubscribeToEvents");
   check(new String(track,StandardCharsets.US_ASCII).equals(ready.poll(4,TimeUnit.SECONDS)),"native MASK_READY and track URI decode");
   subscription.dispose();
-  System.out.println("KARAOKE_TRANSPORT_PASSED mask_field="+maskField+" checks="+checks);
+  System.out.println("KARAOKE_TRANSPORT_PASSED host="+args[1]+" checks="+checks);
  }
 }''',
 }
 
-for new_schema in (False, True):
-    fixture = work / ("mask-v2" if new_schema else "legacy")
+for host in ("legacy", "9.2.6", "9.2.8"):
+    new_schema = host != "legacy"
+    fixture = work / host
     request = "com/spotify/karaoke/esperanto/proto/KaraokePostStatusRequest.java"
     field = "public static final int MASK_VERSION_FIELD_NUMBER=2;" if new_schema else ""
     provided = {**sources, request: "package com.spotify.karaoke.esperanto.proto; "
                 "public final class KaraokePostStatusRequest {" + field + "}"}
+    if host == "9.2.8":
+        mappings = {"lqr": "h2s", "kqr": "g2s", "ky4": "e05"}
+        for old, new in mappings.items():
+            provided = {name.replace(old, new): content.replace(old, new) for name, content in provided.items()}
+        provided["p/h2s.java"] = provided["p/h2s.java"].replace("final g2s fo", "g2s ro")
+        # The old graph name is reused for an unrelated class in 9.2.8.
+        provided["p/lqr.java"] = "package p; public final class lqr {public Object get(){return null;}}"
     fixture.mkdir(parents=True, exist_ok=True)
     files = []
     for name, content in provided.items():
@@ -110,4 +129,4 @@ for new_schema in (False, True):
     subprocess.run([java_tool("javac"), "-d", str(fixture), str(module / "SpotifyKaraokeTransport.java"),
                     *map(str, files)], check=True)
     subprocess.run([java_tool("java"), "-cp", str(fixture), "dev.ivlyrics.spotify.KaraokeTransportRegression",
-                    str(new_schema).lower()], check=True)
+                    str(new_schema).lower(), host], check=True)

@@ -24,6 +24,7 @@ import de.robv.android.xposed.callbacks.XC_LoadPackage;
 import kr.ivlis.ivlyricsandroid.IvLyricsBridge;
 import kr.ivlis.ivlyricsandroid.BaseLyricsActivity;
 import kr.ivlis.ivlyricsandroid.SpotifyMetadataBridge;
+import kr.ivlis.ivlyricsandroid.SpotifyMetadataProfile;
 
 /** Native Spotify UI hooks for classic Xposed loaders, including LSPosed and LSPatch. */
 public final class SpotifyXposedHooks implements IXposedHookLoadPackage, IXposedHookZygoteInit {
@@ -165,7 +166,14 @@ public final class SpotifyXposedHooks implements IXposedHookLoadPackage, IXposed
     }
 
     private static void installExtras(ClassLoader loader, SpotifyHostProfile profile) {
-        optional("TRACK_METADATA", hooks -> hookMetadataParsers(loader, hooks));
+        // Host releases can remove one protobuf package or add a parse overload.
+        // A missing parser must not roll back other working metadata sources.
+        optional("TRACK_CLASSIC", hooks -> hookMetadataParser(loader, hooks,
+                "com.spotify.metadata.classic.proto.Metadata$Track", false));
+        optional("TRACK_METADATA", hooks -> hookMetadataParser(loader, hooks,
+                "com.spotify.metadata.proto.Metadata$Track", false));
+        optional("TRACK_BATCH", hooks -> hookMetadataParser(loader, hooks,
+                "com.spotify.metadata.cosmos.proto.MetadataCosmos$MultiResponse", true));
         if (profile.order != null) optional("CARD_ORDER", hooks -> hooks.add(SpotifyLyricsOrder.install(loader, profile)));
         if (profile.inline != null) optional("INLINE", hooks -> SpotifyInlineLyrics.install(loader, profile, hooks));
         if (profile.supportsSingAlong()) optional("KARAOKE", hooks -> {
@@ -178,47 +186,36 @@ public final class SpotifyXposedHooks implements IXposedHookLoadPackage, IXposed
                 }
             }));
         });
-        // These unrelated, optional features still use the 9.1.80-only bindings.
+        SpotifyMetadataProfile metadata = SpotifyMetadataProfile.forVersion(profile.versionName);
+        if (metadata != null) optional("METADATA_CLIENT", hooks -> hookMetadataClient(loader, metadata, hooks));
         if (profile == SpotifyHostProfile.V9_1_80) {
-            optional("METADATA_CLIENT", hooks -> hookMetadataClient(loader, hooks));
             optional("VIDEO_BUTTON", hooks -> hooks.addAll(SpotifyVideoButton.install(loader)));
         }
     }
 
-    private static void hookMetadataParsers(ClassLoader loader, List<XC_MethodHook.Unhook> hooks)
-            throws ReflectiveOperationException {
-        int parserHooks = 0;
-        for (String name : new String[]{"com.spotify.metadata.classic.proto.Metadata$Track", "com.spotify.metadata.proto.Metadata$Track"}) {
-            Class<?> type = Class.forName(name, false, loader);
-            for (Method method : type.getDeclaredMethods()) {
-                if (Modifier.isStatic(method.getModifiers()) && method.getReturnType() == type && method.getParameterTypes().length == 1) {
-                    hooks.add(XposedBridge.hookMethod(method, new XC_MethodHook() {
-                        @Override protected void afterHookedMethod(MethodHookParam param) {
-                            if (!param.hasThrowable()) SpotifyMetadataBridge.onTrackMetadata(param.getResult());
-                        }
-                    }));
-                    parserHooks++;
+    private static void hookMetadataParser(ClassLoader loader, List<XC_MethodHook.Unhook> hooks,
+                                           String name, boolean batch) throws ReflectiveOperationException {
+        Class<?> type = Class.forName(name, false, loader);
+        for (Method method : type.getDeclaredMethods()) {
+            if (!Modifier.isStatic(method.getModifiers()) || method.getReturnType() != type
+                    || method.getParameterTypes().length != 1
+                    || (batch && method.getParameterTypes()[0] != byte[].class)) continue;
+            hooks.add(XposedBridge.hookMethod(method, new XC_MethodHook() {
+                @Override protected void afterHookedMethod(MethodHookParam param) {
+                    if (param.hasThrowable() || param.getResult() == null) return;
+                    if (batch) SpotifyMetadataBridge.onMetadataBatch(param.getResult());
+                    else SpotifyMetadataBridge.onTrackMetadata(param.getResult());
                 }
-            }
+            }));
         }
-        if (parserHooks != 2) throw new NoSuchMethodException("Expected exactly two native track metadata parsers");
-        Class<?> batch = Class.forName("com.spotify.metadata.cosmos.proto.MetadataCosmos$MultiResponse", false, loader);
-        for (Method method : batch.getDeclaredMethods()) {
-            if (Modifier.isStatic(method.getModifiers()) && method.getReturnType() == batch &&
-                method.getParameterTypes().length == 1 && method.getParameterTypes()[0] == byte[].class) {
-                hooks.add(XposedBridge.hookMethod(method, new XC_MethodHook() {
-                    @Override protected void afterHookedMethod(MethodHookParam param) {
-                        if (!param.hasThrowable()) SpotifyMetadataBridge.onMetadataBatch(param.getResult());
-                    }
-                }));
-            }
-        }
+        if (hooks.isEmpty()) throw new NoSuchMethodException(name);
     }
 
-    private static void hookMetadataClient(ClassLoader loader, List<XC_MethodHook.Unhook> hooks)
+    private static void hookMetadataClient(ClassLoader loader, SpotifyMetadataProfile profile,
+                                           List<XC_MethodHook.Unhook> hooks)
             throws ReflectiveOperationException {
-        Class<?> client = SpotifyHostProfile.type(loader, "p.w1x");
-        Method request = client.getDeclaredMethod("b", SpotifyHostProfile.type(loader, "p.yh"));
+        Method request = profile.requestMethod(loader);
+        Class<?> client = request.getDeclaringClass();
         hooks.addAll(XposedBridge.hookAllConstructors(client, new XC_MethodHook() {
             @Override protected void afterHookedMethod(MethodHookParam param) {
                 if (!param.hasThrowable()) SpotifyMetadataBridge.onMetadataClient(param.thisObject);

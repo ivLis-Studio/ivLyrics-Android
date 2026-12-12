@@ -97,6 +97,7 @@ jobs:
           ./gradlew :shared:testDebugUnitTest :shared:lintDebug :app:lintDebug :spotify-module:lintDebug
           python3 -m unittest discover -s .github/scripts -p 'test_*.py'
           python3 tests/run_release_asset_regression.py
+          python3 tests/run_spotify_metadata_profile_regression.py
           python3 tests/run_module_metadata_fanout_regression.py
           python3 tests/run_module_hook_cache_regression.py
           python3 tests/run_lyrics_interval_regression.py

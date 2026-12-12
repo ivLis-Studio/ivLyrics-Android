@@ -496,7 +496,9 @@ public final class SpotifyKaraokeEligibility {
         V9_2_4("p.pth0", "p.svc", 17, "p.xth0", "p.anh0", "p.cnh0", "p.qft0",
                 "p.duh0", "p.b0i0", "p.mu4", "p.qx4", "a", "p.nyh", "p.yjh0", "p.xjh0"),
         V9_2_6("p.e5i0", "p.iyc", 18, "p.p5i0", "p.iyh0", "p.kyh0", "p.lvt0",
-                "p.w5i0", "p.tbi0", "p.dv4", "p.hy4", "b", "p.l3i", "p.cvh0", "p.bvh0");
+                "p.w5i0", "p.tbi0", "p.dv4", "p.hy4", "b", "p.l3i", "p.cvh0", "p.bvh0"),
+        V9_2_8("p.h3j0", "p.t6d", 18, "p.u3j0", "p.rvi0", "p.yvi0", "p.wyu0",
+                "p.b4j0", "p.iaj0", "p.uw4", "p.b05", "b", "p.dei", "p.psi0", "p.osi0");
 
         final String provider, mapper, repository, predicate, requestOrigin, stateOptional;
         final int branch;
@@ -526,6 +528,7 @@ public final class SpotifyKaraokeEligibility {
         static ModernMapping forProvider(String name) {
             if (V9_2_4.provider.equals(name)) return V9_2_4;
             if (V9_2_6.provider.equals(name)) return V9_2_6;
+            if (V9_2_8.provider.equals(name)) return V9_2_8;
             return null;
         }
     }

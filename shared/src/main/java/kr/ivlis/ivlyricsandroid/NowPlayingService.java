@@ -1,5 +1,6 @@
 package kr.ivlis.ivlyricsandroid;
 
+import android.app.NotificationManager;
 import android.content.ComponentName;
 import android.content.Context;
 import android.graphics.Bitmap;
@@ -10,6 +11,7 @@ import android.media.session.MediaController;
 import android.media.session.MediaSessionManager;
 import android.media.session.PlaybackState;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -39,8 +41,11 @@ public final class NowPlayingService extends NotificationListenerService {
     private static final String SPOTIFY_DJ_PLAYLIST_ID = "37i9dQZF1EYkqdzj48dyYq";
     private static final Set<Listener> LISTENERS = new CopyOnWriteArraySet<>();
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
+    private static final long REBIND_COOLDOWN_MS = 5_000L;
 
-    private static WeakReference<NowPlayingService> instance = new WeakReference<>(null);
+    // The activity and notification listener callbacks both run on the main thread.
+    private static WeakReference<NowPlayingService> connectedListener = new WeakReference<>(null);
+    private static long nextRebindUptimeMs;
     private static volatile TrackSnapshot latestSnapshot;
     /** The newest player snapshot, kept while a searched song is shown instead. */
     private static volatile TrackSnapshot latestPlayerSnapshot;
@@ -58,6 +63,10 @@ public final class NowPlayingService extends NotificationListenerService {
     private final ExecutorService artworkExecutor = Executors.newSingleThreadExecutor();
     private final Map<String, Bitmap> artworkCache = new ConcurrentHashMap<>();
     private final Set<String> artworkLoading = ConcurrentHashMap.newKeySet();
+    private final Runnable refreshAfterSessionChange = this::refreshSessions;
+    private final MediaSessionManager.OnActiveSessionsChangedListener sessionChanges =
+            controllers -> updateSessions(controllers, false);
+    private MediaSessionManager sessionManager;
     private SpotifyShortcutOverlayController shortcutOverlayController;
 
     interface Listener {
@@ -82,18 +91,36 @@ public final class NowPlayingService extends NotificationListenerService {
     }
 
     static void requestRefresh(Context context) {
-        if (embeddedPlayback) {
-            refreshEmbeddedController();
-            return;
-        }
-        NowPlayingService service = instance.get();
-        if (service != null) {
-            service.refreshSessions();
+        runOnMain(() -> {
+            if (embeddedPlayback) {
+                refreshEmbeddedController();
+                return;
+            }
+            NowPlayingService service = connectedListener.get();
+            if (service != null) service.refreshSessions();
+        });
+    }
+
+    static void ensureNotificationListenerConnected(Context context) {
+        if (embeddedPlayback || IvLyricsBridge.isEmbedded(context) || connectedListener.get() != null) return;
+        long now = SystemClock.uptimeMillis();
+        if (now < nextRebindUptimeMs) return;
+        try {
+            if (!isNotificationAccessEnabled(context)) return;
+            nextRebindUptimeMs = now + REBIND_COOLDOWN_MS;
+            requestRebind(new ComponentName(context, NowPlayingService.class));
+        } catch (SecurityException | IllegalStateException ignored) {
+            // Access can be revoked between the check and the request.
         }
     }
 
     static boolean isNotificationAccessEnabled(Context context) {
         if (IvLyricsBridge.isEmbedded(context)) return true;
+        ComponentName expected = new ComponentName(context, NowPlayingService.class);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+            NotificationManager manager = context.getSystemService(NotificationManager.class);
+            return manager != null && manager.isNotificationListenerAccessGranted(expected);
+        }
         String enabled = Settings.Secure.getString(
                 context.getContentResolver(),
                 "enabled_notification_listeners"
@@ -102,7 +129,6 @@ public final class NowPlayingService extends NotificationListenerService {
             return false;
         }
 
-        ComponentName expected = new ComponentName(context, NowPlayingService.class);
         String[] flattenedNames = enabled.split(":");
         for (String flattenedName : flattenedNames) {
             ComponentName componentName = ComponentName.unflattenFromString(flattenedName);
@@ -110,7 +136,7 @@ public final class NowPlayingService extends NotificationListenerService {
                 return true;
             }
         }
-        return enabled.toLowerCase(Locale.ROOT).contains(context.getPackageName().toLowerCase(Locale.ROOT));
+        return false;
     }
 
     static boolean togglePlayback() {
@@ -350,7 +376,6 @@ public final class NowPlayingService extends NotificationListenerService {
     @Override
     public void onCreate() {
         super.onCreate();
-        instance = new WeakReference<>(this);
         // The Google Play build has no Spotify shortcut: no overlay permission or accessibility service.
         if (!DistributionChannel.isGooglePlay(this)) {
             shortcutOverlayController = new SpotifyShortcutOverlayController(this);
@@ -360,14 +385,30 @@ public final class NowPlayingService extends NotificationListenerService {
     @Override
     public void onListenerConnected() {
         super.onListenerConnected();
-        instance = new WeakReference<>(this);
+        if (embeddedPlayback || connectedListener.get() == this) return;
+        connectedListener = new WeakReference<>(this);
+        sessionManager = (MediaSessionManager) getSystemService(Context.MEDIA_SESSION_SERVICE);
+        if (sessionManager != null) {
+            try {
+                sessionManager.addOnActiveSessionsChangedListener(sessionChanges,
+                        new ComponentName(this, NowPlayingService.class), MAIN);
+            } catch (SecurityException ignored) {
+                // A simultaneous permission change can reject registration.
+            }
+        }
         refreshSessions();
+    }
+
+    @Override
+    public void onListenerDisconnected() {
+        super.onListenerDisconnected();
+        disconnectListener();
     }
 
     @Override
     public void onNotificationPosted(StatusBarNotification sbn) {
         super.onNotificationPosted(sbn);
-        if (!affectsSpotifySession(sbn)) return;
+        if (!isListening() || !affectsSpotifySession(sbn)) return;
         refreshSessions();
         scheduleRefreshBurst();
     }
@@ -375,7 +416,7 @@ public final class NowPlayingService extends NotificationListenerService {
     @Override
     public void onNotificationRemoved(StatusBarNotification sbn) {
         super.onNotificationRemoved(sbn);
-        if (!affectsSpotifySession(sbn)) return;
+        if (!isListening() || !affectsSpotifySession(sbn)) return;
         refreshSessions();
     }
 
@@ -391,36 +432,64 @@ public final class NowPlayingService extends NotificationListenerService {
 
     @Override
     public void onDestroy() {
-        unregisterActiveCallback();
+        disconnectListener();
         if (shortcutOverlayController != null) {
             shortcutOverlayController.destroy();
             shortcutOverlayController = null;
         }
         artworkExecutor.shutdownNow();
-        if (instance.get() == this) {
-            instance = new WeakReference<>(null);
-        }
         super.onDestroy();
     }
 
-    private void refreshSessions() {
-        try {
-            MediaSessionManager manager = (MediaSessionManager) getSystemService(Context.MEDIA_SESSION_SERVICE);
-            if (manager == null) return;
+    private boolean isListening() {
+        return !embeddedPlayback && connectedListener.get() == this;
+    }
 
-            ComponentName componentName = new ComponentName(this, NowPlayingService.class);
-            List<MediaController> controllers = manager.getActiveSessions(componentName);
-            MediaController selected = selectController(controllers);
-            if (selected == null) {
-                publish(null);
-                return;
+    private void disconnectListener() {
+        if (connectedListener.get() != this) return;
+        connectedListener.clear();
+        MAIN.removeCallbacks(refreshAfterSessionChange);
+        if (sessionManager != null) {
+            try {
+                sessionManager.removeOnActiveSessionsChangedListener(sessionChanges);
+            } catch (SecurityException ignored) {
+                // Android may have already revoked notification access.
             }
-
-            registerActiveCallback(selected);
-            publish(buildSnapshot(selected));
-        } catch (SecurityException ignored) {
-            publish(null);
+            sessionManager = null;
         }
+        if (embeddedPlayback) return;
+        clearStandaloneSession();
+        Context appContext = getApplicationContext();
+        // A disconnect immediately after a successful rebind must still get
+        // one recovery attempt once the cooldown expires. No polling loop.
+        long delay = Math.max(0, nextRebindUptimeMs - SystemClock.uptimeMillis());
+        MAIN.postDelayed(() -> ensureNotificationListenerConnected(appContext), delay);
+    }
+
+    private void refreshSessions() {
+        if (!isListening() || sessionManager == null) return;
+        try {
+            updateSessions(sessionManager.getActiveSessions(new ComponentName(this, NowPlayingService.class)), true);
+        } catch (SecurityException ignored) {
+            clearStandaloneSession();
+        }
+    }
+
+    private void updateSessions(List<MediaController> controllers, boolean refreshCurrent) {
+        if (!isListening()) return;
+        MediaController selected = selectController(controllers);
+        if (selected == null) {
+            clearStandaloneSession();
+            return;
+        }
+        MediaController previous = activeController;
+        MediaController current = registerActiveCallback(selected);
+        if (refreshCurrent || current != previous) publish(buildSnapshot(current));
+    }
+
+    private void clearStandaloneSession() {
+        unregisterActiveCallback();
+        if (latestPlayerSnapshot != null) publish(null);
     }
 
     private MediaController selectController(List<MediaController> controllers) {
@@ -429,11 +498,12 @@ public final class NowPlayingService extends NotificationListenerService {
         }
 
         MediaController pausedCandidate = null;
+        MediaController pendingCandidate = null;
         for (MediaController controller : controllers) {
-            if (controller == null || controller.getMetadata() == null) {
-                continue;
-            }
-            if (!isSpotifyPackage(controller.getPackageName())) {
+            if (controller == null || !isSpotifyPackage(controller.getPackageName())) continue;
+            if (controller.getMetadata() == null) {
+                // A new Spotify session can become active before it reports the current song.
+                if (pendingCandidate == null) pendingCandidate = controller;
                 continue;
             }
             PlaybackState state = controller.getPlaybackState();
@@ -445,7 +515,7 @@ public final class NowPlayingService extends NotificationListenerService {
                 pausedCandidate = controller;
             }
         }
-        return pausedCandidate;
+        return pausedCandidate != null ? pausedCandidate : pendingCandidate;
     }
 
     private static boolean isSpotifyPackage(String packageName) {
@@ -453,9 +523,10 @@ public final class NowPlayingService extends NotificationListenerService {
         return value.startsWith(SPOTIFY_PACKAGE_PREFIX);
     }
 
-    private void registerActiveCallback(MediaController controller) {
-        if (activeController == controller && activeCallback != null) {
-            return;
+    private MediaController registerActiveCallback(MediaController controller) {
+        if (activeController != null && activeCallback != null
+                && activeController.getSessionToken().equals(controller.getSessionToken())) {
+            return activeController;
         }
 
         unregisterActiveCallback();
@@ -463,34 +534,39 @@ public final class NowPlayingService extends NotificationListenerService {
         activeCallback = new MediaController.Callback() {
             @Override
             public void onPlaybackStateChanged(PlaybackState state) {
-                publish(buildSnapshot(controller));
-                scheduleRefreshBurst();
+                onPlayerChanged();
             }
 
             @Override
             public void onMetadataChanged(MediaMetadata metadata) {
-                publish(buildSnapshot(controller));
-                scheduleRefreshBurst();
+                onPlayerChanged();
             }
 
             @Override
             public void onQueueTitleChanged(CharSequence title) {
-                publish(buildSnapshot(controller));
-                scheduleRefreshBurst();
+                onPlayerChanged();
             }
 
             @Override
             public void onExtrasChanged(Bundle extras) {
-                publish(buildSnapshot(controller));
-                scheduleRefreshBurst();
+                onPlayerChanged();
             }
 
             @Override
             public void onSessionDestroyed() {
+                if (!isListening() || activeCallback != this) return;
+                unregisterActiveCallback();
                 refreshSessions();
             }
+
+            private void onPlayerChanged() {
+                if (!isListening() || activeCallback != this) return;
+                publish(buildSnapshot(controller));
+                scheduleRefreshBurst();
+            }
         };
-        controller.registerCallback(activeCallback);
+        controller.registerCallback(activeCallback, MAIN);
+        return controller;
     }
 
     private void unregisterActiveCallback() {
@@ -507,9 +583,11 @@ public final class NowPlayingService extends NotificationListenerService {
     }
 
     private void scheduleRefreshBurst() {
-        MAIN.postDelayed(this::refreshSessions, 80L);
-        MAIN.postDelayed(this::refreshSessions, 240L);
-        MAIN.postDelayed(this::refreshSessions, 560L);
+        if (!isListening()) return;
+        MAIN.removeCallbacks(refreshAfterSessionChange);
+        MAIN.postDelayed(refreshAfterSessionChange, 80L);
+        MAIN.postDelayed(refreshAfterSessionChange, 240L);
+        MAIN.postDelayed(refreshAfterSessionChange, 560L);
     }
 
     private TrackSnapshot buildSnapshot(MediaController controller) {
@@ -610,6 +688,7 @@ public final class NowPlayingService extends NotificationListenerService {
         latestPlayerSnapshot = snapshot;
         if (lyricsSearchSnapshot == null) latestSnapshot = snapshot;
         MAIN.post(() -> {
+            if (snapshot != null && !isListening()) return;
             if (shortcutOverlayController != null) {
                 shortcutOverlayController.update(snapshot);
             }
@@ -646,8 +725,10 @@ public final class NowPlayingService extends NotificationListenerService {
                     artworkCache.put(cacheKey, bitmap);
                 }
                 artworkLoading.remove(cacheKey);
-                if (bitmap != null && activeController == controller) {
-                    publish(buildSnapshot(controller));
+                if (bitmap != null) {
+                    MAIN.post(() -> {
+                        if (isListening() && activeController == controller) publish(buildSnapshot(controller));
+                    });
                 }
             });
         } catch (RuntimeException ignored) {

@@ -18,6 +18,7 @@ final class SpotifyNativeMetadataClient {
         @Override protected boolean removeEldestEntry(Map.Entry<String, Long> value) { return size() > 256; }
     };
     private static Object client;
+    private static SpotifyMetadataProfile profile;
     private static boolean availabilityLogged;
     private static Object subscription;
     private static String pendingUri = "";
@@ -26,10 +27,13 @@ final class SpotifyNativeMetadataClient {
     private SpotifyNativeMetadataClient() {}
 
     static void attach(Object value) {
+        if (value == null) return;
+        SpotifyMetadataProfile incoming = SpotifyMetadataProfile.forClient(value.getClass());
+        if (incoming == null) return;
         MAIN.post(() -> {
-            if (value == null || !value.getClass().getName().equals("p.w1x")) return;
             if (client == value) return;
             client = value;
+            profile = incoming;
             if (!availabilityLogged) {
                 availabilityLogged = true;
                 Log.i(TAG, "Native TrackV4 metadata client available");
@@ -54,22 +58,26 @@ final class SpotifyNativeMetadataClient {
         final int requestGeneration = ++generation;
         try {
             ClassLoader loader = client.getClass().getClassLoader();
-            Class<?> function = Class.forName("kotlin.jvm.functions.Function1", false, loader);
-            Class<?> trackType = Class.forName("p.fs61", false, loader);
-            Object unit = Class.forName("p.x181", false, loader).getField("a").get(null);
+            Method requestMethod = profile.requestMethod(loader);
+            Class<?> requestType = requestMethod.getParameterTypes()[0];
+            Class<?> function = Class.forName(profile.functionType, false, loader);
+            Class<?> trackType = Class.forName(profile.trackType, false, loader);
+            Class<?> externalIdType = profile.externalIdType == null ? null
+                : Class.forName(profile.externalIdType, false, loader);
+            Object unit = Class.forName(profile.unitType, false, loader).getField("a").get(null);
             Object query = Proxy.newProxyInstance(loader, new Class<?>[]{function}, (proxy, method, args) -> {
                 if (method.getName().equals("invoke")) {
+                    // Kotlin's Unit callback is independent of the builder's return value.
                     args[0].getClass().getMethod("a", String.class, Class.class, boolean.class)
                         .invoke(args[0], uri, trackType, false);
                     return unit;
                 }
                 return proxyObjectMethod(proxy, method, args);
             });
-            Class<?> requestType = Class.forName("p.yh", false, loader);
             Object request = requestType.getConstructor(String.class, boolean.class, function)
                 .newInstance("ivlyrics-isrc", false, query);
-            Object observable = client.getClass().getMethod("b", requestType).invoke(client, request);
-            Class<?> observableType = Class.forName("io.reactivex.rxjava3.core.Observable", false, loader);
+            Object observable = requestMethod.invoke(client, request);
+            Class<?> observableType = requestMethod.getReturnType();
             observable = observableType.getMethod("timeout", long.class, TimeUnit.class)
                 .invoke(observable, 12L, TimeUnit.SECONDS);
             Class<?> consumerType = Class.forName("io.reactivex.rxjava3.functions.Consumer", false, loader);
@@ -77,7 +85,7 @@ final class SpotifyNativeMetadataClient {
             Object success = Proxy.newProxyInstance(loader, new Class<?>[]{consumerType}, (proxy, method, args) -> {
                 if (method.getName().equals("accept")) {
                     Object response = args[0];
-                    MAIN.post(() -> consume(requestGeneration, uri, trackType, response));
+                    MAIN.post(() -> consume(requestGeneration, uri, trackType, externalIdType, response));
                     return null;
                 }
                 return proxyObjectMethod(proxy, method, args);
@@ -102,20 +110,21 @@ final class SpotifyNativeMetadataClient {
             Log.i(TAG, "Requesting current-track public ISRC through native metadata");
             // An absolute bound also covers streams which repeatedly emit incomplete metadata.
             MAIN.postDelayed(() -> finish(requestGeneration, "Native ISRC request time limit"), 12_000L);
-        } catch (ReflectiveOperationException | RuntimeException error) {
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError error) {
             finish(requestGeneration, "Native ISRC request setup failed: " + error.getClass().getSimpleName());
         }
     }
 
-    private static void consume(int expectedGeneration, String uri, Class<?> trackType, Object response) {
+    private static void consume(int expectedGeneration, String uri, Class<?> trackType, Class<?> externalIdType,
+                                Object response) {
         if (expectedGeneration != generation) return;
         try {
             Object result = response.getClass().getMethod("a", Class.class, String.class).invoke(response, trackType, uri);
-            if (!uri.equals(NativeTrackIdentity.field(result, "a"))) return;
+            if (result == null || !uri.equals(NativeTrackIdentity.field(result, "a"))) return;
             Object track = NativeTrackIdentity.field(result, "b");
             if (track == null) return; // Keep observing a loading response until metadata or timeout.
             if (!trackType.isInstance(track)) throw new IllegalStateException("Unexpected native metadata type");
-            boolean resolved = SpotifyMetadataBridge.onRequestedTrackV4(uri, track);
+            boolean resolved = SpotifyMetadataBridge.onRequestedTrackV4(uri, track, externalIdType);
             finish(expectedGeneration, resolved ? "Native ISRC lookup resolved" : "Native metadata has no ISRC");
         } catch (ReflectiveOperationException | RuntimeException error) {
             finish(expectedGeneration, "Native ISRC response shape failed: " + error.getClass().getSimpleName());

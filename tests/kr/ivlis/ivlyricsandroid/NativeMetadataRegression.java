@@ -28,6 +28,24 @@ public final class NativeMetadataRegression {
         check(LyricsProviderSelectionPlan.shouldRecheckCachedResult(cached, settings, "JPP302400443"), "late ISRC rechecks cached karaoke");
         check(!LyricsProviderSelectionPlan.shouldRecheckCachedResult(cached.withMetadata("JPP302400443", "35xfPPSPHG42a8MSoHBymZ"), settings, "JPP302400443"), "checked identity does not repeatedly recheck");
         check(!LyricsProviderSelectionPlan.shouldRecheckCachedResult(cached.withSelection("open-lyrics", "manual"), settings, "JPP302400443"), "manual selection preserved");
+        String id = uri.substring("spotify:track:".length());
+        EmbeddedTrackLookup lookup = new EmbeddedTrackLookup();
+        EmbeddedTrackLookup.Fetch exact = key -> new JSONObject().put("trackId", key)
+                .put("isrc", "JP-P30-24-00443").toString();
+        check(!lookup.canLookup(uri, 0), "no malformed ID requests");
+        check(lookup.resolve(id, 0, key -> exact.read(key.toLowerCase(Locale.ROOT))).isEmpty(), "case-sensitive response ID");
+        check(lookup.resolve(id, 1, key -> { throw new AssertionError("duplicate request"); }).isEmpty(), "miss throttled");
+        check(lookup.resolve(id, 61_000, exact).equals("JPP302400443"), "miss expires, verified recording used");
+        check(lookup.resolve(id, 62_000, key -> new JSONObject().put("trackId", key).put("isrc","bad").toString()).isEmpty(),
+                "invalid recording not used");
+        RequestCancellation cancel = new RequestCancellation();
+        cancel.run(() -> {
+            try {
+                lookup.resolve(id, 130_000, key -> { cancel.cancel(); return exact.read(key); });
+                throw new AssertionError("cancelled lookup returned");
+            } catch (java.io.IOException | org.json.JSONException e) { throw new AssertionError(e); }
+        });
+        check(lookup.canLookup(id, 130_001), "cancellation doesn't block replay");
         // An asynchronous lookup for A must not revert a newer committed song B.
         java.lang.reflect.Field latest = NowPlayingService.class.getDeclaredField("latestSnapshot");
         latest.setAccessible(true);

@@ -50,8 +50,10 @@ final class SpotifyInlineLyrics {
         Field visibilityBranch = field(visibility, "a", mapping.rendererBranchType());
         Field layoutBlocked = field(visibility, "b", boolean.class);
         Field preferenceEnabled = field(visibility, "c", boolean.class);
-        Field playbackAvailable = field(visibility, "d", boolean.class);
-        Field mixingBlocked = field(visibility, "e", boolean.class);
+        // 9.2.8 combines three flows. Its last flag is mixing, not playback availability.
+        Field playbackAvailable = mapping.playbackField() == null ? null
+                : field(visibility, mapping.playbackField(), boolean.class);
+        Field mixingBlocked = field(visibility, mapping.mixingField(), boolean.class);
         Method render = renderer.getDeclaredMethod(mapping.rendererMethod(), Object.class, Object.class,
                 Object.class, Object.class, Object.class);
         Method visibilityUpdate = visibility.getDeclaredMethod("invokeSuspend", Object.class);
@@ -72,7 +74,7 @@ final class SpotifyInlineLyrics {
                 canvasBlocked = layoutBlocked.getBoolean(param.thisObject);
                 mixingActive = mixingBlocked.getBoolean(param.thisObject);
                 nativeLayoutAllows = Gates.layoutAllows(canvasBlocked, mixingActive);
-                boolean allowed = playbackAvailable.getBoolean(param.thisObject);
+                boolean allowed = playbackAvailable == null || playbackAvailable.getBoolean(param.thisObject);
                 if (!legacy) {
                     // Newer hosts share availability with video reporting and the Lyrics menu.
                     // Leave those checks intact and only adjust the inline layout's mixing gate.

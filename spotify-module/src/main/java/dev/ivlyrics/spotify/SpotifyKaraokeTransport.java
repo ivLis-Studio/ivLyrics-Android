@@ -199,17 +199,22 @@ public final class SpotifyKaraokeTransport {
             } catch (ClassNotFoundException | NoSuchFieldException ignored) {
                 return null;
             }
-            return new MaskVersion(loader);
+            try {
+                return new MaskVersion(loader, "p.lqr", "fo", "p.kqr", "p.ky4"); // 9.2.6.2785
+            } catch (ClassNotFoundException | NoSuchFieldException | NoSuchMethodException oldMappingUnavailable) {
+                // 9.2.8.2987: ttq1.e.get() delegates through exw.e to the app graph's provider.
+                return new MaskVersion(loader, "p.h2s", "ro", "p.g2s", "p.e05");
+            }
         }
 
-        private MaskVersion(ClassLoader loader) throws ReflectiveOperationException {
-            // 9.2.6.2785: the SingAlong service's config supplier delegates to this graph provider.
-            Class<?> graph = Class.forName("p.lqr", false, loader);
+        private MaskVersion(ClassLoader loader, String graphName, String fieldName, String providerName,
+                String configName) throws ReflectiveOperationException {
+            Class<?> graph = Class.forName(graphName, false, loader);
             Class<?> app = Class.forName("com.spotify.music.SpotifyApplication", false, loader);
-            Class<?> providerType = Class.forName("p.kqr", false, loader);
-            Class<?> config = Class.forName("p.ky4", false, loader);
+            Class<?> providerType = Class.forName(providerName, false, loader);
+            Class<?> config = Class.forName(configName, false, loader);
             graphConstructor = graph.getConstructor(app);
-            providerField = graph.getField("fo");
+            providerField = graph.getField(fieldName);
             getConfig = providerType.getMethod("get");
             isV2 = config.getMethod("b");
             if (providerField.getType() != providerType || isV2.getReturnType() != boolean.class) {

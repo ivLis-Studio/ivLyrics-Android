@@ -111,6 +111,14 @@ public final class ModuleMetadataFanoutRegression {
   NowPlayingService.publish(new TrackSnapshot(uri(149),"",500)); Handler.drain();
   check(NowPlayingService.current.isrc.equals(isrc(149)),"future track resolves from cache without a new parser result");
 
+  SpotifyMetadataBridge.onContextTrack(uri(501), Map.of("isrc",isrc(501)));
+  Handler.drain();
+  check(NowPlayingService.current.isrc.equals(isrc(149)),"next card does not change current ISRC");
+  NowPlayingService.publish(new TrackSnapshot(uri(501),"",0)); Handler.drain();
+  check(NowPlayingService.current.isrc.equals(isrc(501)),"card before player publication retains exact identity");
+  SpotifyMetadataBridge.onContextTrack(uri(501),null); Handler.drain();
+  check(NowPlayingService.current.isrc.equals(isrc(501)),"missing metadata does not drop a matched identity");
+
   String alias=uri(500);
   NowPlayingService.current=new TrackSnapshot(alias,"",1200);
   check(SpotifyMetadataBridge.onRequestedTrackV4(alias,new V4(uri(1),List.of(new Id("isrc",isrc(1))))),"accept validated relinked envelope");

@@ -12,6 +12,7 @@ python3 tests/run_motion_lyrics_regression.py
 python3 tests/run_interlude_handoff_regression.py
 python3 tests/run_lyrics_metadata_cache_regression.py
 python3 tests/run_metadata_regression.py
+python3 tests/run_spotify_metadata_profile_regression.py
 python3 tests/run_provider_attribution_regression.py
 python3 tests/run_provider_overlap_regression.py
 python3 tests/run_provider_network_regression.py
@@ -300,7 +301,7 @@ flag does not affect song cards, and episode-backed tracks and other non-song UR
 remain excluded. It requires only a JDK and does not simulate Android hooks or
 claim that device rendering passed.
 
-The module hook-cache regression also checks SingAlong playback gating on 9.2.4 and 9.2.6
+The module hook-cache regression also checks SingAlong playback gating on 9.2.4, 9.2.6 and 9.2.8
 fixtures, including offline changes from the MediaSession and PlaybackState, Spotify Connect,
 LOW quality, missing state, and callbacks from replaced media sessions.
 
