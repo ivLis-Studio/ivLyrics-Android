@@ -151,6 +151,7 @@ final class AppI18n {
         addAlbumArtLpStrings(languages);
         addMotionLyricsStrings(languages);
         addMotionComfortStrings(languages);
+        addMotionDirectionStrings(languages);
         addLyricsRegenerateStrings(languages);
         addSingAlongStrings(languages);
         addErrorMessageStrings(languages);
@@ -790,6 +791,35 @@ final class AppI18n {
                 {"id", "Intensitas gerakan", "Tenang", "Normal", "Liar", "Rotasi layar", "Penuh", "Lembut", "Mati", "Mode aman fotosensitif", "Arahkan ulang", "Opsi gerakan"},
                 {"ms", "Keamatan gerakan", "Tenang", "Biasa", "Liar", "Putaran skrin", "Penuh", "Lembut", "Mati", "Mod selamat fotosensitif", "Arahkan semula", "Pilihan gerakan"},
                 {"tr", "Hareket yoğunluğu", "Sakin", "Normal", "Coşkulu", "Ekran döndürme", "Tam", "Hafif", "Kapalı", "Işığa duyarlılık için güvenli mod", "Yeniden yönet", "Hareket seçenekleri"}
+        };
+        addRows(languages, keys, rows);
+    }
+
+    private static void addMotionDirectionStrings(Map<String, Map<String, String>> languages) {
+        String[] keys = {"motion.direction_ai", "motion.direction_builtin", "motion.direction_provider_required"};
+        String[][] rows = {
+                {"ko", "AI 연출", "기본 연출", "AI 제공자가 설정되지 않았습니다. 설정에서 AI 제공자를 선택해주세요."},
+                {"en", "AI direction", "Built-in direction", "No AI provider is set up. Choose an AI provider in Settings."},
+                {"zh-CN", "AI 编排", "内置编排", "尚未设置 AI 提供商。请在设置中选择 AI 提供商。"},
+                {"zh-TW", "AI 編排", "內建編排", "尚未設定 AI 提供者。請在設定中選擇 AI 提供者。"},
+                {"ja", "AI演出", "標準演出", "AIプロバイダーが設定されていません。設定でAIプロバイダーを選択してください。"},
+                {"hi", "AI निर्देशन", "अंतर्निहित निर्देशन", "कोई AI प्रदाता सेट नहीं है। सेटिंग्स में AI प्रदाता चुनें।"},
+                {"es", "Dirección por IA", "Dirección integrada", "No hay ningún proveedor de IA configurado. Elige uno en Ajustes."},
+                {"fr", "Réalisation par IA", "Réalisation intégrée", "Aucun fournisseur d’IA n’est configuré. Choisissez-en un dans les paramètres."},
+                {"ar", "إخراج بالذكاء الاصطناعي", "إخراج مدمج", "لم يتم إعداد مزوّد ذكاء اصطناعي. اختر مزوّدًا من الإعدادات."},
+                {"fa", "کارگردانی هوش مصنوعی", "کارگردانی داخلی", "هیچ ارائه‌دهنده هوش مصنوعی تنظیم نشده است. در تنظیمات یکی را انتخاب کنید."},
+                {"de", "KI-Regie", "Integrierte Regie", "Kein KI-Anbieter eingerichtet. Wähle in den Einstellungen einen KI-Anbieter aus."},
+                {"ru", "Режиссура ИИ", "Встроенная режиссура", "Поставщик ИИ не настроен. Выберите его в настройках."},
+                {"sv", "AI-regi", "Inbyggd regi", "Ingen AI-leverantör är konfigurerad. Välj en i inställningarna."},
+                {"pt", "Direção por IA", "Direção integrada", "Nenhum provedor de IA configurado. Escolha um nas configurações."},
+                {"bn", "AI পরিচালনা", "অন্তর্নির্মিত পরিচালনা", "কোনো AI প্রদানকারী সেট করা নেই। সেটিংসে একটি AI প্রদানকারী বেছে নিন।"},
+                {"cs", "Režie AI", "Vestavěná režie", "Není nastaven žádný poskytovatel AI. Vyberte ho v nastavení."},
+                {"it", "Regia IA", "Regia integrata", "Nessun provider di IA configurato. Scegline uno nelle impostazioni."},
+                {"th", "กำกับด้วย AI", "การกำกับในตัว", "ยังไม่ได้ตั้งค่าผู้ให้บริการ AI โปรดเลือกในการตั้งค่า"},
+                {"vi", "Dàn dựng bằng AI", "Dàn dựng tích hợp", "Chưa thiết lập nhà cung cấp AI. Hãy chọn một nhà cung cấp trong Cài đặt."},
+                {"id", "Pengarahan AI", "Pengarahan bawaan", "Penyedia AI belum diatur. Pilih penyedia AI di Pengaturan."},
+                {"ms", "Arahan AI", "Arahan terbina dalam", "Tiada penyedia AI ditetapkan. Pilih penyedia AI dalam Tetapan."},
+                {"tr", "Yapay zekâ yönetimi", "Yerleşik yönetim", "Yapay zekâ sağlayıcısı ayarlanmadı. Ayarlar'dan bir sağlayıcı seçin."}
         };
         addRows(languages, keys, rows);
     }

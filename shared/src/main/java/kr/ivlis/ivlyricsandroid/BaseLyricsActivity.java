@@ -30,6 +30,7 @@ import android.graphics.Rect;
 import android.graphics.Shader;
 import android.graphics.Typeface;
 import android.graphics.drawable.ColorDrawable;
+import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.Icon;
 import android.graphics.drawable.RippleDrawable;
@@ -115,7 +116,9 @@ import java.util.Collections;
 import java.util.Date;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
@@ -335,6 +338,8 @@ public class BaseLyricsActivity extends Activity implements
     private ScrollView settingsScrollView;
     // Redesigned settings (home list → menus, search, theme, live preview).
     private SettingsKit settingsKit;
+    private SettingsKit trackPopupKit;
+    private SettingsKit trackPanelKit;
     private String settingsRoute = SETTINGS_ROUTE_HOME;
     private TextView currentTrackSettingsSummary;
     /** Settings are fading out; a rebuild that lands meanwhile must not bring them back. */
@@ -3022,6 +3027,10 @@ public class BaseLyricsActivity extends Activity implements
             @Override
             public void onDirectionRequested(String prompt, MotionLyricsModeView.DirectionCallback callback) {
                 AiLyricsSettings.Snapshot settings = aiLyricsSettings.snapshot();
+                if (settings.provider.translationOnly() || !settings.hasApiKey() || !settings.hasModel()) {
+                    callback.onAnswer(null, ui("motion.direction_provider_required"));
+                    return;
+                }
                 appendLog("motion lyrics: asking " + settings.provider.label + " for a direction");
                 aiLyricsRepository.requestMotionDirection(prompt, settings, (answer, error) -> {
                     if (error != null) {
@@ -3105,6 +3114,8 @@ public class BaseLyricsActivity extends Activity implements
                     ui("motion.intensity"), new String[]{ui("motion.intensity_calm"), ui("motion.intensity_normal"), ui("motion.intensity_wild")},
                     ui("motion.rotation"), new String[]{ui("motion.rotation_full"), ui("motion.rotation_gentle"), ui("motion.rotation_off")},
                     ui("motion.safe"));
+            motionLyricsModeView.setDirectionText(ui("motion.direction_ai"), ui("motion.direction_builtin"),
+                    ui("motion.direction_provider_required"));
         }
     }
 
@@ -3336,8 +3347,19 @@ public class BaseLyricsActivity extends Activity implements
             return;
         }
         AiLyricsSettings.Snapshot settings = aiLyricsSettings == null ? null : aiLyricsSettings.snapshot();
-        motionLyricsModeView.setAiAvailable(settings != null
-                && !settings.provider.translationOnly() && settings.hasApiKey() && settings.hasModel());
+        String director = "";
+        if (settings != null && !settings.provider.translationOnly() && settings.hasApiKey() && settings.hasModel()) {
+            Set<String> models = new LinkedHashSet<>();
+            for (AiLyricsSettings.Snapshot connection : settings.openAIConnectionSnapshots()) {
+                boolean hasKey = "chatgpt".equals(connection.provider.id)
+                        ? !connection.apiKeys.trim().isEmpty() : connection.hasApiKey();
+                if (hasKey && connection.model != null && !connection.model.trim().isEmpty()) {
+                    models.add(connection.model.trim());
+                }
+            }
+            if (!models.isEmpty()) director = settings.provider.label + " · " + TextUtils.join(", ", models);
+        }
+        motionLyricsModeView.setAiDirector(director);
         int accent = motionLyricsAccent(track);
         String key = track.stableKey() + "|" + accent;
         if (currentLyricsResult != motionSongLyrics || !key.equals(motionSongKey)) {
@@ -4884,10 +4906,12 @@ public class BaseLyricsActivity extends Activity implements
     }
 
     private LinearLayout buildLyricsLanguageSettingsPanel() {
+        if (trackPopupKit == null) trackPopupKit = new SettingsKit(this, SettingsPalette.DARK);
+        trackPanelKit = trackPopupKit;
         LinearLayout panel = new LinearLayout(this);
         panel.setOrientation(LinearLayout.VERTICAL);
         panel.setPadding(dp(14), dp(12), dp(14), dp(12));
-        panel.setBackground(lyricsLanguageSettingsPanelBackground(false));
+        trackPanelSurface(panel, 14, false);
 
         panel.addView(buildPlayerModeRow(), matchWrap());
 
@@ -4916,7 +4940,7 @@ public class BaseLyricsActivity extends Activity implements
         lyricsLanguageSettingsContent.setOrientation(LinearLayout.VERTICAL);
         panel.addView(lyricsLanguageSettingsContent, topMargin(matchWrap(), dp(10)));
 
-        selectedLanguageRuleView = label("", 12f, Color.argb(210, 255, 255, 255), AppFonts.semiBold(this));
+        selectedLanguageRuleView = trackPanelLabel("", 12f, true, AppFonts.semiBold(this));
         selectedLanguageRuleView.setLineSpacing(dp(2), 1f);
         lyricsLanguageSettingsContent.addView(selectedLanguageRuleView, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -4940,7 +4964,7 @@ public class BaseLyricsActivity extends Activity implements
         switchRowParams.topMargin = dp(10);
         lyricsLanguageSettingsContent.addView(switchRow, switchRowParams);
 
-        languageTranslationSwitch = settingSwitch(ui("lyrics.translation"), "");
+        languageTranslationSwitch = trackPanelSwitch(ui("lyrics.translation"), "");
         languageTranslationSwitch.setOnCheckedChangeListener((buttonView, isChecked) -> {
             updateSelectedLanguageRuleStatusFromUi();
             saveLyricsLanguageRuleAndRefresh();
@@ -4949,7 +4973,7 @@ public class BaseLyricsActivity extends Activity implements
         translationParams.rightMargin = dp(4);
         switchRow.addView(languageTranslationSwitch, translationParams);
 
-        languagePronunciationSwitch = settingSwitch(ui("lyrics.pronunciation"), "");
+        languagePronunciationSwitch = trackPanelSwitch(ui("lyrics.pronunciation"), "");
         languagePronunciationSwitch.setOnCheckedChangeListener((buttonView, isChecked) -> {
             updateSelectedLanguageRuleStatusFromUi();
             saveLyricsLanguageRuleAndRefresh();
@@ -4958,8 +4982,8 @@ public class BaseLyricsActivity extends Activity implements
         pronunciationParams.leftMargin = dp(4);
         switchRow.addView(languagePronunciationSwitch, pronunciationParams);
 
-        culturalAnnotationRegenerateButton = debugButton(
-                ui("tmi.regenerate") + " · " + ui("loading.cultural_annotations")
+        culturalAnnotationRegenerateButton = languageButton(
+                ui("tmi.regenerate") + " · " + ui("loading.cultural_annotations"), false
         );
         culturalAnnotationRegenerateButton.setOnClickListener(view -> {
             requestCulturalAnnotations(true);
@@ -4989,6 +5013,7 @@ public class BaseLyricsActivity extends Activity implements
         lyricsManualSearchContent = buildLyricsManualSearchContent();
         panel.addView(lyricsManualSearchContent, topMargin(matchWrap(), dp(10)));
         SettingsAppearance.styleControls(panel);
+        applyTrackPanelStyles(panel);
         switchLyricsPopupTab(activeLyricsPopupTab);
         return panel;
     }
@@ -5046,17 +5071,17 @@ public class BaseLyricsActivity extends Activity implements
         tile.setGravity(Gravity.CENTER);
         tile.setMinimumHeight(dp(stacked ? 68 : 48));
         tile.setPadding(dp(8), dp(stacked ? 11 : 6), dp(8), dp(stacked ? 10 : 6));
-        tile.setBackground(SettingsAppearance.actionBackground(this, SettingsAppearance.CONTROL, 12, false));
+        trackPanelStyle(tile, kit -> tile.setBackground(trackPanelAction(kit, kit.p.surface3, 12)));
         tile.setContentDescription(description == null || description.isEmpty() ? label : description);
         makeRemoteFocusable(tile);
         tile.setClickable(true);
         tile.setOnClickListener(open);
 
         ImageView icon = new ImageView(this);
-        icon.setImageDrawable(new SettingsKit.SvgIcon(iconPath, SettingsAppearance.TEXT, dp(22), 1.7f));
+        trackPanelStyle(icon, kit -> icon.setImageDrawable(new SettingsKit.SvgIcon(iconPath, kit.p.text, dp(22), 1.7f)));
         tile.addView(icon, new LinearLayout.LayoutParams(dp(22), dp(22)));
 
-        TextView text = label(label, 12.5f, SettingsAppearance.TEXT, AppFonts.semiBold(this));
+        TextView text = trackPanelLabel(label, 12.5f, false, AppFonts.semiBold(this));
         text.setGravity(Gravity.CENTER);
         text.setMaxLines(stacked ? 2 : 1);
         text.setEllipsize(TextUtils.TruncateAt.END);
@@ -5112,30 +5137,94 @@ public class BaseLyricsActivity extends Activity implements
         }
     }
 
-    private GradientDrawable lyricsLanguageSettingsPanelBackground(boolean popup) {
-        int color = popup
-                ? SettingsAppearance.SURFACE
-                : Color.argb(38, 255, 255, 255);
-        return roundDrawable(color, dp(14));
+    private void styleTrackPanel(SettingsKit kit) {
+        trackPanelKit = kit;
+        applyTrackPanelStyles(lyricsLanguageSettingsPanel);
+    }
+
+    private void applyTrackPanelStyles(View view) {
+        Object style = view.getTag(R.id.track_panel_style);
+        if (style instanceof TrackPanelStyle) ((TrackPanelStyle) style).apply(trackPanelKit);
+        if (view instanceof ViewGroup) {
+            ViewGroup group = (ViewGroup) view;
+            for (int index = 0; index < group.getChildCount(); index++) {
+                applyTrackPanelStyles(group.getChildAt(index));
+            }
+        }
+    }
+
+    private interface TrackPanelStyle {
+        void apply(SettingsKit kit);
+    }
+
+    private void trackPanelStyle(View view, TrackPanelStyle style) {
+        TrackPanelStyle previous = (TrackPanelStyle) view.getTag(R.id.track_panel_style);
+        view.setTag(R.id.track_panel_style, previous == null ? style : (TrackPanelStyle) kit -> {
+            previous.apply(kit);
+            style.apply(kit);
+        });
+        style.apply(trackPanelKit);
+    }
+
+    private void trackPanelSurface(View view, int radius, boolean inset) {
+        trackPanelStyle(view, kit -> view.setBackground(kit.rect(
+                inset ? kit.p.surface3 : kit.p.surface, radius, kit.p.line, 1f)));
+    }
+
+    private Drawable trackPanelAction(SettingsKit kit, int fill, int radius) {
+        return kit.pressable(kit.rect(fill, radius, kit.p.line, 1f), radius);
+    }
+
+    private TextView trackPanelLabel(String text, float size, boolean secondary, Typeface font) {
+        TextView view = label(text, size, trackPanelKit.p.text, font);
+        trackPanelStyle(view, kit -> view.setTextColor(secondary ? kit.p.text2 : kit.p.text));
+        return view;
+    }
+
+    private Switch trackPanelSwitch(String title, String subtitle) {
+        Switch view = settingSwitch(title, subtitle);
+        trackPanelStyle(view, kit -> {
+            view.setText(SettingsAppearance.switchLabel(title, subtitle, kit.p.text2));
+            view.setTextColor(SettingsKit.states(kit.p.text3, kit.p.text, kit.p.text));
+            view.setBackground(kit.rect(kit.p.surface, 18, kit.p.line, 1f));
+            kit.styleSwitch(view);
+        });
+        return view;
+    }
+
+    private LinearLayout trackPanelSearchField(String title, EditText input) {
+        LinearLayout field = settingField(title, "", input);
+        trackPanelSurface(field, 18, false);
+        TextView label = (TextView) field.getChildAt(0);
+        trackPanelStyle(label, kit -> label.setTextColor(kit.p.text));
+        trackPanelStyle(input, kit -> {
+            input.setTextColor(kit.p.text);
+            input.setHintTextColor(kit.p.text3);
+            input.setBackground(kit.rect(kit.p.surface2, 11, kit.p.line2, 1f));
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && input.getTextCursorDrawable() != null) {
+                input.getTextCursorDrawable().mutate().setTint(kit.p.accent);
+            }
+        });
+        return field;
     }
 
     private LinearLayout buildLyricsSyncSettingsContent() {
         LinearLayout content = new LinearLayout(this);
         content.setOrientation(LinearLayout.VERTICAL);
 
-        TextView globalTitle = label(ui("lyrics.global_sync.title"), 14f, Color.WHITE, AppFonts.bold(this));
+        TextView globalTitle = trackPanelLabel(ui("lyrics.global_sync.title"), 14f, false, AppFonts.bold(this));
         content.addView(globalTitle, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
         ));
 
-        globalSyncOffsetDescriptionView = label(ui("lyrics.global_sync.help"), 11f, Color.argb(168, 255, 255, 255), AppFonts.regular(this));
+        globalSyncOffsetDescriptionView = trackPanelLabel(ui("lyrics.global_sync.help"), 11f, true, AppFonts.regular(this));
         globalSyncOffsetDescriptionView.setLineSpacing(dp(2), 1f);
         content.addView(globalSyncOffsetDescriptionView, topMargin(matchWrap(), dp(5)));
 
-        globalSyncOffsetValueView = label("", 25f, Color.WHITE, AppFonts.bold(this));
+        globalSyncOffsetValueView = trackPanelLabel("", 25f, false, AppFonts.bold(this));
         globalSyncOffsetValueView.setGravity(Gravity.CENTER);
-        globalSyncOffsetValueView.setBackground(roundDrawable(Color.argb(34, 255, 255, 255), dp(14)));
+        trackPanelSurface(globalSyncOffsetValueView, 14, true);
         content.addView(globalSyncOffsetValueView, topMargin(matchWrap(), dp(12)));
 
         content.addView(buildOffsetButtonRow(-100, -50, -10, this::adjustGlobalSyncOffset), topMargin(matchWrap(), dp(10)));
@@ -5148,19 +5237,19 @@ public class BaseLyricsActivity extends Activity implements
                 dp(42)
         ), dp(8)));
 
-        TextView title = label(ui("lyrics.sync.title"), 14f, Color.WHITE, AppFonts.bold(this));
+        TextView title = trackPanelLabel(ui("lyrics.sync.title"), 14f, false, AppFonts.bold(this));
         content.addView(title, topMargin(new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
         ), dp(18)));
 
-        lyricsSyncOffsetDescriptionView = label("", 11f, Color.argb(168, 255, 255, 255), AppFonts.regular(this));
+        lyricsSyncOffsetDescriptionView = trackPanelLabel("", 11f, true, AppFonts.regular(this));
         lyricsSyncOffsetDescriptionView.setLineSpacing(dp(2), 1f);
         content.addView(lyricsSyncOffsetDescriptionView, topMargin(matchWrap(), dp(5)));
 
-        lyricsSyncOffsetValueView = label("", 25f, Color.WHITE, AppFonts.bold(this));
+        lyricsSyncOffsetValueView = trackPanelLabel("", 25f, false, AppFonts.bold(this));
         lyricsSyncOffsetValueView.setGravity(Gravity.CENTER);
-        lyricsSyncOffsetValueView.setBackground(roundDrawable(Color.argb(34, 255, 255, 255), dp(14)));
+        trackPanelSurface(lyricsSyncOffsetValueView, 14, true);
         content.addView(lyricsSyncOffsetValueView, topMargin(matchWrap(), dp(12)));
 
         content.addView(buildOffsetButtonRow(-100, -50, -10, this::adjustCurrentTrackSyncOffset), topMargin(matchWrap(), dp(10)));
@@ -5173,16 +5262,16 @@ public class BaseLyricsActivity extends Activity implements
                 dp(42)
         ), dp(8)));
 
-        TextView bluetoothTitle = label(ui("lyrics.bluetooth_sync.title"), 14f, Color.WHITE, AppFonts.bold(this));
+        TextView bluetoothTitle = trackPanelLabel(ui("lyrics.bluetooth_sync.title"), 14f, false, AppFonts.bold(this));
         content.addView(bluetoothTitle, topMargin(matchWrap(), dp(18)));
 
-        bluetoothSyncOffsetDescriptionView = label("", 11f, Color.argb(168, 255, 255, 255), AppFonts.regular(this));
+        bluetoothSyncOffsetDescriptionView = trackPanelLabel("", 11f, true, AppFonts.regular(this));
         bluetoothSyncOffsetDescriptionView.setLineSpacing(dp(2), 1f);
         content.addView(bluetoothSyncOffsetDescriptionView, topMargin(matchWrap(), dp(5)));
 
-        bluetoothSyncOffsetValueView = label("", 25f, Color.WHITE, AppFonts.bold(this));
+        bluetoothSyncOffsetValueView = trackPanelLabel("", 25f, false, AppFonts.bold(this));
         bluetoothSyncOffsetValueView.setGravity(Gravity.CENTER);
-        bluetoothSyncOffsetValueView.setBackground(roundDrawable(Color.argb(34, 255, 255, 255), dp(14)));
+        trackPanelSurface(bluetoothSyncOffsetValueView, 14, true);
         content.addView(bluetoothSyncOffsetValueView, topMargin(matchWrap(), dp(12)));
 
         content.addView(buildOffsetButtonRow(-100, -50, -10, this::adjustCurrentBluetoothSyncOffset), topMargin(matchWrap(), dp(10)));
@@ -5205,19 +5294,19 @@ public class BaseLyricsActivity extends Activity implements
         chooseVideo.setOnClickListener(view -> showVideoSelectionDialog());
         content.addView(chooseVideo, topMargin(matchWrap(), dp(8)));
 
-        TextView title = label(ui("lyrics.video_sync.title"), 14f, Color.WHITE, AppFonts.bold(this));
+        TextView title = trackPanelLabel(ui("lyrics.video_sync.title"), 14f, false, AppFonts.bold(this));
         content.addView(title, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
         ));
 
-        videoSyncOffsetDescriptionView = label("", 11f, Color.argb(168, 255, 255, 255), AppFonts.regular(this));
+        videoSyncOffsetDescriptionView = trackPanelLabel("", 11f, true, AppFonts.regular(this));
         videoSyncOffsetDescriptionView.setLineSpacing(dp(2), 1f);
         content.addView(videoSyncOffsetDescriptionView, topMargin(matchWrap(), dp(5)));
 
-        videoSyncOffsetValueView = label("", 25f, Color.WHITE, AppFonts.bold(this));
+        videoSyncOffsetValueView = trackPanelLabel("", 25f, false, AppFonts.bold(this));
         videoSyncOffsetValueView.setGravity(Gravity.CENTER);
-        videoSyncOffsetValueView.setBackground(roundDrawable(Color.argb(34, 255, 255, 255), dp(14)));
+        trackPanelSurface(videoSyncOffsetValueView, 14, true);
         content.addView(videoSyncOffsetValueView, topMargin(matchWrap(), dp(12)));
 
         content.addView(buildOffsetButtonRow(-100, -50, -10, this::adjustCurrentVideoSyncOffset), topMargin(matchWrap(), dp(10)));
@@ -5242,17 +5331,17 @@ public class BaseLyricsActivity extends Activity implements
         LinearLayout content = new LinearLayout(this);
         content.setOrientation(LinearLayout.VERTICAL);
 
-        TextView title = label(ui("lyrics.background.title"), 14f, Color.WHITE, AppFonts.bold(this));
+        TextView title = trackPanelLabel(ui("lyrics.background.title"), 14f, false, AppFonts.bold(this));
         content.addView(title, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
         ));
 
-        TextView description = label(ui("lyrics.background.desc"), 11f, Color.argb(168, 255, 255, 255), AppFonts.regular(this));
+        TextView description = trackPanelLabel(ui("lyrics.background.desc"), 11f, true, AppFonts.regular(this));
         description.setLineSpacing(dp(2), 1f);
         content.addView(description, topMargin(matchWrap(), dp(5)));
 
-        lyricsTrackBackgroundOverrideSwitch = settingSwitch(
+        lyricsTrackBackgroundOverrideSwitch = trackPanelSwitch(
                 ui("lyrics.background.override"),
                 ui("lyrics.background.override_desc")
         );
@@ -5295,7 +5384,7 @@ public class BaseLyricsActivity extends Activity implements
 
         lyricsBackgroundBrightnessSeekBar = new SeekBar(this);
         lyricsBackgroundBrightnessSeekBar.setMax(100);
-        lyricsBackgroundBrightnessValueView = label("", 12f, Color.argb(180, 255, 255, 255), AppFonts.semiBold(this));
+        lyricsBackgroundBrightnessValueView = trackPanelLabel("", 12f, true, AppFonts.semiBold(this));
         lyricsBackgroundBrightnessSeekBar.setOnSeekBarChangeListener(new SimpleSeekBarChangeListener() {
             @Override
             public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
@@ -5328,7 +5417,7 @@ public class BaseLyricsActivity extends Activity implements
 
         lyricsBackgroundBlurSeekBar = new SeekBar(this);
         lyricsBackgroundBlurSeekBar.setMax(100);
-        lyricsBackgroundBlurValueView = label("", 12f, Color.argb(180, 255, 255, 255), AppFonts.semiBold(this));
+        lyricsBackgroundBlurValueView = trackPanelLabel("", 12f, true, AppFonts.semiBold(this));
         lyricsBackgroundBlurSeekBar.setOnSeekBarChangeListener(new SimpleSeekBarChangeListener() {
             @Override
             public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
@@ -5361,7 +5450,7 @@ public class BaseLyricsActivity extends Activity implements
 
         lyricsBackgroundVideoScaleSeekBar = new SeekBar(this);
         lyricsBackgroundVideoScaleSeekBar.setMax(80);
-        lyricsBackgroundVideoScaleValueView = label("", 12f, Color.argb(180, 255, 255, 255), AppFonts.semiBold(this));
+        lyricsBackgroundVideoScaleValueView = trackPanelLabel("", 12f, true, AppFonts.semiBold(this));
         lyricsBackgroundVideoScaleSeekBar.setOnSeekBarChangeListener(new SimpleSeekBarChangeListener() {
             @Override
             public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
@@ -5393,7 +5482,7 @@ public class BaseLyricsActivity extends Activity implements
         lyricsBackgroundVideoScaleGroup = settingGroup(ui("setting.video_scale"), ui("setting.video_scale_desc"), buildSliderRow(lyricsBackgroundVideoScaleSeekBar, lyricsBackgroundVideoScaleValueView));
         content.addView(lyricsBackgroundVideoScaleGroup, topMargin(matchWrap(), dp(12)));
 
-        lyricsBackgroundNoiseSwitch = settingSwitch(ui("setting.noise"), ui("setting.noise_desc"));
+        lyricsBackgroundNoiseSwitch = trackPanelSwitch(ui("setting.noise"), ui("setting.noise_desc"));
         lyricsBackgroundNoiseSwitch.setOnCheckedChangeListener((buttonView, isChecked) -> {
             if (suppressSettingsEvents || aiLyricsSettings == null) {
                 return;
@@ -5414,7 +5503,7 @@ public class BaseLyricsActivity extends Activity implements
         });
         content.addView(lyricsBackgroundNoiseSwitch, topMargin(matchWrap(), dp(12)));
 
-        lyricsBackgroundReduceMotionSwitch = settingSwitch(ui("setting.reduce_motion"), ui("setting.reduce_motion_desc"));
+        lyricsBackgroundReduceMotionSwitch = trackPanelSwitch(ui("setting.reduce_motion"), ui("setting.reduce_motion_desc"));
         lyricsBackgroundReduceMotionSwitch.setOnCheckedChangeListener((buttonView, isChecked) -> {
             if (suppressSettingsEvents || aiLyricsSettings == null) {
                 return;
@@ -5458,7 +5547,7 @@ public class BaseLyricsActivity extends Activity implements
         TextView importLyrics = languageButton(ui("lyrics.local.import"), false);
         importLyrics.setOnClickListener(view -> chooseLocalLyrics());
         content.addView(importLyrics, topMargin(matchWrap(), dp(8)));
-        TextView localHelp = label(ui("lyrics.local.description"), 11f, Color.argb(168, 255, 255, 255), AppFonts.regular(this));
+        TextView localHelp = trackPanelLabel(ui("lyrics.local.description"), 11f, true, AppFonts.regular(this));
         content.addView(localHelp, topMargin(matchWrap(), dp(5)));
         TextView removeLyrics = languageButton(ui("lyrics.local.remove"), false);
         removeLyrics.setOnClickListener(view -> removeLocalLyrics());
@@ -5468,29 +5557,33 @@ public class BaseLyricsActivity extends Activity implements
         chooseProvider.setOnClickListener(view -> showTrackLyricsProviderDialog());
         content.addView(chooseProvider, topMargin(matchWrap(), dp(8)));
 
-        TextView title = label(ui("lyrics.lrclib_search.title"), 14f, Color.WHITE, AppFonts.bold(this));
+        TextView title = trackPanelLabel(ui("lyrics.lrclib_search.title"), 14f, false, AppFonts.bold(this));
         content.addView(title, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
         ));
 
-        TextView description = label(ui("lyrics.lrclib_search.desc"), 11f, Color.argb(168, 255, 255, 255), AppFonts.regular(this));
+        TextView description = trackPanelLabel(ui("lyrics.lrclib_search.desc"), 11f, true, AppFonts.regular(this));
         description.setLineSpacing(dp(2), 1f);
         content.addView(description, topMargin(matchWrap(), dp(5)));
 
         lyricsManualSearchTitleInput = settingEditText(ui("lyrics.lrclib_search.title_hint"), false, false);
         lyricsManualSearchArtistInput = settingEditText(ui("lyrics.lrclib_search.artist_hint"), false, false);
-        content.addView(settingField(ui("lyrics.lrclib_search.field_title"), "", lyricsManualSearchTitleInput), topMargin(matchWrap(), dp(10)));
-        content.addView(settingField(ui("lyrics.lrclib_search.field_artist"), "", lyricsManualSearchArtistInput), topMargin(matchWrap(), dp(8)));
+        content.addView(trackPanelSearchField(ui("lyrics.lrclib_search.field_title"), lyricsManualSearchTitleInput), topMargin(matchWrap(), dp(10)));
+        content.addView(trackPanelSearchField(ui("lyrics.lrclib_search.field_artist"), lyricsManualSearchArtistInput), topMargin(matchWrap(), dp(8)));
 
         TextView searchButton = primaryButton(ui("lyrics.lrclib_search.button"));
+        trackPanelStyle(searchButton, kit -> {
+            searchButton.setTextColor(kit.p.inkText);
+            searchButton.setBackground(trackPanelAction(kit, kit.p.ink, 11));
+        });
         searchButton.setOnClickListener(view -> performManualLrclibSearch());
         content.addView(searchButton, topMargin(new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 dp(42)
         ), dp(10)));
 
-        lyricsManualSearchStatusView = label("", 11f, Color.argb(170, 255, 255, 255), AppFonts.semiBold(this));
+        lyricsManualSearchStatusView = trackPanelLabel("", 11f, true, AppFonts.semiBold(this));
         lyricsManualSearchStatusView.setLineSpacing(dp(2), 1f);
         content.addView(lyricsManualSearchStatusView, topMargin(matchWrap(), dp(9)));
 
@@ -5498,7 +5591,7 @@ public class BaseLyricsActivity extends Activity implements
         lyricsManualSearchResultsContainer.setOrientation(LinearLayout.VERTICAL);
         lyricsManualSearchResultsContainer.setPadding(dp(8), dp(8), dp(8), dp(8));
         lyricsManualSearchResultsContainer.setMinimumHeight(dp(isLandscapeLayout() ? 150 : 180));
-        lyricsManualSearchResultsContainer.setBackground(roundDrawable(Color.argb(22, 255, 255, 255), dp(12)));
+        trackPanelSurface(lyricsManualSearchResultsContainer, 12, true);
         content.addView(lyricsManualSearchResultsContainer, topMargin(new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
@@ -6403,14 +6496,18 @@ public class BaseLyricsActivity extends Activity implements
      */
     private void attachTrackPanelToSettings() {
         LinearLayout page = settingsMenuPages.get(SETTINGS_TAB_CURRENT_TRACK);
-        if (page == null || lyricsLanguageSettingsPanel == null || lyricsLanguageSettingsPanel.getParent() == page) {
+        if (page == null || lyricsLanguageSettingsPanel == null) {
+            return;
+        }
+        if (lyricsLanguageSettingsPanel.getParent() == page) {
+            if (trackPanelKit != settingsKit) styleTrackPanel(settingsKit);
             return;
         }
         if (settingsTrackPanel != null && settingsTrackPanel != lyricsLanguageSettingsPanel) {
             detachFromParent(settingsTrackPanel);
         }
         detachFromParent(lyricsLanguageSettingsPanel);
-        lyricsLanguageSettingsPanel.setBackground(lyricsLanguageSettingsPanelBackground(true));
+        styleTrackPanel(settingsKit);
         page.addView(lyricsLanguageSettingsPanel, matchWrap());
         settingsTrackPanel = lyricsLanguageSettingsPanel;
         updateCurrentTrackSettingsMenu();
@@ -9565,13 +9662,13 @@ public class BaseLyricsActivity extends Activity implements
         LinearLayout field = new LinearLayout(this);
         field.setOrientation(LinearLayout.VERTICAL);
         field.setPadding(dp(14), dp(12), dp(14), dp(12));
-        field.setBackground(SettingsAppearance.surface(this, SettingsAppearance.SURFACE, 18, false));
+        trackPanelSurface(field, 18, false);
 
-        TextView label = label(title, 15f, SettingsAppearance.TEXT, AppFonts.semiBold(this));
+        TextView label = trackPanelLabel(title, 15f, false, AppFonts.semiBold(this));
         field.addView(label, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         if (subtitle != null && !subtitle.trim().isEmpty()) {
-            TextView helper = label(subtitle, 12.5f, SettingsAppearance.MUTED, AppFonts.regular(this));
+            TextView helper = trackPanelLabel(subtitle, 12.5f, true, AppFonts.regular(this));
             helper.setLineSpacing(dp(2), 1f);
             field.addView(helper, topMargin(matchWrap(), dp(5)));
         }
@@ -9585,6 +9682,11 @@ public class BaseLyricsActivity extends Activity implements
         container.setOrientation(LinearLayout.HORIZONTAL);
         container.setGravity(Gravity.CENTER_VERTICAL);
         SettingsAppearance.styleSlider(seekBar);
+        trackPanelStyle(seekBar, kit -> {
+            seekBar.setProgressTintList(ColorStateList.valueOf(kit.p.accent));
+            seekBar.setProgressBackgroundTintList(ColorStateList.valueOf(kit.p.switchOff));
+            seekBar.setThumbTintList(ColorStateList.valueOf(kit.p.accent));
+        });
         container.addView(seekBar, new LinearLayout.LayoutParams(0, dp(44), 1f));
         LinearLayout.LayoutParams valueParams = new LinearLayout.LayoutParams(dp(48), ViewGroup.LayoutParams.WRAP_CONTENT);
         valueParams.leftMargin = dp(8);
@@ -9761,13 +9863,18 @@ public class BaseLyricsActivity extends Activity implements
         lyricsBackgroundSolidColorSwatch.setBackground(roundDrawable(parseColor(color, Color.rgb(30, 58, 138)), dp(10)));
         row.addView(lyricsBackgroundSolidColorSwatch, new LinearLayout.LayoutParams(dp(42), dp(42)));
 
-        TextView label = label(ui("speaker_color.hex_hint"), 12f, Color.argb(160, 255, 255, 255), AppFonts.regular(this));
+        TextView label = trackPanelLabel(ui("speaker_color.hex_hint"), 12f, true, AppFonts.regular(this));
         LinearLayout.LayoutParams labelParams = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
         labelParams.leftMargin = dp(10);
         row.addView(label, labelParams);
 
         lyricsBackgroundSolidColorValueView = colorValueButton(color);
-        row.addView(lyricsBackgroundSolidColorValueView, new LinearLayout.LayoutParams(dp(112), dp(42)));
+        TextView value = lyricsBackgroundSolidColorValueView;
+        trackPanelStyle(value, kit -> {
+            value.setTextColor(kit.p.text);
+            value.setBackground(trackPanelAction(kit, kit.p.surface3, 9));
+        });
+        row.addView(value, new LinearLayout.LayoutParams(dp(112), dp(42)));
 
         View.OnClickListener pickerListener = view -> showLyricsBackgroundSolidColorPicker();
         row.setOnClickListener(pickerListener);
@@ -11932,6 +12039,7 @@ public class BaseLyricsActivity extends Activity implements
         if (lyricsPopupTabButtonsContainer.getChildCount() > 0) {
             params.leftMargin = dp(8);
         }
+        styleTrackPanelButton(button, 12);
         lyricsPopupTabButtonsContainer.addView(button, params);
     }
 
@@ -11990,7 +12098,12 @@ public class BaseLyricsActivity extends Activity implements
     }
 
     private void updateLyricsPopupTabButtons() {
-        updateTaggedSelectableButtons(lyricsPopupTabButtonsContainer, activeLyricsPopupTab);
+        if (lyricsPopupTabButtonsContainer == null) return;
+        for (int index = 0; index < lyricsPopupTabButtonsContainer.getChildCount(); index++) {
+            TextView button = (TextView) lyricsPopupTabButtonsContainer.getChildAt(index);
+            button.setSelected(activeLyricsPopupTab.equals(button.getTag()));
+            applyTrackPanelStyles(button);
+        }
     }
 
     private void updateTaggedSelectableButtons(LinearLayout container, String selectedTag) {
@@ -12256,15 +12369,15 @@ public class BaseLyricsActivity extends Activity implements
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.VERTICAL);
         row.setPadding(dp(11), dp(10), dp(11), dp(10));
-        row.setBackground(roundDrawable(Color.argb(38, 255, 255, 255), dp(10)));
+        trackPanelStyle(row, kit -> row.setBackground(trackPanelAction(kit, kit.p.surface, 10)));
         row.setClickable(true);
         makeRemoteFocusable(row);
         row.setOnClickListener(view -> selectManualLrclibCandidate(candidate));
 
-        TextView title = label(
+        TextView title = trackPanelLabel(
                 candidate.trackName.isEmpty() ? "LRCLIB #" + candidate.id : candidate.trackName,
                 13f,
-                Color.WHITE,
+                false,
                 AppFonts.bold(this)
         );
         title.setSingleLine(true);
@@ -12276,13 +12389,13 @@ public class BaseLyricsActivity extends Activity implements
 
         String artistAlbum = manualLrclibArtistAlbumText(candidate);
         if (!artistAlbum.isEmpty()) {
-            TextView artist = label(artistAlbum, 11f, Color.argb(168, 255, 255, 255), AppFonts.regular(this));
+            TextView artist = trackPanelLabel(artistAlbum, 11f, true, AppFonts.regular(this));
             artist.setSingleLine(true);
             artist.setEllipsize(TextUtils.TruncateAt.END);
             row.addView(artist, topMargin(matchWrap(), dp(4)));
         }
 
-        TextView meta = label(manualLrclibMetaText(candidate), 10f, Color.argb(134, 255, 255, 255), AppFonts.semiBold(this));
+        TextView meta = trackPanelLabel(manualLrclibMetaText(candidate), 10f, true, AppFonts.semiBold(this));
         meta.setSingleLine(true);
         meta.setEllipsize(TextUtils.TruncateAt.END);
         row.addView(meta, topMargin(matchWrap(), dp(6)));
@@ -12545,8 +12658,18 @@ public class BaseLyricsActivity extends Activity implements
         TextView button = SettingsAppearance.button(this, text, 13f);
         makeRemoteFocusable(button);
         button.setGravity(Gravity.CENTER);
-        setSelectableButtonState(button, selected, 11f);
+        button.setSelected(selected);
+        styleTrackPanelButton(button, 11);
         return button;
+    }
+
+    private void styleTrackPanelButton(TextView button, int radius) {
+        trackPanelStyle(button, kit -> {
+            boolean selected = button.isSelected();
+            int text = selected ? kit.p.inkText : kit.p.text;
+            button.setTextColor(SettingsKit.states(kit.p.text3, text, text));
+            button.setBackground(trackPanelAction(kit, selected ? kit.p.ink : kit.p.surface3, radius));
+        });
     }
 
     private void setSelectableButtonState(TextView button, boolean selected) {
@@ -12566,8 +12689,11 @@ public class BaseLyricsActivity extends Activity implements
         TextView button = SettingsAppearance.button(this, text, 14.5f);
         makeRemoteFocusable(button);
         button.setGravity(Gravity.CENTER_VERTICAL);
-        button.setBackground(SettingsAppearance.actionBackground(this, SettingsAppearance.CONTROL, 11, false));
-        button.setCompoundDrawablesRelativeWithIntrinsicBounds(null, null, SettingsAppearance.chevron(this), null);
+        trackPanelStyle(button, kit -> {
+            button.setTextColor(kit.p.text);
+            button.setBackground(trackPanelAction(kit, kit.p.surface3, 11));
+            button.setCompoundDrawablesRelativeWithIntrinsicBounds(null, null, SettingsAppearance.chevron(this, kit.p.text2), null);
+        });
         button.setCompoundDrawablePadding(dp(10));
         return button;
     }
@@ -12824,6 +12950,7 @@ public class BaseLyricsActivity extends Activity implements
         lyricsMetaMenuScrollView.setFillViewport(true);
         lyricsMetaMenuScrollView.setClipToPadding(false);
         lyricsMetaMenuScrollView.setOverScrollMode(View.OVER_SCROLL_IF_CONTENT_SCROLLS);
+        styleTrackPanel(trackPopupKit);
         lyricsMetaMenuScrollView.addView(lyricsLanguageSettingsPanel, new ScrollView.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
@@ -12862,7 +12989,6 @@ public class BaseLyricsActivity extends Activity implements
 
         lyricsLanguageSettingsVisible = true;
         lyricsLanguageSettingsPanel.animate().cancel();
-        lyricsLanguageSettingsPanel.setBackground(lyricsLanguageSettingsPanelBackground(true));
         lyricsLanguageSettingsPanel.setVisibility(View.VISIBLE);
         lyricsLanguageSettingsPanel.setAlpha(1f);
         lyricsLanguageSettingsPanel.setTranslationY(0f);
@@ -12986,15 +13112,16 @@ public class BaseLyricsActivity extends Activity implements
         lyricsLanguageSettingsPanel.setVisibility(View.GONE);
         lyricsLanguageSettingsPanel.setAlpha(1f);
         lyricsLanguageSettingsPanel.setTranslationY(0f);
-        lyricsLanguageSettingsPanel.setBackground(lyricsLanguageSettingsPanelBackground(false));
         lyricsLanguageSettingsVisible = false;
         lyricsLanguageSettingsOriginalParent = null;
         lyricsLanguageSettingsOriginalLayoutParams = null;
         lyricsLanguageSettingsOriginalIndex = -1;
         updateLyricsLanguageButtonState();
         if (lyricsLanguageSettingsPanel.getParent() == settingsMenuPages.get(SETTINGS_TAB_CURRENT_TRACK)) {
-            lyricsLanguageSettingsPanel.setBackground(lyricsLanguageSettingsPanelBackground(true));
+            styleTrackPanel(settingsKit);
             updateCurrentTrackSettingsMenu();
+        } else {
+            styleTrackPanel(trackPopupKit);
         }
     }
 

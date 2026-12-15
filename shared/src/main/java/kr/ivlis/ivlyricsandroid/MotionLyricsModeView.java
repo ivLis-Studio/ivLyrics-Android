@@ -20,6 +20,8 @@ import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.Switch;
 import android.widget.TextView;
 
 import org.json.JSONException;
@@ -94,7 +96,9 @@ final class MotionLyricsModeView extends FrameLayout {
     private boolean released;
     private final TextView closeButton;
     private final TextView optionsButton;
-    private final LinearLayout optionsPanel;
+    private final ScrollView optionsPanel;
+    private final Switch directionSwitch;
+    private final TextView directionDetail;
     private final TextView redirectView;
     private final TextView intensityLabel;
     private final TextView rotationLabel;
@@ -119,7 +123,11 @@ final class MotionLyricsModeView extends FrameLayout {
     private float rate = 1f;
     private String directingText = "";
     private String failedText = "";
-    private boolean aiAvailable;
+    private boolean preferAiDirection;
+    private boolean sentAiDirection;
+    private String aiDirector = "";
+    private String builtInDirection = "";
+    private String providerRequired = "";
     private int insetLeft;
     private int insetTop;
     private int insetRight;
@@ -171,6 +179,7 @@ final class MotionLyricsModeView extends FrameLayout {
         motionIntensity = known(preferences.getString("intensity", "normal"), INTENSITIES, "normal");
         motionRotation = known(preferences.getString("rotation", "full"), ROTATIONS, "full");
         motionSafe = preferences.getBoolean("safe", false);
+        preferAiDirection = !"local".equals(preferences.getString("direction", "ai"));
 
         optionsButton = new TextView(context);
         optionsButton.setText("\u22EF");
@@ -184,27 +193,45 @@ final class MotionLyricsModeView extends FrameLayout {
         addView(optionsButton, new LayoutParams(dp(CLOSE_BUTTON_DP), dp(CLOSE_BUTTON_DP), Gravity.TOP | Gravity.END));
 
         // The options panel turns with the stage (the Spotify module's sheet turns it a quarter), unlike a popup.
-        optionsPanel = new LinearLayout(context);
-        optionsPanel.setOrientation(LinearLayout.VERTICAL);
-        optionsPanel.setPadding(dp(14), dp(12), dp(14), dp(14));
+        optionsPanel = new ScrollView(context);
+        optionsPanel.setFillViewport(true);
+        LinearLayout optionsContent = new LinearLayout(context);
+        optionsContent.setOrientation(LinearLayout.VERTICAL);
+        optionsContent.setPadding(dp(14), dp(12), dp(14), dp(14));
+        optionsPanel.addView(optionsContent);
         GradientDrawable panelBackground = new GradientDrawable();
         panelBackground.setColor(Color.argb(222, 16, 16, 20));
         panelBackground.setCornerRadius(dp(18));
         optionsPanel.setBackground(panelBackground);
         optionsPanel.setClickable(true);
         optionsPanel.setVisibility(GONE);
+        directionSwitch = new Switch(context);
+        SettingsAppearance.styleSwitch(directionSwitch);
+        directionSwitch.setTextColor(Color.WHITE);
+        directionSwitch.setTextSize(13f);
+        directionSwitch.setOnClickListener(view -> {
+            preferAiDirection = directionSwitch.isChecked();
+            preferences.edit().putString("direction", preferAiDirection ? "ai" : "local").apply();
+            updateDirectionOption();
+            flush();
+        });
+        optionsContent.addView(directionSwitch, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        directionDetail = sectionLabel(context);
+        directionDetail.setMaxWidth(dp(280));
+        optionsContent.addView(directionDetail, rowParams(0));
         redirectView = chip(context);
         redirectView.setOnClickListener(view -> redirect());
-        optionsPanel.addView(redirectView, rowParams(0));
+        optionsContent.addView(redirectView, rowParams(12));
         intensityLabel = sectionLabel(context);
-        optionsPanel.addView(intensityLabel, rowParams(12));
-        optionsPanel.addView(chipRow(context, intensityChips, index -> setComfort(INTENSITIES[index], motionRotation, motionSafe)), rowParams(6));
+        optionsContent.addView(intensityLabel, rowParams(12));
+        optionsContent.addView(chipRow(context, intensityChips, index -> setComfort(INTENSITIES[index], motionRotation, motionSafe)), rowParams(6));
         rotationLabel = sectionLabel(context);
-        optionsPanel.addView(rotationLabel, rowParams(12));
-        optionsPanel.addView(chipRow(context, rotationChips, index -> setComfort(motionIntensity, ROTATIONS[index], motionSafe)), rowParams(6));
+        optionsContent.addView(rotationLabel, rowParams(12));
+        optionsContent.addView(chipRow(context, rotationChips, index -> setComfort(motionIntensity, ROTATIONS[index], motionSafe)), rowParams(6));
         safeView = chip(context);
         safeView.setOnClickListener(view -> setComfort(motionIntensity, motionRotation, !motionSafe));
-        optionsPanel.addView(safeView, rowParams(12));
+        optionsContent.addView(safeView, rowParams(12));
         addView(optionsPanel, new LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP | Gravity.END));
         updateOptionStates();
@@ -286,12 +313,31 @@ final class MotionLyricsModeView extends FrameLayout {
         updateOptionStates();
     }
 
-    /** An AI provider that answers prompts is set up. */
-    void setAiAvailable(boolean available) {
-        if (aiAvailable != available) {
-            aiAvailable = available;
+    void setDirectionText(String ai, String builtIn, String required) {
+        directionSwitch.setText(ai);
+        builtInDirection = builtIn;
+        providerRequired = required;
+        updateDirectionOption();
+    }
+
+    void setAiDirector(String director) {
+        if (!aiDirector.equals(director)) {
+            aiDirector = director;
+            updateDirectionOption();
             flush();
         }
+    }
+
+    private boolean aiDirectionEnabled() {
+        return preferAiDirection && !aiDirector.isEmpty();
+    }
+
+    private void updateDirectionOption() {
+        boolean enabled = aiDirectionEnabled();
+        directionSwitch.setChecked(enabled);
+        directionSwitch.setEnabled(!aiDirector.isEmpty());
+        String detail = aiDirector.isEmpty() ? providerRequired : aiDirector;
+        directionDetail.setText(enabled ? detail : builtInDirection + "\n" + detail);
     }
 
     /**
@@ -611,14 +657,19 @@ final class MotionLyricsModeView extends FrameLayout {
         if (!pageReady) {
             return;
         }
+        boolean aiDirection = aiDirectionEnabled();
+        boolean directionChanged = sentOptions != null && sentAiDirection != aiDirection;
         String options = optionsJson();
         if (!options.equals(sentOptions)) {
             sentOptions = options;
+            sentAiDirection = aiDirection;
             run("ivLyricsMotionHost.configure(" + options + ")");
         }
         if (!wantedSong.equals(sentSong)) {
             sentSong = wantedSong;
             run("ivLyricsMotionHost.setTrack(" + (wantedSong.isEmpty() ? "null" : wantedSong) + ")");
+        } else if (directionChanged && !wantedSong.isEmpty()) {
+            run("ivLyricsMotionHost.redirect()");
         }
         run(String.format(Locale.US, "ivLyricsMotionHost.setPlayback({position:%d,playing:%s,rate:%s})",
                 positionMs, playing && shown, rate));
@@ -634,7 +685,7 @@ final class MotionLyricsModeView extends FrameLayout {
         MotionLyricsSong.string(out, directingText);
         out.append(",\"failed\":");
         MotionLyricsSong.string(out, failedText);
-        out.append("},\"ai\":").append(aiAvailable).append(",\"background\":true");
+        out.append("},\"ai\":").append(aiDirectionEnabled()).append(",\"background\":true");
         out.append(",\"motion\":{\"intensity\":\"").append(motionIntensity)
                 .append("\",\"rotation\":\"").append(motionRotation)
                 .append("\",\"safe\":").append(motionSafe).append('}');
@@ -678,6 +729,11 @@ final class MotionLyricsModeView extends FrameLayout {
                 break;
             case "direct": {
                 int id = message.optInt("id");
+                // A WebView message can arrive after the viewer switched to built-in direction.
+                if (!aiDirectionEnabled()) {
+                    resolve(id, null, providerRequired);
+                    break;
+                }
                 int generation = pageGeneration;
                 listener.onDirectionRequested(message.optString("prompt"), (answer, error) -> {
                     // A page whose renderer died while the AI answered has nobody waiting for it.
@@ -688,7 +744,8 @@ final class MotionLyricsModeView extends FrameLayout {
                 break;
             }
             case "cacheGet":
-                resolve(message.optInt("id"), listener.onCacheRead(message.optString("key")), null);
+                // The page checks for a cached AI take before looking for a provider.
+                resolve(message.optInt("id"), aiDirectionEnabled() ? listener.onCacheRead(message.optString("key")) : "", null);
                 break;
             case "cacheSet":
                 listener.onCacheWrite(message.optString("key"), message.optString("value"));

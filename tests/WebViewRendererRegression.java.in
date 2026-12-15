@@ -14,6 +14,7 @@ import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.FrameLayout;
+import android.widget.Switch;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
@@ -69,10 +70,14 @@ public final class WebViewRendererRegression {
     private static final class MotionListener implements MotionLyricsModeView.Listener {
         final List<String> logs = new ArrayList<>();
         MotionLyricsModeView.DirectionCallback direction;
+        int cacheReads;
 
         @Override public void onClose() { }
         @Override public void onDirectionRequested(String prompt, MotionLyricsModeView.DirectionCallback callback) { direction = callback; }
-        @Override public String onCacheRead(String key) { return ""; }
+        @Override public String onCacheRead(String key) {
+            cacheReads++;
+            return "{}";
+        }
         @Override public void onCacheWrite(String key, String value) { }
         @Override public void onBackgroundFrame(float rotate, float scale, float x, float y) { }
         @Override public void onLog(String message) { logs.add(message); }
@@ -121,6 +126,7 @@ public final class WebViewRendererRegression {
                 && count(second.scripts, "ivLyricsMotionHost.setTrack(") == 1, "the new page receives the options and song again");
 
         // While shown: replaced at once, once per showing.
+        mode.setAiDirector("Fixture AI · fixture-model");
         call(second, "ivLyricsMotionNative", "postMessage", "{\"type\":\"direct\",\"id\":7,\"prompt\":\"fixture\"}");
         Handler.drain();
         check(listener.direction != null, "the page asked the AI for a direction");
@@ -144,6 +150,59 @@ public final class WebViewRendererRegression {
         mode.show(false);
         check(get(mode, "webView") == null && WebView.instances.size() == beforeLoop + 1, "a released mode makes no page");
         check(listener.logs.stream().filter(message -> message.contains("renderer")).count() == 3, "each death is logged");
+    }
+
+    private static void motionDirectionSelection() throws Exception {
+        Handler.reset();
+        Context context = new Context();
+        context.assets.files.put(MotionLyricsModeView.PAGE_ASSET, "<!doctype html>");
+        MotionListener listener = new MotionListener();
+        MotionLyricsModeView mode = new MotionLyricsModeView(context, listener);
+        mode.setDirectionText("AI direction", "Built-in direction", "Set up an AI provider.");
+        mode.setSong("fixture", "{\"uri\":\"fixture\"}", true);
+        mode.show(false);
+        WebView page = (WebView) get(mode, "webView");
+        Switch direction = (Switch) get(mode, "directionSwitch");
+        call(page, "ivLyricsMotionNative", "postMessage", "{\"type\":\"ready\"}");
+        Handler.drain();
+        check(!direction.isEnabled() && !direction.isChecked(), "no provider uses built-in direction");
+        check(page.scripts.get(0).contains("\"ai\":false"), "built-in direction reaches configure");
+        mode.setAiDirector("Fixture AI · fixture-model");
+        check(direction.isEnabled() && direction.isChecked(), "a provider enables the existing AI default");
+        long takes = count(page.scripts, "ivLyricsMotionHost.redirect()");
+        page.scripts.clear();
+
+        direction.performClick();
+        check(!direction.isChecked() && page.scripts.get(0).contains("\"ai\":false")
+                && page.scripts.get(1).equals("ivLyricsMotionHost.redirect()"),
+                "switching off configures the page before redirecting the same song");
+        call(page, "ivLyricsMotionNative", "postMessage", "{\"type\":\"direct\",\"id\":8,\"prompt\":\"queued\"}");
+        Handler.drain();
+        check(listener.direction == null && count(page.scripts, "ivLyricsMotionHost.resolve(") == 1,
+                "a queued direct message cannot ask the provider while switched off");
+        call(page, "ivLyricsMotionNative", "postMessage", "{\"type\":\"cacheGet\",\"id\":10,\"key\":\"fixture\"}");
+        Handler.drain();
+        check(listener.cacheReads == 0 && page.scripts.get(page.scripts.size() - 1).contains("\"value\":\"\""),
+                "built-in direction does not reuse a cached AI take");
+        MotionLyricsModeView reopened = new MotionLyricsModeView(context, listener);
+        reopened.setAiDirector("Fixture AI · fixture-model");
+        check(!((Switch) get(reopened, "directionSwitch")).isChecked(),
+                "the built-in selection survives a new view with a provider configured");
+
+        page.scripts.clear();
+        direction.performClick();
+        check(direction.isChecked() && page.scripts.get(0).contains("\"ai\":true")
+                && page.scripts.get(1).equals("ivLyricsMotionHost.redirect()"),
+                "switching back enables AI and starts a new take");
+        call(page, "ivLyricsMotionNative", "postMessage", "{\"type\":\"direct\",\"id\":9,\"prompt\":\"fixture\"}");
+        Handler.drain();
+        check(listener.direction != null, "the enabled bridge forwards the direction request");
+        call(page, "ivLyricsMotionNative", "postMessage", "{\"type\":\"cacheGet\",\"id\":11,\"key\":\"fixture\"}");
+        Handler.drain();
+        check(listener.cacheReads == 1, "AI direction still allows cached takes");
+        check(takes == 1, "initial provider availability replaced the built-in take");
+        mode.release();
+        reopened.release();
     }
 
     private static YouTubeBackgroundRepository.VideoInfo video(String id) {
@@ -262,6 +321,7 @@ public final class WebViewRendererRegression {
 
     public static void main(String[] args) throws Exception {
         motionLyrics();
+        motionDirectionSelection();
         videoBackground();
         inAppBrowser();
         System.out.println("PASS " + checks + " checks: motion lyrics, video background and in-app browser survive renderer death, "

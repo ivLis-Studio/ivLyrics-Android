@@ -69,10 +69,14 @@ final class SettingsAppearance {
     }
 
     static CharSequence switchLabel(Context context, String title, String description) {
+        return switchLabel(title, description, MUTED);
+    }
+
+    static CharSequence switchLabel(String title, String description, int descriptionColor) {
         if (description == null || description.trim().isEmpty()) return title;
         SpannableString text = new SpannableString(title + "\n" + description);
         int start = title.length() + 1;
-        text.setSpan(new ForegroundColorSpan(MUTED), start, text.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        text.setSpan(new ForegroundColorSpan(descriptionColor), start, text.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
         text.setSpan(new RelativeSizeSpan(12.5f / 15f), start, text.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
         text.setSpan(new StyleSpan(Typeface.NORMAL), start, text.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
         return text;
@@ -179,11 +183,15 @@ final class SettingsAppearance {
     }
 
     static Drawable chevron(Context context) {
+        return chevron(context, SECONDARY);
+    }
+
+    static Drawable chevron(Context context, int color) {
         final int size = dp(context, 16);
         return new Drawable() {
             private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
             @Override public void draw(Canvas canvas) {
-                paint.setColor(SECONDARY);
+                paint.setColor(color);
                 paint.setStyle(Paint.Style.STROKE);
                 paint.setStrokeWidth(dp(context, 1.5f));
                 paint.setStrokeCap(Paint.Cap.ROUND);

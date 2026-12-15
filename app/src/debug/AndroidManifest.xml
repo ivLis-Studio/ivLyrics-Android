@@ -3,7 +3,7 @@
         <activity android:name="kr.ivlis.ivlyricsandroid.FirstUseHarnessActivity" android:exported="false"
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden"
             android:theme="@style/AppTheme" android:windowSoftInputMode="adjustResize|stateHidden" />
-        <activity android:name="kr.ivlis.ivlyricsandroid.SettingsUiHarnessActivity" android:exported="false"
+        <activity android:name="kr.ivlis.ivlyricsandroid.SettingsUiHarnessActivity" android:exported="true" android:permission="android.permission.DUMP"
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden"
             android:theme="@style/AppTheme" android:windowSoftInputMode="adjustResize|stateHidden" />
         <activity android:name="kr.ivlis.ivlyricsandroid.EmbeddedSmokeActivity" android:exported="true"

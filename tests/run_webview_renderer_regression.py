@@ -349,9 +349,46 @@ public class TextView extends View {
     public CharSequence getText() { return text; }
     public void setTextColor(int color) { textColor = color; }
     public void setTextSize(int unit, float size) { }
+    public void setTextSize(float size) { }
+    public void setMaxWidth(int width) { }
     public void setGravity(int gravity) { }
     public void setIncludeFontPadding(boolean value) { }
     public void setSingleLine(boolean value) { }
+}
+""",
+    "android/widget/ScrollView.java": """
+package android.widget;
+import android.content.Context;
+import android.view.View;
+public class ScrollView extends FrameLayout {
+    public ScrollView(Context context) { super(context); }
+    public void setFillViewport(boolean value) { }
+    public void addView(View child) { addView(child, new LayoutParams(-1, -2)); }
+}
+""",
+    "android/widget/Switch.java": """
+package android.widget;
+import android.content.Context;
+public class Switch extends TextView {
+    private boolean enabled = true;
+    private boolean checked;
+    public Switch(Context context) { super(context); }
+    public void setEnabled(boolean value) { enabled = value; }
+    public boolean isEnabled() { return enabled; }
+    public void setChecked(boolean value) { checked = value; }
+    public boolean isChecked() { return checked; }
+    @Override public boolean performClick() {
+        if (!enabled) return false;
+        checked = !checked;
+        return super.performClick();
+    }
+}
+""",
+    "kr/ivlis/ivlyricsandroid/SettingsAppearance.java": """
+package kr.ivlis.ivlyricsandroid;
+import android.widget.Switch;
+final class SettingsAppearance {
+    static void styleSwitch(Switch view) { }
 }
 """,
     "android/webkit/WebSettings.java": """

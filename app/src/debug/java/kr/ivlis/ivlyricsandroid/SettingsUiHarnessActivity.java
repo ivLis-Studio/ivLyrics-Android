@@ -16,7 +16,7 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.Locale;
 
-/** Unexported, debug-only offline fixture using the real shared activity and popup. */
+/** Debug-only offline fixture using the real shared activity and popup. */
 public final class SettingsUiHarnessActivity extends BaseLyricsActivity {
     private static volatile Configuration launchConfiguration;
     private Context storage;
@@ -58,6 +58,10 @@ public final class SettingsUiHarnessActivity extends BaseLyricsActivity {
         return result;
     }
 
+    @Override public SharedPreferences getSharedPreferences(String name, int mode) {
+        return super.getSharedPreferences("settings_ui_fixture_activity_" + name, mode);
+    }
+
     @Override public Context getApplicationContext() { return storage == null ? super.getApplicationContext() : storage; }
     @Override protected boolean usesLivePlayback() { return false; }
     @Override protected boolean isInitialSetupComplete() { return true; }
@@ -80,19 +84,65 @@ public final class SettingsUiHarnessActivity extends BaseLyricsActivity {
         settings.setUiLang(language);
         for (AiLyricsSettings.Provider provider : AiLyricsSettings.PROVIDERS) settings.setAiProviderEnabled(provider.id, false);
         settings.setCulturalAnnotationsEnabled(true);
-        // No credentials, no live session registration, no repository load calls.
+        if (getIntent().getBooleanExtra("uiMotionProvider", false)) {
+            settings.setProvider("chatgpt");
+            settings.setProviderProfile("chatgpt", "fixture-key", "http://127.0.0.1:18749/v1",
+                    "fixture-motion-model", 1024, 0.2f);
+        }
+        String direction = getIntent().getStringExtra("uiMotionDirection");
+        if (direction != null) {
+            getSharedPreferences("ivlyrics_motion_lyrics", MODE_PRIVATE).edit()
+                    .putString("direction", direction).apply();
+        }
+        // The fixture provider points to loopback and playback stays offline.
         super.onCreate(savedState);
         seedTrack();
         View panel = view("settingsPanel");
         panel.setVisibility(View.VISIBLE);
         panel.setAlpha(1f);
         panel.bringToFront();
+        if (getIntent().hasExtra("uiTrackTheme")) {
+            getSharedPreferences("settings_ui", MODE_PRIVATE).edit()
+                    .putString("theme", getIntent().getStringExtra("uiTrackTheme")).apply();
+            call("rebuildSettingsPanelInPlace");
+            settings("current_track");
+            String tab = getIntent().getStringExtra("uiTrackTab");
+            if (tab != null) call("switchLyricsPopupTab", new Class<?>[]{String.class}, tab);
+            if (getIntent().getBooleanExtra("uiTrackPopup", false)) {
+                getWindow().getDecorView().postDelayed(() -> popup(tab), 300);
+            }
+            if (getIntent().getBooleanExtra("uiMotionOptions", false)) {
+                getWindow().getDecorView().postDelayed(() -> {
+                    view("settingsPanel").setVisibility(View.GONE);
+                    call("showMotionLyricsMode", new Class<?>[]{boolean.class}, true);
+                    View motion = view("motionLyricsModeView");
+                    if (motion == null) throw new AssertionError("Motion fixture could not open");
+                    motion.postDelayed(() -> openMotionOptions(motion), 450);
+                }, 300);
+            }
+        }
+    }
+
+    private void openMotionOptions(View motion) {
+        try {
+            Field field = MotionLyricsModeView.class.getDeclaredField("optionsButton");
+            field.setAccessible(true);
+            ((View) field.get(motion)).performClick();
+        } catch (ReflectiveOperationException error) {
+            throw new AssertionError(error);
+        }
     }
 
     public void seedTrack() {
         put("currentTrack", new TrackSnapshot("ぼくらの", "Eve", "UI fixture", "fixture.offline", "fixture:track", "",
                 120000L, 12000L, SystemClock.elapsedRealtime(), 1f, false, null, ""));
-        LyricsResult result = new LyricsResult(Arrays.asList(
+        boolean motion = getIntent().getBooleanExtra("uiMotionOptions", false);
+        LyricsResult result = motion ? new LyricsResult(Arrays.asList(
+                new LyricsLine(0, 10000, "Motion lyrics", Arrays.asList(
+                        new LyricsLine.Syllable("Motion", 0, 5000, true), new LyricsLine.Syllable("lyrics", 5000, 10000, true))),
+                new LyricsLine(10000, 20000, "Offline fixture", Arrays.asList(
+                        new LyricsLine.Syllable("Offline", 10000, 15000, true), new LyricsLine.Syllable("fixture", 15000, 20000, true)))),
+                "Fixture", "Offline UI fixture", true) : new LyricsResult(Arrays.asList(
                 new LyricsLine(0, 10000, "君と歩いた道を", Collections.emptyList()),
                 new LyricsLine(10000, 20000, "忘れないよ", Collections.emptyList())), "Fixture", "Offline UI fixture", false);
         put("currentBaseLyricsResult", result);
