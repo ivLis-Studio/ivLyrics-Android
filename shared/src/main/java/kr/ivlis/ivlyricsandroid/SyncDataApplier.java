@@ -133,9 +133,12 @@ final class SyncDataApplier {
 
         List<String> fullChars = splitChars(joinLines(baseLines));
         syncLines = normalizeParallelParts(syncLines, fullChars);
-        // Rendered text shows these gaps, while every index still refers to fullChars.
+        // Rendered text shows these gaps and folded radicals, one character for one,
+        // while every index still refers to fullChars.
         List<String> gaps = sourceGaps(baseLines,
                 getBaseLyricLines(baseLyrics, line -> line.text, normalizeParentheticalLines), fullChars.size());
+        List<String> displayChars = new ArrayList<>(fullChars.size());
+        for (String value : fullChars) displayChars.add(LyricRadicals.fold(value));
         diagnostics.add("char map: fullChars=" + fullChars.size());
 
         List<LyricsLine> result = new ArrayList<>();
@@ -148,7 +151,7 @@ final class SyncDataApplier {
             }
 
             SyncLine nextLine = nextUsableLine(syncLines, index + 1, fullChars.size());
-            String lineText = joinDisplayChars(fullChars, gaps, line.start, line.end);
+            String lineText = joinDisplayChars(displayChars, gaps, line.start, line.end);
             long lineStartMs = secondsToMs(line.chars.get(0));
             long lineEndMs = nextLine != null && !nextLine.chars.isEmpty()
                     ? secondsToMs(nextLine.chars.get(0))
@@ -158,13 +161,13 @@ final class SyncDataApplier {
             double avgCharDuration = Math.max(0.2, lineDurationSec / Math.max(1, line.chars.size()));
             double lastCharMaxDuration = Math.max(0.5, Math.min(1.5, avgCharDuration * 2.5));
 
-            TimedSyllables timedLine = buildLineSyllables(line, fullChars, gaps, lineEndMs, lastCharMaxDuration);
+            TimedSyllables timedLine = buildLineSyllables(line, displayChars, gaps, lineEndMs, lastCharMaxDuration);
             if (timedLine.syllables.isEmpty()) {
                 continue;
             }
             lineEndMs = timedLine.endTimeMs;
 
-            List<LyricsLine.VocalPart> vocalParts = buildVocalParts(line, fullChars, gaps, lineEndMs, lastCharMaxDuration);
+            List<LyricsLine.VocalPart> vocalParts = buildVocalParts(line, displayChars, gaps, lineEndMs, lastCharMaxDuration);
             if (vocalParts.size() > 1) {
                 LyricsLine.VocalPart leadPart = findLeadPart(vocalParts);
                 long startMs = lineStartMs;
@@ -594,7 +597,8 @@ final class SyncDataApplier {
     }
 
     // A line can show more whitespace than its sync source text. For each source
-    // character, this keeps the whitespace shown after it.
+    // character, this keeps the whitespace shown after it. Radicals compare folded,
+    // since a shown line folds them and its source keeps them.
     private static List<String> sourceGaps(List<String> sourceLines, List<String> displayLines, int charCount) {
         List<String> gaps = new ArrayList<>(Collections.nCopies(charCount, ""));
         if (sourceLines.size() != displayLines.size()) {
@@ -602,10 +606,11 @@ final class SyncDataApplier {
         }
         int offset = 0;
         for (int index = 0; index < sourceLines.size(); index++) {
-            String source = sourceLines.get(index);
-            List<String> added = source.equals(displayLines.get(index))
+            String source = LyricRadicals.fold(sourceLines.get(index));
+            String display = LyricRadicals.fold(displayLines.get(index));
+            List<String> added = source.equals(display)
                     ? Collections.emptyList()
-                    : LrcParser.addedWhitespace(source, displayLines.get(index));
+                    : LrcParser.addedWhitespace(source, display);
             for (int charIndex = 0; charIndex < added.size() && offset + charIndex < charCount; charIndex++) {
                 gaps.set(offset + charIndex, added.get(charIndex));
             }

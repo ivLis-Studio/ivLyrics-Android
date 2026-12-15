@@ -141,6 +141,27 @@ public final class LrcRedRegression {
         check(LyricsTimingUpgrade.upgradedBase(lineTimed, japanese) == null, "different text never replaces lyrics");
         check(LyricsTimingUpgrade.upgradedBase(lineTimed.withSelection("lyricsplus", "policy"), spaced) == null, "other provider never upgraded");
         check(!LyricsTimingUpgrade.upgrades(lineTimed.withSelection("lrcred", "other"), upgraded), "changed policy rejects upgrade");
+
+        // lrc.red text can hold radicals (U+2F9C, shown like 足). Displayed lines fold them and keep
+        // the provider's text as sourceText; generated timing still carries the radical.
+        String providerText = "還る切符が\u2F9Cりない";
+        List<LyricsLine> radicalTiming = LrcRedLyricsProvider.parseWordSyncResponse(payload(isrc, "word", providerText,
+                "[[{\"text\":\"還る\",\"begin\":1,\"end\":1.2}],[{\"text\":\"切符が\",\"begin\":1.2,\"end\":1.5}],"
+                        + "[{\"text\":\"\u2F9Cりない\",\"begin\":1.5,\"end\":2}]]"), isrc);
+        LyricsLine shownLine = new LyricsLine(1000, 3000, "還る切符が足りない", List.of(), "", "", "", "vocal", List.of(),
+                "", "", "", providerText);
+        LyricsResult shownBase = new LyricsResult(List.of(shownLine), "lrc.red synced", "attribution", false, isrc, "", List.of())
+                .withSelection("lrcred", "policy");
+        LyricsResult radicalUpgrade = LyricsTimingUpgrade.upgradedBase(shownBase, radicalTiming);
+        check(radicalUpgrade != null, "generated timing reaches the folded lines on screen");
+        check(radicalUpgrade.lines.get(0).text.equals("還る切符が足りない")
+                        && String.join("|", radicalUpgrade.lines.get(0).syllables.stream().map(s -> s.text).toList()).equals("還る|切符が|足りない"),
+                "upgraded words show the folded text: " + radicalUpgrade.lines.get(0).syllables.stream().map(s -> s.text).toList());
+        check(radicalUpgrade.lines.get(0).syllables.get(2).startTimeMs == 1500L, "word timing unchanged");
+        LyricsResult olderCache = new LyricsResult(List.of(new LyricsLine(1000, 3000, providerText, List.of())), "lrc.red synced",
+                "attribution", false, isrc, "", List.of()).withSelection("lrcred", "policy");
+        check(LyricsTimingUpgrade.upgrades(olderCache, radicalUpgrade) && LyricsTimingUpgrade.upgrades(shownBase, radicalUpgrade),
+                "a cache entry saved before folding still takes the timing");
         System.out.println("PASS " + checks + " checks: lrc.red word sync parsing, matching, default order, type-first fallback, timing carry-over");
     }
 }

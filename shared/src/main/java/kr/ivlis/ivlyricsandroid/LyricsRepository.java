@@ -432,7 +432,8 @@ final class LyricsRepository {
             try {
                 request.throwIfCancelled();
                 if (reusableCached == null) {
-                    reusableCached = diskCache == null ? null : diskCache.get(key);
+                    // Entries saved before radicals were folded read back like fresh results.
+                    reusableCached = diskCache == null ? null : LyricRadicals.fold(diskCache.get(key));
                 }
                 if (!isCachedResultReusable(reusableCached, providerSettings)) {
                     reusableCached = null;
@@ -458,14 +459,16 @@ final class LyricsRepository {
                         postLyricsIfCurrent(requestGeneration, callback, key, finalCached);
                     }
                 }
-                LyricsResult result = loadLyricsBlocking(
+                // Every surface and cache reads this copy. Its lines fold radicals and keep
+                // the provider's text for community sync.
+                LyricsResult result = LyricRadicals.fold(loadLyricsBlocking(
                         track,
                         key,
                         requestGeneration,
                         callback,
                         log,
                         reusableCached
-                );
+                ));
                 request.throwIfCancelled();
                 if (requestGeneration != providerPolicyGeneration.get()) {
                     log.write("stale provider request discarded after settings change");
@@ -701,7 +704,7 @@ final class LyricsRepository {
                 if (candidate == null) {
                     throw new IOException(ui("repo.lyrics_not_found"));
                 }
-                LyricsResult result = lyricsResultFromManualCandidate(candidate, track);
+                LyricsResult result = LyricRadicals.fold(lyricsResultFromManualCandidate(candidate, track));
                 if (!key.isEmpty()) {
                     putMemoryCachedLyrics(key, result);
                     if (diskCache != null) {

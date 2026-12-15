@@ -302,6 +302,193 @@ public final class LrclibPlaybackRegression {
                 "LRCLIB lyrics cached before their spaces were restored reload");
     }
 
+    // LRCLIB text with two radicals (U+2F9C and U+2F47, shown like 足 and 日). Community syncs
+    // fingerprint the record as stored, radicals included.
+    static final List<String> RAW_ROWS = List.of("還る切符が\u2F9Cりない", "\u2F47が暮れる");
+    static final List<String> SHOWN_ROWS = List.of("還る切符が足りない", "日が暮れる");
+    static JSONObject radicalRecord(long id, List<String> timed, String plain) {
+        StringBuilder synced = new StringBuilder();
+        for (int index = 0; index < timed.size(); index++) {
+            synced.append(index == 0 ? "" : "\n").append(String.format(Locale.ROOT, "[00:%02d.00]", 1 + index * 4)).append(timed.get(index));
+        }
+        return candidate(id, plain).put("syncedLyrics", synced.toString());
+    }
+    static Object radicalSync(JSONObject record, JSONArray lines) throws Exception {
+        String rawText = record.getString("syncedLyrics").replaceAll("(?m)^\\[[^]]*]", "");
+        Object saved = sync(rawText, true, true);
+        JSONObject body = (JSONObject) value(saved, "syncBody");
+        JSONArray counts = new JSONArray();
+        for (String row : rawText.split("\n")) counts.put(row.codePointCount(0, row.length()));
+        body.getJSONObject("source").put("lrclibId", record.getLong("id")).put("preferredLyricsSource", "synced").put("lineCharCounts", counts);
+        body.put("lines", lines);
+        return saved;
+    }
+    static List<String> lineTexts(LyricsResult result) { return result.lines.stream().map(line -> line.text).toList(); }
+    static List<String> sourceTexts(LyricsResult result) { return result.lines.stream().map(line -> line.sourceText).toList(); }
+    static String shape(LyricsResult result) {
+        return result.lines.stream().map(line -> line.text + "@" + line.startTimeMs + texts(line.syllables) + starts(line.syllables)
+                + line.vocalParts.stream().map(part -> part.text + texts(part.syllables) + starts(part.syllables)).toList()).toList().toString();
+    }
+    /** The repository as the app builds it, with only LRCLIB enabled and a real disk cache in directory. */
+    static LyricsRepository appRepository(File directory) throws Exception {
+        LyricsRepository app = new LyricsRepository(null);
+        LyricsProviderSettings lrclibOnly = settings(prefs());
+        for (String provider : List.of("open-lyrics", "lrcred", "lyricsplus", "unison")) lrclibOnly.setProviderEnabled(provider, false);
+        put(app, "lyricsProviderSettings", lrclibOnly);
+        put(app, "lrclibPlaybackConnections", MOCK_CONNECTIONS);
+        LyricsDiskCache disk = (LyricsDiskCache) UNSAFE.allocateInstance(LyricsDiskCache.class);
+        put(disk, "directory", directory); put(disk, "cacheRoot", directory); put(disk, "maxAgeMs", 0L);
+        put(app, "diskCache", disk);
+        return app;
+    }
+    /** Lyrics delivered to every surface through the app's load entry point. */
+    static List<LyricsResult> appLoad(LyricsRepository app, TrackSnapshot track) throws Exception {
+        List<LyricsResult> loaded = new ArrayList<>();
+        LyricsRepository.Callback callback = (LyricsRepository.Callback) java.lang.reflect.Proxy.newProxyInstance(
+                LyricsRepository.Callback.class.getClassLoader(), new Class<?>[]{LyricsRepository.Callback.class}, (p, m, a) -> {
+                    if (m.getName().equals("onLyricsLoaded")) loaded.add((LyricsResult) a[1]);
+                    if (m.getName().equals("onLyricsError")) throw new AssertionError("lyrics error: " + a[1]);
+                    return null;
+                });
+        ThreadPoolExecutor worker = (ThreadPoolExecutor) Executors.newFixedThreadPool(1);
+        put(app, "latestLyricsRequest", new LatestLyricsRequest(worker));
+        try {
+            app.loadLyrics(track, callback);
+            worker.submit(() -> { }).get(10, TimeUnit.SECONDS);
+        } finally { worker.shutdown(); }
+        android.os.Handler.drain();
+        return loaded;
+    }
+
+    static void radicalTests() throws Exception {
+        JSONObject record = radicalRecord(4242, RAW_ROWS, String.join("\n", RAW_ROWS));
+        Path root = Files.createTempDirectory(Path.of(System.getProperty("user.dir"), "build/reports/regressions/lrclib-playback"), "radicals-");
+        LyricsRepository app = appRepository(Files.createDirectory(root.resolve("fresh")).toFile());
+        LyricsResult fresh;
+        try {
+            reset(); replies = url -> lyric(url, record);
+            List<LyricsResult> loaded = appLoad(app, SONG);
+            check(loaded.size() == 1 && !loaded.get(0).karaoke, "LRCLIB lines reach the surfaces: " + loaded.size() + " " + logs);
+            fresh = loaded.get(0);
+            check(lineTexts(fresh).equals(SHOWN_ROWS), "every surface reads folded ideographs, got: " + lineTexts(fresh));
+            check(sourceTexts(fresh).equals(RAW_ROWS), "folded lines keep LRCLIB's text for community sync, got: " + sourceTexts(fresh));
+            check(fresh.lines.get(0).startTimeMs == 1000L && fresh.lines.get(1).startTimeMs == 5000L, "line times unchanged");
+        } finally { app.shutdown(); }
+
+        // The disk entry reads back the same in a new session, and so does an entry an older
+        // version saved before radicals were folded.
+        LyricsRepository reopened = appRepository(root.resolve("fresh").toFile());
+        LyricsResult stored;
+        try {
+            reset();
+            List<LyricsResult> loaded = appLoad(reopened, SONG);
+            check(!loaded.isEmpty() && shape(loaded.get(0)).equals(shape(fresh)) && sourceTexts(loaded.get(0)).equals(RAW_ROWS),
+                    "a cached row reads back like a fresh one: " + (loaded.isEmpty() ? logs : lineTexts(loaded.get(0))));
+            stored = loaded.get(0);
+        } finally { reopened.shutdown(); }
+        File older = Files.createDirectory(root.resolve("older")).toFile();
+        LyricsRepository previous = appRepository(older);
+        LyricsDiskCache olderDisk = (LyricsDiskCache) value(previous, "diskCache");
+        LyricsProviderSettings.Snapshot policy = ((LyricsProviderSettings) value(previous, "lyricsProviderSettings")).snapshot();
+        List<LyricsLine> providerLines = new ArrayList<>();
+        for (int index = 0; index < RAW_ROWS.size(); index++) {
+            providerLines.add(new LyricsLine(1000 + index * 4000L, 5000 + index * 4000L, RAW_ROWS.get(index), List.of()));
+        }
+        olderDisk.put(SONG.stableKey(), new LyricsResult(providerLines, "LRCLIB synced", "", false)
+                .withSelection("lrclib", policy.cacheKeyForProvider("lrclib")));
+        try {
+            reset();
+            List<LyricsResult> loaded = appLoad(previous, SONG);
+            check(!loaded.isEmpty() && lineTexts(loaded.get(0)).equals(SHOWN_ROWS) && sourceTexts(loaded.get(0)).equals(RAW_ROWS),
+                    "an entry saved before folding reads back folded: " + (loaded.isEmpty() ? logs : lineTexts(loaded.get(0))));
+        } finally { previous.shutdown(); }
+
+        // A sync made on LRCLIB's text applies to the provider's lines as the lookup does, and to the
+        // cached copy when it arrives later, with an exact fingerprint match and the same result.
+        JSONArray charLines = new JSONArray().put(new JSONObject().put("start", 0).put("end", 8).put("chars", times(9, 1.0)))
+                .put(new JSONObject().put("start", 9).put("end", 13).put("chars", times(5, 5.0)));
+        Object saved = radicalSync(record, charLines);
+        reset(); replies = url -> lyric(url, record);
+        LyricsResult fromProvider = (LyricsResult) call(repo, "loadLrclibProvider", SONG, "", "", null, saved, log);
+        check(fromProvider.karaoke && lineTexts(fromProvider).equals(SHOWN_ROWS),
+                "karaoke from LRCLIB's lines shows folded text, got: " + lineTexts(fromProvider));
+        check(texts(fromProvider.lines.get(0).syllables).equals(List.of("還", "る", "切", "符", "が", "足", "り", "な", "い"))
+                        && starts(fromProvider.lines.get(0).syllables).equals(startsMs(9, 1000L)),
+                "one folded syllable per timed character: " + texts(fromProvider.lines.get(0).syllables));
+        reset();
+        LyricsResult later = (LyricsResult) call(repo, "applySyncDataToCachedBase", stored, saved, "LRCLIB", SONG, "", "", log);
+        check(logs.stream().anyMatch(line -> line.startsWith("sync-data apply: source fingerprint matched"))
+                        && logs.stream().noneMatch(line -> line.contains("fallback")),
+                "the cached copy matches the saved fingerprint exactly: " + logs);
+        check(later.karaoke && shape(later).equals(shape(fromProvider)), "a later sync renders the cached copy the same: " + shape(later));
+
+        JSONArray wordLines = new JSONArray()
+                .put(new JSONObject().put("start", 0).put("end", 8).put("granularity", "word")
+                        .put("chars", new JSONArray(List.of(1, 1, 1.2, 1.2, 1.2, 1.5, 1.5, 1.5, 1.5))))
+                .put(new JSONObject().put("start", 9).put("end", 13).put("granularity", "word")
+                        .put("chars", new JSONArray(List.of(5, 5, 5.3, 5.3, 5.3))));
+        LyricsResult words = (LyricsResult) call(repo, "applySyncDataToCachedBase", stored, radicalSync(record, wordLines), "LRCLIB", SONG, "", "", log);
+        check(texts(words.lines.get(0).syllables).equals(List.of("還る", "切符が", "足りない"))
+                        && texts(words.lines.get(1).syllables).equals(List.of("日が", "暮れる"))
+                        && starts(words.lines.get(0).syllables).equals(List.of(1000L, 1200L, 1500L)),
+                "word timing collapses into folded words: " + texts(words.lines.get(0).syllables) + texts(words.lines.get(1).syllables));
+        JSONObject parallel = new JSONObject().put("parts", new JSONArray()
+                .put(new JSONObject().put("id", "a").put("role", "lead").put("ranges", ranges(9, 13)).put("chars", times(5, 5.0)))
+                .put(new JSONObject().put("id", "b").put("role", "background").put("ranges", ranges(9, 10)).put("chars", times(2, 5.05))));
+        JSONArray parallelLines = new JSONArray().put(charLines.getJSONObject(0))
+                .put(new JSONObject().put("start", 9).put("end", 13).put("chars", times(5, 5.0)).put("parallel", parallel));
+        LyricsLine vocal = ((LyricsResult) call(repo, "applySyncDataToCachedBase", stored, radicalSync(record, parallelLines),
+                "LRCLIB", SONG, "", "", log)).lines.get(1);
+        check(vocal.text.equals("日が暮れる") && vocal.vocalParts.stream().map(part -> part.text).toList().equals(List.of("日が暮れる", "日が"))
+                        && texts(vocal.vocalParts.get(1).syllables).equals(List.of("日", "が"))
+                        && starts(vocal.vocalParts.get(1).syllables).equals(List.of(5050L, 5150L)),
+                "vocal parts show folded radicals: " + vocal.vocalParts.stream().map(part -> part.text + texts(part.syllables)).toList());
+
+        // A timed row that lost a space and holds a radical shows both repairs.
+        JSONObject spacedRecord = radicalRecord(4243, List.of("還る切符が\u2F9Cりない夜明けまで"), "還る切符が\u2F9Cりない 夜明けまで");
+        LyricsRepository spacedApp = appRepository(Files.createDirectory(root.resolve("spaced")).toFile());
+        LyricsResult spaced;
+        try {
+            reset(); replies = url -> lyric(url, spacedRecord);
+            List<LyricsResult> loaded = appLoad(spacedApp, SONG);
+            check(!loaded.isEmpty(), "spaced LRCLIB lines load: " + logs);
+            spaced = loaded.get(0);
+        } finally { spacedApp.shutdown(); }
+        check(lineTexts(spaced).equals(List.of("還る切符が足りない 夜明けまで"))
+                        && sourceTexts(spaced).equals(List.of("還る切符が\u2F9Cりない夜明けまで")),
+                "the shown row adds the space and folds the radical: " + lineTexts(spaced) + sourceTexts(spaced));
+        Object spacedSync = radicalSync(spacedRecord, new JSONArray().put(new JSONObject().put("start", 0).put("end", 13).put("chars", times(14, 1.0))));
+        reset();
+        LyricsLine spacedLine = ((LyricsResult) call(repo, "applySyncDataToCachedBase", spaced, spacedSync, "LRCLIB", SONG, "", "", log)).lines.get(0);
+        check(logs.stream().anyMatch(line -> line.startsWith("sync-data apply: source fingerprint matched")), "spaced row fingerprint: " + logs);
+        check(spacedLine.text.equals("還る切符が足りない 夜明けまで")
+                        && texts(spacedLine.syllables).subList(5, 10).equals(List.of("足", "り", "な", "い ", "夜"))
+                        && starts(spacedLine.syllables).equals(startsMs(14, 1000L)),
+                "the gap ends its word next to a folded radical: " + spacedLine.text + texts(spacedLine.syllables));
+
+        // Every radical in both blocks shows as one BMP character: its ideograph, or itself.
+        StringBuilder block = new StringBuilder();
+        for (char value = 0x2E80; value <= 0x2FDF; value++) block.append(value);
+        Object wholeBlock = sync(block.toString(), false, false);
+        JSONObject wholeBody = (JSONObject) value(wholeBlock, "syncBody");
+        wholeBody.remove("source");
+        wholeBody.put("lines", new JSONArray().put(new JSONObject().put("start", 0).put("end", block.length() - 1)
+                .put("chars", times(block.length(), 1.0))));
+        LyricsResult blockKaraoke = (LyricsResult) call(repo, "applySyncDataToCachedBase",
+                new LyricsResult(List.of(new LyricsLine(1000, 9000, block.toString(), List.of())), "LRCLIB synced", "", false),
+                wholeBlock, "LRCLIB", SONG, "", "", log);
+        List<LyricsLine.Syllable> shown = blockKaraoke.lines.get(0).syllables;
+        int folded = 0;
+        for (int index = 0; index < block.length(); index++) {
+            String original = String.valueOf(block.charAt(index)), text = shown.get(index).text;
+            check(text.length() == 1, "one BMP character per radical: U+" + Integer.toHexString(block.charAt(index)));
+            if (text.equals(original)) continue;
+            folded++;
+            check(Character.isIdeographic(text.charAt(0)), "folds to an ideograph: U+" + Integer.toHexString(block.charAt(index)));
+        }
+        check(folded == 216, "214 Kangxi and two supplement radicals fold, got " + folded);
+    }
+
     static Object findCandidateForTest(JSONObject fixture) throws Exception {
         Class<?> type = Class.forName("kr.ivlis.ivlyricsandroid.LyricsRepository$LrclibCandidate");
         Method fromJson = type.getDeclaredMethod("fromJson", JSONObject.class);
@@ -604,7 +791,7 @@ public final class LrclibPlaybackRegression {
         put(repo, "providerPolicyGeneration", new AtomicLong());
         ThreadPoolExecutor executor = (ThreadPoolExecutor) Executors.newFixedThreadPool(1);
         put(repo, "latestLyricsRequest", new LatestLyricsRequest(executor));
-        try { whitespaceTests(Path.of(args[0])); syncedWhitespaceTests(Path.of(args[0])); localImportPriorityTests(); lookupTests(); cacheAndSettingsTests(); deadlineTests(); localizationTests(); }
+        try { whitespaceTests(Path.of(args[0])); syncedWhitespaceTests(Path.of(args[0])); radicalTests(); localImportPriorityTests(); lookupTests(); cacheAndSettingsTests(); deadlineTests(); localizationTests(); }
         finally { executor.shutdownNow(); }
         System.out.println("PASS " + checks + " checks: production playback order/pinned validation/canonical IDs/official compatibility/next provider/manual search/cache persistence/clearing/deadlines/redirects/headers/22 locales");
     }

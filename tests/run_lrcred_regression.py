@@ -9,7 +9,7 @@ fixture = work / "LrcRedRegression.java"
 fixture.write_text((ROOT / "tests/LrcRedRegression.java.in").read_text())
 files = [SHARED / name for name in (
     "LrcRedLyricsProvider.java", "LyricsTimingUpgrade.java", "LyricsProviderSettings.java",
-    "LyricsProviderSelectionPlan.java", "LyricsResult.java", "LyricsLine.java",
+    "LyricsProviderSelectionPlan.java", "LyricsResult.java", "LyricsLine.java", "LyricRadicals.java",
 )] + [fixture]
 cp = classpath(work, json_jar(), compiled_classes("shared"), android_jar())
 subprocess.run([java_tool("javac"), "-nowarn", "-cp", cp, "-d", str(work), *map(str, files)], check=True)

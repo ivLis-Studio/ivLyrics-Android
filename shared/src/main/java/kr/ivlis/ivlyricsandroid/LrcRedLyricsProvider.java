@@ -299,7 +299,9 @@ final class LrcRedLyricsProvider {
         List<String> texts = new ArrayList<>();
         if (lines == null) return texts;
         for (LyricsLine line : lines) {
-            String text = line == null || line.text == null ? "" : Normalizer.normalize(line.text, Normalizer.Form.NFC).trim();
+            // Displayed lines fold radicals; provider and older cached lines keep them.
+            String text = line == null || line.text == null ? ""
+                    : Normalizer.normalize(LyricRadicals.fold(line.text), Normalizer.Form.NFC).trim();
             if (!text.isEmpty()) texts.add(text);
         }
         return texts;

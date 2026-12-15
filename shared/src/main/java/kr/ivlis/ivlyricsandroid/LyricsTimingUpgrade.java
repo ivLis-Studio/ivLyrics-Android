@@ -15,6 +15,9 @@ final class LyricsTimingUpgrade {
 
     /** The word-timed replacement for a line-timed lrc.red result, or null if it does not apply. */
     static LyricsResult upgradedBase(LyricsResult base, List<LyricsLine> timedLines) {
+        // Generated timing never passes the repository's fold, so each job folds its
+        // lines here to match the displayed rows.
+        timedLines = LyricRadicals.foldLines(timedLines, false);
         if (!canUpgrade(base) || timedLines == null || timedLines.size() != base.lines.size()
                 || !LrcRedLyricsProvider.sameLineTexts(base.lines, timedLines)) {
             return null;

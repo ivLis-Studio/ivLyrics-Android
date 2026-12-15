@@ -17,9 +17,15 @@ production = [SHARED / name for name in (
     "LyricsProviderSelectionPlan.java", "LyricsDiskCache.java", "LrcParser.java", "SyncDataApplier.java", "SyncDataV6Codec.java",
     "LyricsResult.java", "LyricsLine.java", "TrackSnapshot.java", "RequestCancellation.java",
     "LatestLyricsRequest.java", "AppI18n.java", "LocalLyricsStore.java", "LocalLyricsI18n.java", "LyricsSearchI18n.java",
-    "LrcRedWordSync.java", "ProviderLookupWindow.java",
+    "LrcRedWordSync.java", "ProviderLookupWindow.java", "LyricRadicals.java",
 )]
-files = production + [ROOT / "tests/android/os/Handler.java", ROOT / "tests/android/os/Looper.java", fixture, wire_fixture]
+# The load entry point logs through android.util.Log, which android.jar only stubs.
+log_stub = work / "android/util/Log.java"
+log_stub.parent.mkdir(parents=True, exist_ok=True)
+log_stub.write_text("package android.util;\npublic final class Log {\n"
+                    " public static int d(String tag, String text) { return 0; }\n"
+                    " public static int i(String tag, String text) { return 0; }\n}\n")
+files = production + [ROOT / "tests/android/os/Handler.java", ROOT / "tests/android/os/Looper.java", log_stub, fixture, wire_fixture]
 cp = classpath(work, json_jar(), compiled_classes("shared"), android_jar())
 subprocess.run([java_tool("javac"), "-cp", cp, "-d", str(work), *map(str, files)], check=True)
 result = subprocess.run([java_tool("java"), "-cp", cp, "kr.ivlis.ivlyricsandroid.LrclibPlaybackRegression",
