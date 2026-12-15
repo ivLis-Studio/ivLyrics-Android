@@ -22,7 +22,8 @@ production = [SHARED / name for name in (
 files = production + [ROOT / "tests/android/os/Handler.java", ROOT / "tests/android/os/Looper.java", fixture, wire_fixture]
 cp = classpath(work, json_jar(), compiled_classes("shared"), android_jar())
 subprocess.run([java_tool("javac"), "-cp", cp, "-d", str(work), *map(str, files)], check=True)
-result = subprocess.run([java_tool("java"), "-cp", cp, "kr.ivlis.ivlyricsandroid.LrclibPlaybackRegression"],
+result = subprocess.run([java_tool("java"), "-cp", cp, "kr.ivlis.ivlyricsandroid.LrclibPlaybackRegression",
+                         str(ROOT / "tests/fixtures/lrclib-41290393.json")],
                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=45)
 report = "Production Java playback entry/selection/HTTP/settings/disk cache; synthetic responses, no real endpoint/device.\n"
 report += "\n".join(f"{file.name} SHA256 {hashlib.sha256(file.read_bytes()).hexdigest()}" for file in production)

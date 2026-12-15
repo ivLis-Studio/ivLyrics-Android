@@ -10,6 +10,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
+import java.util.function.Function;
 
 final class SyncDataApplier {
     private static final long DURATION_OFFSET_MIN_DIFF_MS = 500L;
@@ -51,7 +52,7 @@ final class SyncDataApplier {
                 && source.optJSONArray("lineCharCounts") != null
                 && source.optJSONArray("lineCharCounts").length() > 0;
         boolean normalizeParentheticalLines = syncBody.optInt("version", 1) >= 2 || hasSourceLineShape;
-        List<String> baseLines = getBaseLyricLines(baseLyrics, normalizeParentheticalLines);
+        List<String> baseLines = getBaseLyricLines(baseLyrics, LyricsLine::syncSourceText, normalizeParentheticalLines);
         if (baseLines.isEmpty()) {
             return ApplyResult.empty("base lyrics became empty after normalization");
         }
@@ -132,6 +133,9 @@ final class SyncDataApplier {
 
         List<String> fullChars = splitChars(joinLines(baseLines));
         syncLines = normalizeParallelParts(syncLines, fullChars);
+        // Rendered text shows these gaps, while every index still refers to fullChars.
+        List<String> gaps = sourceGaps(baseLines,
+                getBaseLyricLines(baseLyrics, line -> line.text, normalizeParentheticalLines), fullChars.size());
         diagnostics.add("char map: fullChars=" + fullChars.size());
 
         List<LyricsLine> result = new ArrayList<>();
@@ -144,7 +148,7 @@ final class SyncDataApplier {
             }
 
             SyncLine nextLine = nextUsableLine(syncLines, index + 1, fullChars.size());
-            String lineText = joinChars(fullChars, line.start, line.end);
+            String lineText = joinDisplayChars(fullChars, gaps, line.start, line.end);
             long lineStartMs = secondsToMs(line.chars.get(0));
             long lineEndMs = nextLine != null && !nextLine.chars.isEmpty()
                     ? secondsToMs(nextLine.chars.get(0))
@@ -154,13 +158,13 @@ final class SyncDataApplier {
             double avgCharDuration = Math.max(0.2, lineDurationSec / Math.max(1, line.chars.size()));
             double lastCharMaxDuration = Math.max(0.5, Math.min(1.5, avgCharDuration * 2.5));
 
-            TimedSyllables timedLine = buildLineSyllables(line, fullChars, lineEndMs, lastCharMaxDuration);
+            TimedSyllables timedLine = buildLineSyllables(line, fullChars, gaps, lineEndMs, lastCharMaxDuration);
             if (timedLine.syllables.isEmpty()) {
                 continue;
             }
             lineEndMs = timedLine.endTimeMs;
 
-            List<LyricsLine.VocalPart> vocalParts = buildVocalParts(line, fullChars, lineEndMs, lastCharMaxDuration);
+            List<LyricsLine.VocalPart> vocalParts = buildVocalParts(line, fullChars, gaps, lineEndMs, lastCharMaxDuration);
             if (vocalParts.size() > 1) {
                 LyricsLine.VocalPart leadPart = findLeadPart(vocalParts);
                 long startMs = lineStartMs;
@@ -258,6 +262,7 @@ final class SyncDataApplier {
     private static TimedSyllables buildLineSyllables(
             SyncLine line,
             List<String> fullChars,
+            List<String> gaps,
             long lineEndMs,
             double lastCharMaxDuration
     ) {
@@ -284,8 +289,10 @@ final class SyncDataApplier {
                 charEndMs = Math.min(lineEndMs, naturalEndMs);
                 adjustedEndMs = charEndMs;
             }
+            String charText = fullChars.get(line.start + charIndex);
             syllables.add(styledSyllable(
-                    fullChars.get(line.start + charIndex),
+                    // A shown gap stays with the character before it, so it ends that word.
+                    charIndex < charCount - 1 ? charText + gaps.get(line.start + charIndex) : charText,
                     charStartMs,
                     charEndMs,
                     false,
@@ -439,6 +446,7 @@ final class SyncDataApplier {
     private static List<LyricsLine.VocalPart> buildVocalParts(
             SyncLine line,
             List<String> fullChars,
+            List<String> gaps,
             long fallbackEndMs,
             double lastCharMaxDuration
     ) {
@@ -448,7 +456,7 @@ final class SyncDataApplier {
 
         List<LyricsLine.VocalPart> result = new ArrayList<>();
         for (ParallelPart part : line.parts) {
-            LyricsLine.VocalPart vocalPart = buildVocalPart(part, line, fullChars, fallbackEndMs, lastCharMaxDuration);
+            LyricsLine.VocalPart vocalPart = buildVocalPart(part, line, fullChars, gaps, fallbackEndMs, lastCharMaxDuration);
             if (vocalPart != null) {
                 result.add(vocalPart);
             }
@@ -460,6 +468,7 @@ final class SyncDataApplier {
             ParallelPart part,
             SyncLine line,
             List<String> fullChars,
+            List<String> gaps,
             long fallbackEndMs,
             double lastCharMaxDuration
     ) {
@@ -502,10 +511,9 @@ final class SyncDataApplier {
                 } else {
                     charEndMs = Math.min(fallbackEndMs, charStartMs + Math.round(lastCharMaxDuration * 1000.0));
                 }
-                syllables.add(styledSyllable(
-                        fullChars.get(sourceIndex), charStartMs, charEndMs, false,
-                        sourceIndex, line.styleRanges
-                ));
+                // Range joins add their own space, so no gap follows a range's last character.
+                String charText = fullChars.get(sourceIndex) + (sourceIndex < range.end ? gaps.get(sourceIndex) : "");
+                syllables.add(styledSyllable(charText, charStartMs, charEndMs, false, sourceIndex, line.styleRanges));
                 timingIndices.add(partCharIndex);
                 partCharIndex++;
             }
@@ -558,10 +566,14 @@ final class SyncDataApplier {
         return parts.get(0);
     }
 
-    private static List<String> getBaseLyricLines(List<LyricsLine> lines, boolean normalizeParentheticalLines) {
+    private static List<String> getBaseLyricLines(
+            List<LyricsLine> lines,
+            Function<LyricsLine, String> readText,
+            boolean normalizeParentheticalLines
+    ) {
         List<String> result = new ArrayList<>();
         for (LyricsLine line : lines) {
-            String text = normalize(line.text).trim();
+            String text = normalize(readText.apply(line)).trim();
             if (!text.isEmpty()) {
                 result.add(normalizeParentheticalLines ? stripStandaloneParentheticalLine(text) : text);
             }
@@ -579,6 +591,27 @@ final class SyncDataApplier {
             }
         }
         return filtered;
+    }
+
+    // A line can show more whitespace than its sync source text. For each source
+    // character, this keeps the whitespace shown after it.
+    private static List<String> sourceGaps(List<String> sourceLines, List<String> displayLines, int charCount) {
+        List<String> gaps = new ArrayList<>(Collections.nCopies(charCount, ""));
+        if (sourceLines.size() != displayLines.size()) {
+            return gaps;
+        }
+        int offset = 0;
+        for (int index = 0; index < sourceLines.size(); index++) {
+            String source = sourceLines.get(index);
+            List<String> added = source.equals(displayLines.get(index))
+                    ? Collections.emptyList()
+                    : LrcParser.addedWhitespace(source, displayLines.get(index));
+            for (int charIndex = 0; charIndex < added.size() && offset + charIndex < charCount; charIndex++) {
+                gaps.set(offset + charIndex, added.get(charIndex));
+            }
+            offset += normalizedCodePointCount(source);
+        }
+        return gaps;
     }
 
     private static List<SyncLine> parseSyncLines(JSONArray rawLines) {
@@ -1418,6 +1451,20 @@ final class SyncDataApplier {
         int safeEnd = Math.min(chars.size() - 1, end);
         for (int index = safeStart; index <= safeEnd; index++) {
             builder.append(chars.get(index));
+        }
+        return builder.toString();
+    }
+
+    // Source characters start..end with the whitespace shown between them.
+    private static String joinDisplayChars(List<String> chars, List<String> gaps, int start, int end) {
+        StringBuilder builder = new StringBuilder();
+        int safeStart = Math.max(0, start);
+        int safeEnd = Math.min(chars.size() - 1, end);
+        for (int index = safeStart; index <= safeEnd; index++) {
+            builder.append(chars.get(index));
+            if (index < safeEnd) {
+                builder.append(gaps.get(index));
+            }
         }
         return builder.toString();
     }

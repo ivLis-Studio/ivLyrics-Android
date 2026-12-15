@@ -246,6 +246,9 @@ final class LyricsDiskCache {
         object.put("pronunciationText", line.pronunciationText);
         object.put("translationText", line.translationText);
         object.put("furiganaText", line.furiganaText);
+        if (!line.sourceText.isEmpty()) {
+            object.put("sourceText", line.sourceText);
+        }
         object.put("syllables", syllablesToJson(line.syllables));
         JSONArray parts = new JSONArray();
         for (LyricsLine.VocalPart part : line.vocalParts) {
@@ -268,7 +271,8 @@ final class LyricsDiskCache {
                 vocalPartsFromJson(object.optJSONArray("vocalParts")),
                 object.optString("pronunciationText", ""),
                 object.optString("translationText", ""),
-                object.optString("furiganaText", "")
+                object.optString("furiganaText", ""),
+                object.optString("sourceText", "")
         );
     }
 

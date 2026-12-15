@@ -2,7 +2,9 @@ package kr.ivlis.ivlyricsandroid;
 
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -10,6 +12,12 @@ final class LrcParser {
     private static final Pattern LINE_BREAK_PATTERN = Pattern.compile("\\r?\\n");
     private static final Pattern LRC_TIME_PATTERN =
             Pattern.compile("\\[(\\d+):(\\d+)(?:[.,](\\d+))?\\](.*)");
+
+    private static final String LYRIC_WHITESPACE = "\\p{Z}\\t-\\r\\u0085\\uFEFF";
+    private static final Pattern WHITESPACE = Pattern.compile("[" + LYRIC_WHITESPACE + "]+");
+    private static final Pattern NON_WHITESPACE = Pattern.compile("[^" + LYRIC_WHITESPACE + "]");
+    // Part of LRCLIB cache keys, so lyrics cached before their spaces were restored reload.
+    static final String LRCLIB_TEXT_CACHE_REVISION = "lrclib-spacing-1";
 
     private LrcParser() {
     }
@@ -87,6 +95,93 @@ final class LrcParser {
             }
         }
         return result;
+    }
+
+    static List<LyricsLine> restoreLrclibSpacing(List<LyricsLine> synced, String plainLyrics) {
+        if (synced.isEmpty() || plainLyrics == null) return synced;
+        List<LyricsLine> plain = parsePlain(plainLyrics);
+        Map<String, String> references = new HashMap<>();
+        for (LyricsLine line : plain) {
+            String key = withoutWhitespace(line.text);
+            if (!references.containsKey(key)) {
+                references.put(key, line.text);
+            } else if (!line.text.equals(references.get(key))) {
+                references.put(key, null);
+            }
+        }
+
+        boolean sameLineCount = synced.stream().filter(line -> !line.text.isEmpty()).count() == plain.size();
+        List<LyricsLine> repaired = new ArrayList<>(synced.size());
+        int position = 0;
+        for (LyricsLine line : synced) {
+            if (line.text.isEmpty()) {
+                repaired.add(line);
+                continue;
+            }
+            String key = withoutWhitespace(line.text);
+            String atPosition = sameLineCount ? plain.get(position).text : null;
+            position++;
+            String reference = atPosition != null && withoutWhitespace(atPosition).equals(key)
+                    ? atPosition : references.get(key);
+            String text = restoreMissingWhitespace(line.text, reference);
+            repaired.add(text.equals(line.text) ? line : line.withDisplayText(text));
+        }
+        return repaired;
+    }
+
+    private static String withoutWhitespace(String text) {
+        return WHITESPACE.matcher(text).replaceAll("");
+    }
+
+    private static String restoreMissingWhitespace(String text, String reference) {
+        if (reference == null || reference.equals(text)) return text;
+        List<String> chars = codePoints(text);
+        List<String> added = addedWhitespace(text, reference);
+        if (added.isEmpty()) return text;
+        StringBuilder repaired = new StringBuilder(reference.length());
+        for (int index = 0; index < chars.size(); index++) {
+            repaired.append(chars.get(index)).append(added.get(index));
+        }
+        return repaired.toString();
+    }
+
+    /**
+     * For each code point of the trimmed line source, the whitespace that the
+     * trimmed line display adds after it. Empty when their other characters differ.
+     */
+    static List<String> addedWhitespace(String source, String display) {
+        List<String> sourceChars = codePoints(source);
+        List<String> displayChars = codePoints(display);
+        List<Integer> sourceMarks = nonWhitespaceIndexes(sourceChars);
+        List<Integer> displayMarks = nonWhitespaceIndexes(displayChars);
+        if (sourceMarks.size() != displayMarks.size()) return Collections.emptyList();
+        List<String> added = new ArrayList<>(Collections.nCopies(sourceChars.size(), ""));
+        for (int mark = 0; mark < sourceMarks.size(); mark++) {
+            int sourceIndex = sourceMarks.get(mark);
+            int displayIndex = displayMarks.get(mark);
+            if (!sourceChars.get(sourceIndex).equals(displayChars.get(displayIndex))) return Collections.emptyList();
+            if (mark == 0) continue;
+            // The source keeps its own whitespace, and the display's extra follows it.
+            int missingFrom = displayMarks.get(mark - 1) + sourceIndex - sourceMarks.get(mark - 1);
+            if (missingFrom < displayIndex) {
+                added.set(sourceIndex - 1, String.join("", displayChars.subList(missingFrom, displayIndex)));
+            }
+        }
+        return added;
+    }
+
+    private static List<String> codePoints(String text) {
+        List<String> chars = new ArrayList<>(text.length());
+        text.codePoints().forEach(codePoint -> chars.add(new String(Character.toChars(codePoint))));
+        return chars;
+    }
+
+    private static List<Integer> nonWhitespaceIndexes(List<String> chars) {
+        List<Integer> indexes = new ArrayList<>();
+        for (int index = 0; index < chars.size(); index++) {
+            if (NON_WHITESPACE.matcher(chars.get(index)).matches()) indexes.add(index);
+        }
+        return indexes;
     }
 
     private static long parseLong(String value) {

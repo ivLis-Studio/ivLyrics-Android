@@ -425,6 +425,9 @@ final class LyricsProviderSettings {
             if (PROVIDER_OPEN_LYRICS.equals(normalizeProviderId(providerId))) {
                 return base + "|open-lyrics-text:" + OpenLyricsProvider.TEXT_CACHE_REVISION;
             }
+            if (PROVIDER_LRCLIB.equals(normalizeProviderId(providerId))) {
+                return base + "|lrclib-text:" + LrcParser.LRCLIB_TEXT_CACHE_REVISION;
+            }
             return base;
         }
     }

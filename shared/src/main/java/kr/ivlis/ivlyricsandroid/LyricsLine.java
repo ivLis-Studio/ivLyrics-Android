@@ -17,6 +17,9 @@ final class LyricsLine {
     final String pronunciationText;
     final String translationText;
     final String furiganaText;
+    // LRCLIB can time a line whose text lost its spaces. Community sync offsets
+    // index that timed text, kept here when the shown text adds whitespace to it.
+    final String sourceText;
 
     LyricsLine(long startTimeMs, long endTimeMs, String text, List<Syllable> syllables) {
         this(startTimeMs, endTimeMs, text, syllables, "", "vocal", Collections.emptyList(), "", "", "");
@@ -77,6 +80,25 @@ final class LyricsLine {
             String translationText,
             String furiganaText
     ) {
+        this(startTimeMs, endTimeMs, text, syllables, speaker, speakerColor, speakerFallback, kind, vocalParts,
+                pronunciationText, translationText, furiganaText, "");
+    }
+
+    LyricsLine(
+            long startTimeMs,
+            long endTimeMs,
+            String text,
+            List<Syllable> syllables,
+            String speaker,
+            String speakerColor,
+            String speakerFallback,
+            String kind,
+            List<VocalPart> vocalParts,
+            String pronunciationText,
+            String translationText,
+            String furiganaText,
+            String sourceText
+    ) {
         this.startTimeMs = Math.max(0L, startTimeMs);
         this.endTimeMs = Math.max(this.startTimeMs, endTimeMs);
         this.text = text == null ? "" : text;
@@ -93,10 +115,22 @@ final class LyricsLine {
         this.pronunciationText = pronunciationText == null ? "" : pronunciationText;
         this.translationText = translationText == null ? "" : translationText;
         this.furiganaText = furiganaText == null ? "" : furiganaText;
+        this.sourceText = sourceText == null ? "" : sourceText;
     }
 
     boolean isTimed() {
         return startTimeMs > 0 || endTimeMs > startTimeMs;
+    }
+
+    /** The text that community sync offsets and fingerprints refer to. */
+    String syncSourceText() {
+        return sourceText.isEmpty() ? text : sourceText;
+    }
+
+    /** This line showing displayText, while sync offsets still refer to its source text. */
+    LyricsLine withDisplayText(String displayText) {
+        return new LyricsLine(startTimeMs, endTimeMs, displayText, syllables, speaker, speakerColor, speakerFallback,
+                kind, vocalParts, pronunciationText, translationText, furiganaText, syncSourceText());
     }
 
     LyricsLine withSupplements(String pronunciation, String translation) {
@@ -116,7 +150,8 @@ final class LyricsLine {
                 vocalParts,
                 pronunciation,
                 translation,
-                furigana
+                furigana,
+                sourceText
         );
     }
 

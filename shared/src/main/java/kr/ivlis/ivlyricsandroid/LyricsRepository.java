@@ -1221,7 +1221,11 @@ final class LyricsRepository {
                     line.speakerColor,
                     line.speakerFallback,
                     line.kind,
-                    Collections.emptyList()
+                    Collections.emptyList(),
+                    "",
+                    "",
+                    "",
+                    line.sourceText
             ));
         }
         if (lines.isEmpty()) return null;
@@ -1234,7 +1238,7 @@ final class LyricsRepository {
         for (LyricsLine line : source.lines) {
             if (line.text == null || line.text.trim().isEmpty()) continue;
             lines.add(new LyricsLine(0L, 0L, line.text, Collections.emptyList(), line.speaker,
-                    line.speakerColor, line.speakerFallback, line.kind, Collections.emptyList()));
+                    line.speakerColor, line.speakerFallback, line.kind, Collections.emptyList(), "", "", "", line.sourceText));
         }
         if (lines.isEmpty()) return null;
         return new LyricsResult(lines, providerBaseLabel(source.providerLabel) + " plain", source.detail,
@@ -1307,7 +1311,11 @@ final class LyricsRepository {
         List<LyricsLine> baseLines;
         boolean lineSynced = candidate.useSyncedLyrics();
         if (lineSynced) {
-            baseLines = LrcParser.parseSynced(candidate.syncedLyrics, secondsToMs(candidate.durationSeconds, track.durationMs));
+            // Shown lines get back the spaces LRCLIB's timed text lost, while sync offsets keep indexing that text.
+            baseLines = LrcParser.restoreLrclibSpacing(
+                    LrcParser.parseSynced(candidate.syncedLyrics, secondsToMs(candidate.durationSeconds, track.durationMs)),
+                    candidate.plainLyrics
+            );
         } else {
             baseLines = LrcParser.parsePlain(candidate.plainLyrics);
         }
@@ -1534,10 +1542,8 @@ final class LyricsRepository {
     private LyricsResult lyricsResultFromManualCandidate(LrclibCandidate candidate, TrackSnapshot track) {
         boolean lineSynced = candidate.useSyncedLyrics();
         List<LyricsLine> lines = lineSynced
-                ? LrcParser.parseSynced(candidate.syncedLyrics, secondsToMs(
-                candidate.durationSeconds,
-                track == null ? 0L : track.durationMs
-        ))
+                ? LrcParser.restoreLrclibSpacing(LrcParser.parseSynced(candidate.syncedLyrics, secondsToMs(
+                        candidate.durationSeconds, track == null ? 0L : track.durationMs)), candidate.plainLyrics)
                 : LrcParser.parsePlain(candidate.plainLyrics);
         if (lines.isEmpty()) {
             return new LyricsResult(

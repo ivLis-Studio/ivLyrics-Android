@@ -179,6 +179,136 @@ public final class LrclibPlaybackRegression {
         }
         public InputStream getErrorStream() { return new ByteArrayInputStream(new byte[0]); }
     }
+    static void whitespaceTests(Path fixturePath) throws Exception {
+        JSONObject fixture = new JSONObject(Files.readString(fixturePath));
+        TrackSnapshot track = new TrackSnapshot(fixture.getString("trackName"), fixture.getString("artistName"),
+                fixture.getString("albumName"), "com.spotify.music", "", "",
+                Math.round(fixture.getDouble("duration") * 1000), 0, 1, 1f, false, null, "");
+        reset(); replies = url -> lyric(url, fixture);
+        LyricsResult result = (LyricsResult) call(repo, "loadLrclibProvider", track, "", "", null, null, log);
+        check(result.lines.get(1).text.equals(fixture.getString("plainLyrics").split("\n")[1]),
+                "LRCLIB 41290393 should restore spaces, got: " + result.lines.get(1).text);
+        check(result.lines.get(1).startTimeMs == 9180L, "Line timestamp unchanged");
+
+        Object manualCandidate = findCandidateForTest(fixture);
+        LyricsResult manual = (LyricsResult) call(repo, "lyricsResultFromManualCandidate", manualCandidate, track);
+        check(manual.lines.get(1).text.equals(result.lines.get(1).text), "Manual selection repairs spacing too");
+
+        JSONObject edge = candidate(42, "Go,  go!\n你好世界\nOther word?\nunrelated row\ntwo words")
+                .put("syncedLyrics", "[00:01.00]Go, go!\n[00:02.00]\n[00:03.00]你好世界\n[00:04.00]Otherword!\n[00:05.00]twowords");
+        manual = (LyricsResult) call(repo, "lyricsResultFromManualCandidate", findCandidateForTest(edge), SONG);
+        check(manual.lines.stream().map(line -> line.text).toList().equals(List.of("Go,  go!", "", "你好世界", "Otherword!", "two words")),
+                "Restore only missing whitespace on matching lines");
+    }
+
+    // Saved community timing for record 41290393 indexes its timed rows, which lost their spaces.
+    static Object fixtureSync(JSONObject fixture, JSONObject verse) throws Exception {
+        String rawText = fixture.getString("syncedLyrics").replaceAll("(?m)^\\[[^]]*]", "");
+        Object saved = sync(rawText, true, true);
+        JSONObject body = (JSONObject) value(saved, "syncBody");
+        body.getJSONObject("source").put("lrclibId", fixture.getLong("id")).put("preferredLyricsSource", "synced")
+                .put("lineCharCounts", new JSONArray(List.of(15, 40)));
+        body.put("lines", new JSONArray().put(new JSONObject().put("start", 0).put("end", 14).put("chars", times(15, 1.0)))
+                .put(verse));
+        return saved;
+    }
+    static JSONArray times(int count, double first) {
+        JSONArray times = new JSONArray();
+        for (int index = 0; index < count; index++) times.put(first + index / 10.0);
+        return times;
+    }
+    static JSONArray ranges(int... bounds) throws Exception {
+        JSONArray ranges = new JSONArray();
+        for (int index = 0; index < bounds.length; index += 2) ranges.put(new JSONObject().put("start", bounds[index]).put("end", bounds[index + 1]));
+        return ranges;
+    }
+    static List<String> texts(List<LyricsLine.Syllable> syllables) { return syllables.stream().map(syllable -> syllable.text).toList(); }
+    static List<Long> starts(List<LyricsLine.Syllable> syllables) { return syllables.stream().map(syllable -> syllable.startTimeMs).toList(); }
+    static List<Long> startsMs(int count, long first) {
+        List<Long> starts = new ArrayList<>();
+        for (int index = 0; index < count; index++) starts.add(first + index * 100L);
+        return starts;
+    }
+
+    static void syncedWhitespaceTests(Path fixturePath) throws Exception {
+        JSONObject fixture = new JSONObject(Files.readString(fixturePath));
+        List<String> plainRows = List.of(fixture.getString("plainLyrics").split("\n"));
+        TrackSnapshot track = new TrackSnapshot(fixture.getString("trackName"), fixture.getString("artistName"),
+                fixture.getString("albumName"), "com.spotify.music", "", "",
+                Math.round(fixture.getDouble("duration") * 1000), 0, 1, 1f, false, null, "");
+        Object saved = fixtureSync(fixture, new JSONObject().put("start", 15).put("end", 54).put("chars", times(40, 10.0)));
+        reset(); replies = url -> lyric(url, fixture);
+        LyricsResult karaoke = (LyricsResult) call(repo, "loadLrclibProvider", track, "", "", null, saved, log);
+        check(karaoke != null && karaoke.karaoke && karaoke.lines.size() == 2 && karaoke.lines.get(1).startTimeMs == 10000L,
+                "Saved source fingerprint, line shape and timing still apply: " + logs);
+        check(karaoke.lines.stream().map(line -> line.text).toList().equals(plainRows),
+                "Sync-applied lines show the restored spaces, got: " + karaoke.lines.stream().map(line -> line.text).toList());
+        List<LyricsLine.Syllable> verse = karaoke.lines.get(1).syllables;
+        check(String.join("", texts(verse)).equals(plainRows.get(1)) && verse.size() == 40
+                        && texts(verse).subList(5, 9).equals(List.of("'", "s ", "o", "n ")) && verse.get(39).text.equals("?"),
+                "Each gap stays with the character before it, got: " + texts(verse));
+        check(starts(verse).equals(startsMs(40, 10000L)), "Character timing unchanged");
+
+        List<Integer> wordLengths = List.of(7, 2, 3, 5, 3, 3, 4, 2, 3, 3, 5);
+        List<Double> wordStarts = List.of(9.18, 10.08, 10.24, 10.36, 10.84, 11.12, 11.32, 11.58, 11.84, 12.08, 12.3);
+        JSONArray wordTimes = new JSONArray();
+        for (int word = 0; word < wordLengths.size(); word++) {
+            for (int index = 0; index < wordLengths.get(word); index++) wordTimes.put(wordStarts.get(word));
+        }
+        reset(); replies = url -> lyric(url, fixture);
+        karaoke = (LyricsResult) call(repo, "loadLrclibProvider", track, "", "", null,
+                fixtureSync(fixture, new JSONObject().put("start", 15).put("end", 54).put("granularity", "word").put("chars", wordTimes)), log);
+        check(texts(karaoke.lines.get(1).syllables).equals(List.of("Satan's ", "on ", "our ", "side, ", "why ", "not ", "join ",
+                        "us ", "for ", "the ", "ride?")),
+                "Word timing ends each word with its restored space, got: " + texts(karaoke.lines.get(1).syllables));
+        check(starts(karaoke.lines.get(1).syllables).equals(List.of(9180L, 10080L, 10240L, 10360L, 10840L, 11120L, 11320L,
+                11580L, 11840L, 12080L, 12300L)), "Word timing unchanged");
+
+        JSONObject parallel = new JSONObject().put("parts", new JSONArray()
+                .put(new JSONObject().put("id", "a").put("role", "lead").put("ranges", ranges(15, 54)).put("chars", times(40, 10.0)))
+                .put(new JSONObject().put("id", "b").put("role", "background").put("ranges", ranges(15, 21, 50, 54))
+                        .put("join", new JSONArray().put(1)).put("chars", times(12, 10.5)))
+                .put(new JSONObject().put("id", "c").put("role", "background").put("ranges", ranges(22, 26)).put("chars", times(5, 11.0))));
+        reset(); replies = url -> lyric(url, fixture);
+        karaoke = (LyricsResult) call(repo, "loadLrclibProvider", track, "", "", null,
+                fixtureSync(fixture, new JSONObject().put("start", 15).put("end", 54).put("chars", times(40, 10.0)).put("parallel", parallel)), log);
+        LyricsLine vocal = karaoke.lines.get(1);
+        check(vocal.text.equals(plainRows.get(1)) && vocal.vocalParts.stream().map(part -> part.text).toList()
+                        .equals(List.of(plainRows.get(1), "Satan's ride?", "on our")),
+                "Vocal parts show restored spaces inside ranges only, got: " + vocal.vocalParts.stream().map(part -> part.text).toList());
+        check(texts(vocal.vocalParts.get(2).syllables).equals(List.of("o", "n ", "o", "u", "r"))
+                        && starts(vocal.vocalParts.get(0).syllables).equals(startsMs(40, 10000L)),
+                "Part timing unchanged and no gap after a range's last character");
+
+        // A plain LRCLIB result cached before the sync was published still takes it, after a disk round trip.
+        reset(); replies = url -> lyric(url, fixture);
+        LyricsResult lines = (LyricsResult) call(repo, "loadLrclibProvider", track, "", "", null, null, log);
+        String rawVerse = fixture.getString("syncedLyrics").split("\n")[1].replaceAll("^\\[[^]]*]", "");
+        check(lines.lines.get(1).text.equals(plainRows.get(1)) && lines.lines.get(1).sourceText.equals(rawVerse),
+                "Shown lines keep the timed text that sync offsets index");
+        Method toJson = LyricsDiskCache.class.getDeclaredMethod("resultToJson", LyricsResult.class);
+        Method fromJson = LyricsDiskCache.class.getDeclaredMethod("resultFromJson", JSONObject.class);
+        toJson.setAccessible(true); fromJson.setAccessible(true);
+        LyricsResult cached = (LyricsResult) fromJson.invoke(null, toJson.invoke(null, lines));
+        check(cached.lines.stream().map(line -> line.text).toList().equals(plainRows) && cached.lines.get(1).sourceText.equals(rawVerse),
+                "Disk cache keeps the shown and the timed text");
+        LyricsResult applied = (LyricsResult) call(repo, "applySyncDataToCachedBase", cached, saved, "LRCLIB", track, "", "", log);
+        check(applied.karaoke && applied.lines.stream().map(line -> line.text).toList().equals(plainRows)
+                        && starts(applied.lines.get(1).syllables).equals(startsMs(40, 10000L)),
+                "Cached LRCLIB lines still take saved timing: " + applied.lines.stream().map(line -> line.text).toList() + " " + logs);
+        LyricsProviderSettings.Snapshot policy = settings.snapshot();
+        check(!LyricsRepository.isCachedResultReusable(lines.withSelection("lrclib", policy.cacheKey()), policy)
+                        && LyricsRepository.isCachedResultReusable(lines.withSelection("lrclib", policy.cacheKeyForProvider("lrclib")), policy),
+                "LRCLIB lyrics cached before their spaces were restored reload");
+    }
+
+    static Object findCandidateForTest(JSONObject fixture) throws Exception {
+        Class<?> type = Class.forName("kr.ivlis.ivlyricsandroid.LyricsRepository$LrclibCandidate");
+        Method fromJson = type.getDeclaredMethod("fromJson", JSONObject.class);
+        fromJson.setAccessible(true);
+        return fromJson.invoke(null, fixture);
+    }
+
     static void lookupTests() throws Exception {
         Object pinned = sync(TEXT, true, true);
         reset(); replies = url -> custom(url) ? lyric(url, candidate(9001, TEXT)) : new Reply(404, "");
@@ -474,7 +604,7 @@ public final class LrclibPlaybackRegression {
         put(repo, "providerPolicyGeneration", new AtomicLong());
         ThreadPoolExecutor executor = (ThreadPoolExecutor) Executors.newFixedThreadPool(1);
         put(repo, "latestLyricsRequest", new LatestLyricsRequest(executor));
-        try { localImportPriorityTests(); lookupTests(); cacheAndSettingsTests(); deadlineTests(); localizationTests(); }
+        try { whitespaceTests(Path.of(args[0])); syncedWhitespaceTests(Path.of(args[0])); localImportPriorityTests(); lookupTests(); cacheAndSettingsTests(); deadlineTests(); localizationTests(); }
         finally { executor.shutdownNow(); }
         System.out.println("PASS " + checks + " checks: production playback order/pinned validation/canonical IDs/official compatibility/next provider/manual search/cache persistence/clearing/deadlines/redirects/headers/22 locales");
     }
