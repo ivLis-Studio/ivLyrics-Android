@@ -22,7 +22,7 @@ public final class Handler { static final ArrayDeque<Runnable> TASKS=new ArrayDe
 "android/os/Bundle.java": '''package android.os;
 public final class Bundle { final java.util.Map<String,Object> values=new java.util.HashMap<>();
  public Object get(String k){return values.get(k);} public void put(String k,Object v){values.put(k,v);} }''',
-"android/util/Log.java": "package android.util; public final class Log { public static int w(String t,String m){return 0;} }",
+"android/util/Log.java": "package android.util; public final class Log { public static int i(String t,String m){return 0;} public static int w(String t,String m){return 0;} }",
 "android/media/session/MediaSession.java": '''package android.media.session;
 public final class MediaSession { final MediaController controller; public MediaSession(MediaController c){controller=c;}
  public MediaController getController(){return controller;} }''',

@@ -7,6 +7,11 @@ from regression_runtime import REPORTS, ROOT, java_tool
 work = REPORTS / "karaoke-transport"
 module = ROOT / "spotify-module/src/main/java/dev/ivlyrics/spotify"
 sources = {
+    "android/util/Log.java": """package android.util;
+public final class Log {
+ public static int i(String tag,String message){return 0;}
+ public static int w(String tag,String message){return 0;}
+}""",
     "de/robv/android/xposed/XC_MethodHook.java": '''package de.robv.android.xposed;
 public class XC_MethodHook {
  public static final class MethodHookParam {public Object thisObject; public boolean hasThrowable(){return false;}}

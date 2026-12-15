@@ -1,5 +1,7 @@
 package dev.ivlyrics.spotify;
 
+import android.util.Log;
+
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
@@ -35,6 +37,7 @@ public final class SpotifyKaraokeTransport {
 
     public interface Subscription { void dispose(); }
 
+    private static final String TAG = "ivLyricsKaraoke";
     private static final String SERVICE = "spotify.karaoke_esperanto.proto.KaraokeService";
     private static final String TRANSPORT = "com.spotify.esperanto.esperantocosmos.CosmosTransport";
     private static final byte[] EMPTY = new byte[0];
@@ -64,10 +67,12 @@ public final class SpotifyKaraokeTransport {
             hooks.add(XposedBridge.hookMethod(candidate.callStream, capture));
             if (candidate.maskVersion != null) hooks.add(candidate.maskVersion.hookProvider());
             binding = candidate;
-        } catch (Throwable ignored) {
+            Log.i(TAG, "Native karaoke transport hooks installed (" + hooks.size() + ")");
+        } catch (Throwable error) {
             for (XC_MethodHook.Unhook hook : hooks) {
                 try { hook.unhook(); } catch (Throwable ignoredUnhook) { }
             }
+            Log.w(TAG, "KARAOKE_TRANSPORT_FAILED " + error.getClass().getSimpleName());
         }
     }
 

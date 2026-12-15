@@ -85,11 +85,12 @@ public final class SpotifyKaraokePlayback {
                 useSessionOffline = sessionOffline;
                 supported = true;
             }
-        } catch (Throwable ignored) {
+            Log.i(TAG, "Native karaoke playback gate hooks installed (" + hooks.size() + ")");
+        } catch (Throwable error) {
             for (XC_MethodHook.Unhook hook : hooks) {
                 try { hook.unhook(); } catch (Throwable ignoredUnhook) { }
             }
-            Log.w(TAG, "Playback gate mapping unavailable");
+            Log.w(TAG, "KARAOKE_PLAYBACK_FAILED " + error.getClass().getSimpleName());
         } finally {
             scheduleDelivery();
         }

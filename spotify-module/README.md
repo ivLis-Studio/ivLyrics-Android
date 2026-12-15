@@ -13,15 +13,15 @@ Spotify 안에서 ivLyrics 가사를 보고 싶은 분을 위한 LSPosed/LSPatch
 | 설치 방식 | 필요한 환경 |
 | --- | --- |
 | LSPosed | 루팅과 동작하는 LSPosed 환경, Spotify에 대한 모듈 활성화가 필요합니다. 모듈 APK의 최소 조건은 Android 8.0이며 로더·Spotify 조건이 추가로 적용됩니다. |
-| LSPatch | Android 9 이상, LSPatch 관리자와 패치할 Spotify APK가 필요합니다. 루팅 없이 호스트 APK를 패치하는 방식입니다. |
+| LSPatch | Android 9 이상, [JingMatrix LSPatch](https://github.com/JingMatrix/LSPatch) v1.2 이상의 관리자와 패치할 Spotify APK가 필요합니다. 루팅 없이 호스트 APK를 패치하는 방식입니다. |
 
 현재 모듈이 인식하는 Spotify 호스트는 **9.2.8.2987 / 9.2.6.2785 / 9.2.4.2659 / 9.1.80.2221 / 9.1.42.2058**입니다. 9.2.x는 버전 번호와 빌드 번호를 모두 확인합니다. 다른 빌드에는 가사 UI 연결을 적용하지 않습니다. Spotify APK는 ivLyrics 릴리스에 포함되지 않으므로 직접 적법하게 확보해야 합니다. 9.2.x 매핑은 Spotify 서명이 확인된 APK와 테스트에서 검증했으며, 패치한 기기에서의 재생은 아직 확인하지 않았습니다.
 
-실기기 기준 구성은 루팅된 LSPosed입니다. [공식 LSPatch](https://github.com/LSPosed/LSPatch)는 보관 상태인 레거시 프로젝트입니다. 최신 Android나 Spotify와의 호환성을 전제로 설치하지 마세요.
+> **공식 LSPatch(v0.6)는 쓰지 마세요.** [공식 LSPatch](https://github.com/LSPosed/LSPatch)는 보관된 레거시 프로젝트이며, Android 15·16에서는 모듈을 불러오기도 전에 패치한 Spotify가 종료됩니다. 관리가 이어지는 [JingMatrix LSPatch](https://github.com/JingMatrix/LSPatch) v1.2 이상을 사용하세요. Spotify 9.2.8.2987을 JingMatrix LSPatch v1.2로 패치한 Android 15·16에서 모듈 로드와 모든 가사 연결 설치를 확인했습니다.
 
 ## LSPatch로 설치하기
 
-1. [공식 LSPatch 릴리스](https://github.com/LSPosed/LSPatch/releases)의 관리자 `manager.apk`, 위 ivLyrics 모듈 APK, 지원 버전의 Spotify APK를 준비하세요. 관리자의 설치·사용은 [LSPatch 안내](https://github.com/LSPosed/LSPatch#usage)를 참고하세요.
+1. [JingMatrix LSPatch 릴리스](https://github.com/JingMatrix/LSPatch/releases/latest)의 관리자 `manager-v<버전>-release.apk`(v1.2 이상), 위 ivLyrics 모듈 APK, 지원 버전의 Spotify APK를 준비하세요. 관리자의 설치·사용은 [LSPatch 안내](https://github.com/JingMatrix/LSPatch#usage)를 참고하세요. 예전에 공식 LSPatch로 패치했다면 JingMatrix 관리자로 다시 패치하세요.
 2. 관리자에서 새 패치를 만들고 **Spotify APK**를 대상으로 선택하세요. ivLyrics 모듈 APK 자체를 패치 대상으로 고르지 마세요.
 3. 모듈을 포함하는 패치 옵션에서 내려받은 **`ivLyrics-LSPatch-v<버전>.apk`를 추가**하세요. 관리자에 따라 내장/통합 방식 또는 설치된 모듈을 참조하는 방식이 있으므로 선택한 방식의 안내를 따르세요.
 4. 패치를 완료하고 관리자가 만든 **Spotify APK**를 설치하세요. ivLyrics 릴리스의 모듈 파일과 이 결과 파일은 서로 다릅니다.
@@ -77,11 +77,13 @@ Download **`ivLyrics-LSPatch-v<version>.apk`** from the [latest release](https:/
 
 ### Requirements and installation
 
-The module recognizes Spotify **9.2.8.2987 / 9.2.6.2785 / 9.2.4.2659 / 9.1.80.2221 / 9.1.42.2058**. The 9.2.x profiles check both the version name and build number; unknown builds receive no UI hooks. Obtain a supported Spotify APK lawfully yourself; it is not shipped here. The 9.2.x bindings were checked against Spotify-signed APKs and in tests, but have not been tested in patched playback on a device. The physical-device baseline is rooted LSPosed. [Official LSPatch](https://github.com/LSPosed/LSPatch) is archived and is a legacy route, without an assurance of compatibility with current Android or Spotify.
+The module recognizes Spotify **9.2.8.2987 / 9.2.6.2785 / 9.2.4.2659 / 9.1.80.2221 / 9.1.42.2058**. The 9.2.x profiles check both the version name and build number; unknown builds receive no UI hooks. Obtain a supported Spotify APK lawfully yourself; it is not shipped here. The 9.2.x bindings were checked against Spotify-signed APKs and in tests, but have not been tested in patched playback on a device. The physical-device baseline is rooted LSPosed.
 
-For **LSPatch** (Android 9+, no root):
+> **Don't use official LSPatch (v0.6).** [Official LSPatch](https://github.com/LSPosed/LSPatch) is archived, and on Android 15 and 16 the patched Spotify exits before any module loads. Use the maintained [JingMatrix LSPatch](https://github.com/JingMatrix/LSPatch) v1.2 or later. Spotify 9.2.8.2987 patched with JingMatrix LSPatch v1.2 loads the module and installs every lyrics hook on Android 15 and 16.
 
-1. Get `manager.apk` from [official LSPatch releases](https://github.com/LSPosed/LSPatch/releases), the ivLyrics module APK, and a supported Spotify APK. Follow the [manager's instructions](https://github.com/LSPosed/LSPatch#usage).
+For **LSPatch** (Android 9+, no root, JingMatrix LSPatch v1.2+):
+
+1. Get `manager-v<version>-release.apk` (v1.2 or later) from [JingMatrix LSPatch releases](https://github.com/JingMatrix/LSPatch/releases/latest), the ivLyrics module APK, and a supported Spotify APK. Follow the [manager's instructions](https://github.com/JingMatrix/LSPatch#usage). If you patched with official LSPatch before, patch again with the JingMatrix manager.
 2. Start a new patch and select the **Spotify APK as the target**.
 3. Add **`ivLyrics-LSPatch-v<version>.apk` as a module**. Follow your manager's instructions for embedded/integrated modules or references to installed modules.
 4. Complete the patch and install the **resulting Spotify APK**, which is different from the module download.

@@ -55,6 +55,8 @@ public final class SpotifyXposedHooks implements IXposedHookLoadPackage, IXposed
                             Log.e(TAG, "Unsupported Spotify version " + host.versionName + " (" + versionCode + ")");
                             return;
                         }
+                        Log.i(TAG, "Selected profile " + profile.name() + " for Spotify "
+                                + host.versionName + " (" + versionCode + ")");
                         ContextBridge.initialize(modulePath);
                         SpotifyLyricsHost.install();
                         SpotifyWebViewSupport.install();
@@ -238,6 +240,7 @@ public final class SpotifyXposedHooks implements IXposedHookLoadPackage, IXposed
         List<XC_MethodHook.Unhook> hooks = new ArrayList<>();
         try {
             group.install(hooks);
+            Log.i(TAG, stage + " hooks installed (" + hooks.size() + ")");
         } catch (ReflectiveOperationException | RuntimeException | LinkageError error) {
             unhook(hooks);
             failure(stage, error);
