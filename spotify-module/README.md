@@ -25,7 +25,7 @@ Spotify 안에서 ivLyrics 가사를 보고 싶은 분을 위한 LSPosed/LSPatch
 2. 관리자에서 새 패치를 만들고 **Spotify APK**를 대상으로 선택하세요. ivLyrics 모듈 APK 자체를 패치 대상으로 고르지 마세요.
 3. 모듈을 포함하는 패치 옵션에서 내려받은 **`ivLyrics-LSPatch-v<버전>.apk`를 추가**하세요. 관리자에 따라 내장/통합 방식 또는 설치된 모듈을 참조하는 방식이 있으므로 선택한 방식의 안내를 따르세요.
 4. 패치를 완료하고 관리자가 만든 **Spotify APK**를 설치하세요. ivLyrics 릴리스의 모듈 파일과 이 결과 파일은 서로 다릅니다.
-5. 설치한 Spotify를 완전히 종료한 뒤 다시 열고 로그인해 음악을 재생하세요.
+5. 설치한 Spotify를 완전히 종료한 뒤 다시 열고 로그인해 음악을 재생하세요. 로그인은 **이메일로 받은 일회용 코드**로 하세요. 다시 서명된 Spotify에서는 비밀번호·Google·Facebook 등 다른 로그인 방식이 거부될 수 있습니다.
 
 > 패치된 Spotify의 서명은 기존 설치본과 다를 수 있어 덮어쓰기가 거부될 수 있습니다. 기존 Spotify를 제거해야 하는지 먼저 확인하세요. 제거하면 Spotify의 로컬 설정·다운로드뿐 아니라 그 안에 보관된 모듈 설정·캐시도 사라질 수 있습니다. 이후 업데이트에도 같은 패치 서명 키를 유지해야 합니다.
 
@@ -61,6 +61,7 @@ Spotify 안에서 ivLyrics 가사를 보고 싶은 분을 위한 LSPosed/LSPatch
 | 이런 문제가 있나요? | 확인할 내용 |
 | --- | --- |
 | 설치했는데 변화가 없습니다 | 독립 앱이 아닌 모듈 APK인지, Spotify 버전이 정확한지, 로더 활성화·범위 또는 패치에 모듈 포함이 완료됐는지 확인하세요. 모듈 설치만으로 패치되지는 않습니다. |
+| 로그인이 안 되거나 "Something went wrong"이 뜹니다 | LSPatch로 패치한 Spotify에서는 이메일로 받은 일회용 코드로 로그인하세요. 비밀번호·Google·Facebook 로그인은 Spotify가 다시 서명된 앱에서 거부할 수 있습니다. 코드를 여러 번 요청했다면 가장 최근 메일의 코드만 유효합니다. |
 | 앱이 설치되지 않거나 업데이트가 거부됩니다 | 기존 설치본과 새 파일의 서명을 확인하세요. 모듈 자체의 서명과 패치된 Spotify의 서명은 별개입니다. 로컬 debug 빌드와 배포 모듈의 키가 다를 수도 있습니다. |
 | 가사가 없거나 잘못 나옵니다 | 인터넷·선택한 가사 제공자·수동 검색을 확인하고 현재 곡 캐시를 새로 불러오세요. |
 | 마이크 버튼이 없습니다 | Spotify 버전과 곡·재생 조건을 확인하세요. 지원 확인 중이거나 미지원 곡에서는 숨습니다. |
@@ -87,7 +88,7 @@ For **LSPatch** (Android 9+, no root, JingMatrix LSPatch v1.2+):
 2. Start a new patch and select the **Spotify APK as the target**.
 3. Add **`ivLyrics-LSPatch-v<version>.apk` as a module**. Follow your manager's instructions for embedded/integrated modules or references to installed modules.
 4. Complete the patch and install the **resulting Spotify APK**, which is different from the module download.
-5. Force-stop that Spotify app, reopen it, sign in, and play music.
+5. Force-stop that Spotify app, reopen it, sign in, and play music. Sign in with the **one-time code Spotify emails you**. A re-signed Spotify can reject password, Google, Facebook and other sign-in methods.
 
 A patched Spotify APK may have a different signature from your existing install, preventing an in-place update. Check before removing Spotify: removal can erase its local settings/downloads and the module settings/cache stored inside it. Keep the same patch signing key for future updates.
 
@@ -113,7 +114,7 @@ To use your own LRC/TXT file, open **Settings → Current track settings → Lyr
 
 Force-stop Spotify before updating. With LSPosed, install the same-signed module update, verify enablement/scope, and restart. With an embedded LSPatch module, **repatch Spotify with the new module**. If the loader references an installed module, update it and check the manager configuration. Spotify updates also need a supported version and, for LSPatch, a fresh patch.
 
-If nothing changes, check the exact Spotify version and loader activation/scope or module inclusion in the patch. For install conflicts, distinguish the module APK's signing key from the patched host's key; local debug builds may differ from published modules. For missing lyrics, try another provider/manual search. For a missing microphone button, check track/playback eligibility. If Spotify will not open, disable the module/loader activation and check loader logs.
+If nothing changes, check the exact Spotify version and loader activation/scope or module inclusion in the patch. If sign-in fails or shows "Something went wrong" on an LSPatch build, sign in with the emailed one-time code; only the code from the newest email is valid. For install conflicts, distinguish the module APK's signing key from the patched host's key; local debug builds may differ from published modules. For missing lyrics, try another provider/manual search. For a missing microphone button, check track/playback eligibility. If Spotify will not open, disable the module/loader activation and check loader logs.
 
 Ask on [Discord](https://discord.gg/2fu36fUzdE), including module/Spotify/Android versions, device, loader and patch mode, reproduction steps, and errors, with credentials redacted. The [Android credits and disclaimer](../README_EN.md#disclaimer) apply here too.
 
