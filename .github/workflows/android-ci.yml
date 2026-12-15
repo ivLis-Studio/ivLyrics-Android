@@ -2,9 +2,10 @@ name: Android CI
 
 on:
   pull_request:
+  # Branch pushes with a pull request (Dependabot's) run through pull_request; pushing them as well ran CI twice.
   push:
     branches:
-      - "**"
+      - main
 
 permissions:
   contents: read

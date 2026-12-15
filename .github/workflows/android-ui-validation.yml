@@ -2,7 +2,9 @@ name: Android UI Validation
 
 on:
   workflow_dispatch:
+  # Branch pushes with a pull request (Dependabot's) run through pull_request; pushing them as well ran the emulator twice.
   push:
+    branches: [main]
     paths:
       - 'shared/src/main/java/kr/ivlis/ivlyricsandroid/Settings*.java'
       - 'shared/src/main/java/kr/ivlis/ivlyricsandroid/LocalAiSettingsView.java'
