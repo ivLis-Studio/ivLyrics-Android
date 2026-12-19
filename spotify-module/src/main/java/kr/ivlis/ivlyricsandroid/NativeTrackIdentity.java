@@ -25,9 +25,16 @@ final class NativeTrackIdentity {
     private NativeTrackIdentity(String uri, String isrc) { this.uri = uri; this.isrc = isrc; }
 
     static NativeTrackIdentity fromProto(Object track) throws ReflectiveOperationException {
-        String isrc = externalIsrc((Iterable<?>) field(track, "externalId_"), "type_", "id_", null);
+        return fromProto(track, false);
+    }
+
+    static NativeTrackIdentity fromProto(Object track, boolean compactClassic) throws ReflectiveOperationException {
+        // The 9.2.12 classic parser keeps the same GID and ISRC types but renames their fields.
+        String isrc = compactClassic
+                ? externalIsrc((Iterable<?>) field(track, "t"), "b", "c", null)
+                : externalIsrc((Iterable<?>) field(track, "externalId_"), "type_", "id_", null);
         if (isrc.isEmpty()) return null;
-        Object gid = field(track, "gid_");
+        Object gid = field(track, compactClassic ? "b" : "gid_");
         Method bytesMethod = members(gid.getClass()).bytesMethod(gid.getClass());
         byte[] bytes = bytesMethod == null ? null : (byte[]) bytesMethod.invoke(gid);
         if (bytes == null || bytes.length != 16) return null;

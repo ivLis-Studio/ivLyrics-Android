@@ -55,10 +55,10 @@ public final class SpotifyMetadataBridge {
         });
     }
 
-    public static void onTrackMetadata(Object track) {
+    public static void onTrackMetadata(Object track, boolean compactClassic) {
         if (track == null) return;
         try {
-            if (cache(NativeTrackIdentity.fromProto(track), "")) scheduleMerge();
+            if (cache(NativeTrackIdentity.fromProto(track, compactClassic), "")) scheduleMerge();
         } catch (ReflectiveOperationException | RuntimeException error) {
             Log.w(TAG, "Public track identifier parse failed: " + error.getClass().getSimpleName());
         }

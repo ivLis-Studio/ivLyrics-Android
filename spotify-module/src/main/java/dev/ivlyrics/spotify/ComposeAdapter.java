@@ -12,12 +12,18 @@ import java.lang.reflect.Modifier;
 import java.lang.reflect.Proxy;
 import java.util.Map;
 import java.util.function.Function;
+import java.util.regex.Pattern;
 import kr.ivlis.ivlyricsandroid.IvLyricsBridge;
 import kr.ivlis.ivlyricsandroid.SpotifyMetadataBridge;
 
 /** Calls the host's own Compose AndroidView interop. No second Compose runtime is bundled. */
 public final class ComposeAdapter {
     private static final String TAG = "ivLyricsPatch";
+
+    // Spotify can switch to Media3 on the first cold start after login. The ID
+    // increments for each music session. Preview and video sessions stay excluded.
+    private static final Pattern MUSIC_MEDIA3 = Pattern.compile(
+            "androidx[.]media3[.]session[.]id[.]spotify-media3-session-id-[0-9]+");
 
     private ComposeAdapter() {}
 
@@ -29,11 +35,13 @@ public final class ComposeAdapter {
     public static void onMediaSession(MediaSession session, String sessionTag) {
         // Spotify also constructs Media3 sessions for other surfaces. Bind only its music session.
         // The constructor tag is available on API 26; MediaController.getTag requires API 30.
-        if (session == null || !"spotify-media-session".equals(sessionTag)) return;
+        if (session == null || sessionTag == null) return;
+        boolean media3 = MUSIC_MEDIA3.matcher(sessionTag).matches();
+        if (!media3 && !"spotify-media-session".equals(sessionTag)) return;
         IvLyricsBridge.onMediaSession(session);
         SpotifyMetadataBridge.onMediaSession(session);
         SpotifyKaraokePlayback.onMediaSession(session);
-        Log.i(TAG, "Captured in-process MediaSession");
+        Log.i(TAG, media3 ? "Captured in-process Media3 music session" : "Captured in-process MediaSession");
     }
 
     public static void openLyrics(Activity activity) {
@@ -77,7 +85,8 @@ public final class ComposeAdapter {
         Object padded = SpotifyHostProfile.type(loader, mapping.paddingOwner())
                 .getMethod(mapping.paddingMethod(), float.class, float.class, int.class, modifier)
                 .invoke(null, 8f, 0f, 2, fullWidth);
-        return new AndroidView(loader, profile.compose, padded, SpotifyInlineLyrics::createView);
+        return new AndroidView(loader, profile.compose, padded, profile.usesNativeLyricsAvailability()
+                ? SpotifyInlineLyrics::createNativeView : SpotifyInlineLyrics::createView);
     }
 
     /** Resolve the declared ABI once, before hooking any Compose method. */

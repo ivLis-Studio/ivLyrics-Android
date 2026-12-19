@@ -8,6 +8,18 @@ work = REPORTS / "module-metadata-fanout"
 classes = work / "classes"
 classes.mkdir(parents=True, exist_ok=True)
 sources = {
+    "com/spotify/metadata/classic/proto/Metadata.java": '''package com.spotify.metadata.classic.proto;
+import java.util.List;
+public final class Metadata {
+ public static final class Track {
+  private final Bytes b;
+  private final List<ExternalId> t;
+  public Track(byte[] gid, List<ExternalId> ids) { b = new Bytes(gid); t = ids; }
+ }
+ public record ExternalId(String b, String c) {}
+ public record Bytes(byte[] value) { public byte[] t() { return value; } }
+}''',
+
     "android/os/Looper.java": '''package android.os;
 public final class Looper { private static final Looper MAIN = new Looper();
  public static Looper getMainLooper() { return MAIN; } }''',
@@ -57,6 +69,7 @@ final class SpotifyNativeMetadataClient { static int requests; static String lat
 import android.os.Handler;
 import java.lang.reflect.*;
 import java.util.*;
+import com.spotify.metadata.classic.proto.Metadata;
 public final class ModuleMetadataFanoutRegression {
  static int checks;
  static void check(boolean result, String message) { checks++; if (!result) throw new AssertionError(message); }
@@ -105,7 +118,7 @@ public final class ModuleMetadataFanoutRegression {
   SpotifyMetadataBridge.onMetadataBatch(new Batch(items));
   check(Handler.pending()==0,"identical batch schedules no merge");
   check(SpotifyNativeMetadataClient.requests==before,"identical batch has no metadata-request side effects");
-  for(int i=101;i<=150;i++) SpotifyMetadataBridge.onTrackMetadata(track(i));
+  for(int i=101;i<=150;i++) SpotifyMetadataBridge.onTrackMetadata(track(i), false);
   check(Handler.pending()==1,"separate parser burst coalesces"); Handler.drain();
   check(staticMap(SpotifyMetadataBridge.class,"ISRC").size()==150,"preserve unrelated-track cache entries");
   NowPlayingService.publish(new TrackSnapshot(uri(149),"",500)); Handler.drain();
@@ -119,6 +132,16 @@ public final class ModuleMetadataFanoutRegression {
   SpotifyMetadataBridge.onContextTrack(uri(501),null); Handler.drain();
   check(NowPlayingService.current.isrc.equals(isrc(501)),"missing metadata does not drop a matched identity");
 
+  NowPlayingService.publish(new TrackSnapshot(uri(502),"",0)); Handler.drain();
+  SpotifyMetadataBridge.onTrackMetadata(new Metadata.Track(new byte[15], List.of(
+      new Metadata.ExternalId("isrc",isrc(502)))), true);
+  check(Handler.pending()==0,"reject malformed classic GID");
+  SpotifyMetadataBridge.onTrackMetadata(new Metadata.Track(gid(502), List.of(
+      new Metadata.ExternalId("upc",isrc(1)), new Metadata.ExternalId("ISRC","invalid"),
+      new Metadata.ExternalId("isrc","jp-abc-0000502"))), true);
+  Handler.drain();
+  check(NowPlayingService.current.isrc.equals(isrc(502)),"extract 9.2.12 classic protobuf identity");
+
   String alias=uri(500);
   NowPlayingService.current=new TrackSnapshot(alias,"",1200);
   check(SpotifyMetadataBridge.onRequestedTrackV4(alias,new V4(uri(1),List.of(new Id("isrc",isrc(1))))),"accept validated relinked envelope");
@@ -128,7 +151,7 @@ public final class ModuleMetadataFanoutRegression {
   check(Handler.pending()==0,"unchanged alias causes no publication");
   SpotifyMetadataBridge.onRequestedTrackV4(alias,new V4(uri(1),List.of(new Id("isrc",isrc(151))))); Handler.drain();
   check(NowPlayingService.current.isrc.equals(isrc(151)),"replacement metadata for same URI is not suppressed");
-  for(int i=151;i<=450;i++) SpotifyMetadataBridge.onTrackMetadata(track(i)); Handler.drain();
+  for(int i=151;i<=450;i++) SpotifyMetadataBridge.onTrackMetadata(track(i), false); Handler.drain();
   check(staticMap(SpotifyMetadataBridge.class,"ISRC").size()==256,"track cache remains bounded");
   for(int i=0;i<40;i++) {
    Object proxy=Proxy.newProxyInstance(new ClassLoader() {},new Class<?>[]{Runnable.class},(p,m,v)->null);

@@ -15,9 +15,11 @@ Spotify 안에서 ivLyrics 가사를 보고 싶은 분을 위한 LSPosed/LSPatch
 | LSPosed | 루팅과 동작하는 LSPosed 환경, Spotify에 대한 모듈 활성화가 필요합니다. 모듈 APK의 최소 조건은 Android 8.0이며 로더·Spotify 조건이 추가로 적용됩니다. |
 | LSPatch | Android 9 이상, [JingMatrix LSPatch](https://github.com/JingMatrix/LSPatch) v1.2 이상의 관리자와 패치할 Spotify APK가 필요합니다. 루팅 없이 호스트 APK를 패치하는 방식입니다. |
 
-현재 모듈이 인식하는 Spotify 호스트는 **9.2.8.2987 / 9.2.6.2785 / 9.2.4.2659 / 9.1.80.2221 / 9.1.42.2058**입니다. 9.2.x는 버전 번호와 빌드 번호를 모두 확인합니다. 다른 빌드에는 가사 UI 연결을 적용하지 않습니다. Spotify APK는 ivLyrics 릴리스에 포함되지 않으므로 직접 적법하게 확보해야 합니다. 9.2.x 매핑은 Spotify 서명이 확인된 APK와 테스트에서 검증했으며, 패치한 기기에서의 재생은 아직 확인하지 않았습니다.
+현재 모듈이 인식하는 Spotify 호스트는 **9.2.12.3767 (149972737) / 9.2.8.2987 / 9.2.6.2785 / 9.2.4.2659 / 9.1.80.2221 / 9.1.42.2058**입니다. 9.2.x는 버전 번호와 빌드 번호를 모두 확인합니다. 다른 빌드에는 가사 UI 연결을 적용하지 않습니다. Spotify APK는 ivLyrics 릴리스에 포함되지 않으므로 직접 적법하게 확보해야 합니다. 빌드별 검증 범위는 [호환성 기록](INLINE_MAPPING.md)을 참고하세요.
 
 > **공식 LSPatch(v0.6)는 쓰지 마세요.** [공식 LSPatch](https://github.com/LSPosed/LSPatch)는 보관된 레거시 프로젝트이며, Android 15·16에서는 모듈을 불러오기도 전에 패치한 Spotify가 종료됩니다. 관리가 이어지는 [JingMatrix LSPatch](https://github.com/JingMatrix/LSPatch) v1.2 이상을 사용하세요. Spotify 9.2.8.2987을 JingMatrix LSPatch v1.2로 패치한 Android 15·16에서 모듈 로드와 모든 가사 연결 설치를 확인했습니다.
+
+> **Android 17**에서 앱을 열자마자 종료되면 [로더 오류 #134](https://github.com/JingMatrix/LSPatch/issues/134)를 확인하세요. v1.2(487)에서는 ivLyrics가 로드되기 전에 충돌할 수 있습니다. 이 경우 [수정안 #133](https://github.com/JingMatrix/LSPatch/pull/133)이 포함된 로더로 원본 Spotify APK를 다시 패치해야 합니다. 모듈만 업데이트해도 기존 APK 안의 로더는 바뀌지 않습니다.
 
 ## LSPatch로 설치하기
 
@@ -61,10 +63,12 @@ Spotify 안에서 ivLyrics 가사를 보고 싶은 분을 위한 LSPosed/LSPatch
 | 이런 문제가 있나요? | 확인할 내용 |
 | --- | --- |
 | 설치했는데 변화가 없습니다 | 독립 앱이 아닌 모듈 APK인지, Spotify 버전이 정확한지, 로더 활성화·범위 또는 패치에 모듈 포함이 완료됐는지 확인하세요. 모듈 설치만으로 패치되지는 않습니다. |
+| 로그에 `Module snapshot holds 0 module(s)`가 표시됩니다 | 관리자에서 Spotify에 연결된 모듈이 없습니다. 모듈 선택을 확인하거나 원본 Spotify APK에 ivLyrics 모듈을 내장해 다시 패치하세요. |
+| 로그에 `Unsupported Spotify version`이 표시됩니다 | 모듈은 로드됐지만 Spotify 빌드를 인식하지 못했습니다. Spotify 버전과 빌드 번호를 확인하세요. 내장형은 새 모듈로 다시 패치해야 합니다. |
 | 로그인이 안 되거나 "Something went wrong"이 뜹니다 | LSPatch로 패치한 Spotify에서는 이메일로 받은 일회용 코드로 로그인하세요. 비밀번호·Google·Facebook 로그인은 Spotify가 다시 서명된 앱에서 거부할 수 있습니다. 코드를 여러 번 요청했다면 가장 최근 메일의 코드만 유효합니다. |
 | 앱이 설치되지 않거나 업데이트가 거부됩니다 | 기존 설치본과 새 파일의 서명을 확인하세요. 모듈 자체의 서명과 패치된 Spotify의 서명은 별개입니다. 로컬 debug 빌드와 배포 모듈의 키가 다를 수도 있습니다. |
 | 가사가 없거나 잘못 나옵니다 | 인터넷·선택한 가사 제공자·수동 검색을 확인하고 현재 곡 캐시를 새로 불러오세요. |
-| 마이크 버튼이 없습니다 | Spotify 버전과 곡·재생 조건을 확인하세요. 지원 확인 중이거나 미지원 곡에서는 숨습니다. |
+| 마이크 버튼이 없습니다 | Spotify 버전과 곡·재생 조건을 확인하세요. Spotify에서 Sing 기능이 꺼져 있거나, 지원 확인 중이거나, 미지원 곡이면 숨습니다. 로그의 `native Sing flags disabled`는 Spotify의 기능 확인 결과입니다. |
 | Local AI가 실패합니다 | 프로세스의 64비트 지원, 모델 다운로드와 메모리를 확인하고 테스트하세요. 로컬 번역만 선택했다면 온라인 제공자로 자동 해결되지 않습니다. |
 | Spotify가 열리지 않습니다 | 모듈/로더 활성화를 해제해 다시 실행하고 로더 로그를 확인하세요. |
 
@@ -78,9 +82,11 @@ Download **`ivLyrics-LSPatch-v<version>.apk`** from the [latest release](https:/
 
 ### Requirements and installation
 
-The module recognizes Spotify **9.2.8.2987 / 9.2.6.2785 / 9.2.4.2659 / 9.1.80.2221 / 9.1.42.2058**. The 9.2.x profiles check both the version name and build number; unknown builds receive no UI hooks. Obtain a supported Spotify APK lawfully yourself; it is not shipped here. The 9.2.x bindings were checked against Spotify-signed APKs and in tests, but have not been tested in patched playback on a device. The physical-device baseline is rooted LSPosed.
+The module recognizes Spotify **9.2.12.3767 (149972737) / 9.2.8.2987 / 9.2.6.2785 / 9.2.4.2659 / 9.1.80.2221 / 9.1.42.2058**. The 9.2.x profiles check both the version name and build number; unknown builds receive no UI hooks. Obtain a supported Spotify APK lawfully yourself; it is not shipped here. See the [compatibility notes](INLINE_MAPPING.md) for the exact builds and verification scope.
 
 > **Don't use official LSPatch (v0.6).** [Official LSPatch](https://github.com/LSPosed/LSPatch) is archived, and on Android 15 and 16 the patched Spotify exits before any module loads. Use the maintained [JingMatrix LSPatch](https://github.com/JingMatrix/LSPatch) v1.2 or later. Spotify 9.2.8.2987 patched with JingMatrix LSPatch v1.2 loads the module and installs every lyrics hook on Android 15 and 16.
+
+> **Android 17** can crash in v1.2 (487) before ivLyrics loads. See [loader issue #134](https://github.com/JingMatrix/LSPatch/issues/134). If affected, repatch the original Spotify APK with a loader containing [fix #133](https://github.com/JingMatrix/LSPatch/pull/133). Updating the module alone leaves the old loader in the APK.
 
 For **LSPatch** (Android 9+, no root, JingMatrix LSPatch v1.2+):
 
@@ -114,7 +120,9 @@ To use your own LRC/TXT file, open **Settings → Current track settings → Lyr
 
 Force-stop Spotify before updating. With LSPosed, install the same-signed module update, verify enablement/scope, and restart. With an embedded LSPatch module, **repatch Spotify with the new module**. If the loader references an installed module, update it and check the manager configuration. Spotify updates also need a supported version and, for LSPatch, a fresh patch.
 
-If nothing changes, check the exact Spotify version and loader activation/scope or module inclusion in the patch. If sign-in fails or shows "Something went wrong" on an LSPatch build, sign in with the emailed one-time code; only the code from the newest email is valid. For install conflicts, distinguish the module APK's signing key from the patched host's key; local debug builds may differ from published modules. For missing lyrics, try another provider/manual search. For a missing microphone button, check track/playback eligibility. If Spotify will not open, disable the module/loader activation and check loader logs.
+If the manager reports `Module snapshot holds 0 module(s)`, check the selected modules for Spotify or embed the module in a fresh patch. `Unsupported Spotify version` means the module loaded but did not recognize the host build. Check both version numbers and repatch if the embedded module is old.
+
+If nothing changes, check the exact Spotify version and loader activation/scope or module inclusion in the patch. If sign-in fails or shows "Something went wrong" on an LSPatch build, sign in with the emailed one-time code; only the code from the newest email is valid. For install conflicts, distinguish the module APK's signing key from the patched host's key; local debug builds may differ from published modules. For missing lyrics, try another provider/manual search. For a missing microphone button, check track/playback eligibility. The message `native Sing flags disabled` means Spotify has not enabled the required Sing features. If Spotify will not open, disable the module/loader activation and check loader logs.
 
 Ask on [Discord](https://discord.gg/2fu36fUzdE), including module/Spotify/Android versions, device, loader and patch mode, reproduction steps, and errors, with credentials redacted. The [Android credits and disclaimer](../README_EN.md#disclaimer) apply here too.
 

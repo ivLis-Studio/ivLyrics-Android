@@ -341,12 +341,88 @@ public final class KaraokeEligibility928Regression {
 }''',
 }
 
+mappings_9212 = {
+    "KaraokeEligibility928Regression": "KaraokeEligibility9212Regression", "928_PASSED": "9212_PASSED",
+    "h3j0": "f4k0", "t6d": "ogd", "u3j0": "t4k0", "rvi0": "qwj0", "yvi0": "xwj0",
+    "wyu0": "l5w0", "b4j0": "y4k0", "iaj0": "hbk0", "a4j0": "x4k0",
+    "uw4": "a15", "b05": "g45", "dei": "lsi", "psi0": "mtj0", "osi0": "ltj0",
+    "g7t0": "scu0", "qeh1": "xsi1", "reh1": "ysi1", "j8m": "xqm", "yg31": "rl41",
+}
+
+def fixture_9212():
+    result = {}
+    for name, content in eligibility_928.items():
+        for old, new in mappings_9212.items():
+            name, content = name.replace(old, new), content.replace(old, new)
+        result[name] = content
+    test = "dev/ivlyrics/spotify/KaraokeEligibility9212Regression.java"
+    result[test] = (result[test]
+        .replace("new ogd((byte)17,repo,predicate)", "new ogd((byte)17,new Object(),predicate)")
+        .replace("wrong merged mapper branch is rejected", "unrelated mapper dependencies are rejected")
+        .replace("flags.removal=true;flags.sing=true;", """flags.removal=true;flags.sing=true;
+  emit(source,TRACK,"playback-1");
+  check(repo.calls==0&&!supported,"no enable before native Sing availability is captured");
+  SpotifyKaraokeEligibility.onNativeAvailability(new mwf1(new t4k0(new y4k0(flags)),flags));
+  predicate.allowed=true;
+  emit(source,TRACK,"playback-1");check(repo.calls==0&&!supported,"unrelated Sing service rejected");
+  predicate.allowed=false;
+  emit(source,TRACK,"playback-1");
+  SpotifyKaraokeEligibility.onNativeAvailability(new mwf1(repo,flags));""")
+        .replace("mapper.c=v3;", """mapper.c=v3;
+  SpotifyKaraokeEligibility.onNativeAvailability(new mwf1(v3,flags));"""))
+    result["p/mwf1.java"] = """package p;
+public final class mwf1 {
+ public final t4k0 f; private final xqm flags;
+ public mwf1(t4k0 repo,xqm flags){f=repo;this.flags=flags;}
+ public boolean c(){return flags.removal&&flags.sing;}
+}"""
+    result["p/uhs1.java"] = """package p;
+public final class uhs1 {
+ public final io.reactivex.rxjava3.core.Observable playback=new io.reactivex.rxjava3.core.Observable();
+ public io.reactivex.rxjava3.core.Observable d(){return playback;}
+}"""
+    result["io/reactivex/rxjava3/core/Observable.java"] = """package io.reactivex.rxjava3.core;
+import io.reactivex.rxjava3.functions.Consumer;
+import io.reactivex.rxjava3.disposables.Disposable;
+public final class Observable {
+ public Consumer next,error; public boolean disposed;
+ public Disposable subscribe(Consumer next,Consumer error){
+  this.next=next;this.error=error;return ()->disposed=true;
+ }
+}"""
+    result["dev/ivlyrics/spotify/ModuleHookCacheRegression.java"] = (
+        sources["dev/ivlyrics/spotify/ModuleHookCacheRegression.java"]
+        .replace("Class<?> bindingType=Class.forName", """if(profile==SpotifyHostProfile.V9_2_12){
+   MediaController controller=new MediaController();
+   var host=new p.uhs1();
+   SpotifyKaraokePlayback.onMediaSession(new MediaSession(controller));
+   SpotifyKaraokePlayback.setListener((k,a,r)->{known=k;allowed=a;reason=r;});
+   Object gate=get(SpotifyKaraokePlayback.class,"nativeGate");
+   Method attach=gate.getClass().getDeclaredMethod("attach",Object.class);
+   attach.setAccessible(true);attach.invoke(gate,host);Handler.drain();
+   check(!allowed,"native gate starts closed");
+   host.playback.next.accept(true);Handler.drain();
+   check(known&&allowed,"native playback and local route allow");
+   controller.route(2);Handler.drain();check(!allowed,"remote route vetoes host playback");
+   controller.route(1);host.playback.next.accept(false);Handler.drain();
+   check(!allowed,"native playback restriction closes the gate");
+   host.playback.next.accept(true);Handler.drain();check(allowed,"native gate can recover");
+   host.playback.error.accept(new RuntimeException());Handler.drain();check(!allowed,"native stream failure closes gate");
+   SpotifyKaraokePlayback.setListener(null);Handler.drain();
+   check(host.playback.disposed,"closing lyrics disposes native playback observer");
+   System.out.println("MODULE_PLAYBACK_GATES_PASSED version="+profile.versionName+" checks="+checks);
+   return;
+  }
+  Class<?> bindingType=Class.forName"""))
+    return result
+
 production = [module / name for name in ("SpotifyKaraokePlayback.java", "SpotifyKaraokeEligibility.java", "SpotifyHostProfile.java")]
 results = []
-for version, optional_type in (("V9_1_80", "pgk0"), ("V9_2_4", "qft0"), ("V9_2_6", "lvt0"), ("V9_2_8", "wyu0")):
+for version, optional_type in (("V9_1_80", "pgk0"), ("V9_2_4", "qft0"), ("V9_2_6", "lvt0"), ("V9_2_8", "wyu0"), ("V9_2_12", "l5w0")):
     fixture = work / version
     files = []
-    provided = sources if version != "V9_2_8" else {**sources, **eligibility_928}
+    provided = {**sources, **{"V9_2_8": eligibility_928,
+                              "V9_2_12": fixture_9212()}.get(version, {})}
     for name, content in provided.items():
         path = fixture / name.replace("pgk0", optional_type)
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -357,8 +433,9 @@ for version, optional_type in (("V9_1_80", "pgk0"), ("V9_2_4", "qft0"), ("V9_2_6
     subprocess.run([java_tool("javac"), "-d", str(output), *map(str, production + files)], check=True)
     results.append(subprocess.run([java_tool("java"), "-cp", str(output), "dev.ivlyrics.spotify.ModuleHookCacheRegression", version],
                                   stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True))
-    if version == "V9_2_8":
-        results.append(subprocess.run([java_tool("java"), "-cp", str(output), "dev.ivlyrics.spotify.KaraokeEligibility928Regression"],
+    if version in ("V9_2_8", "V9_2_12"):
+        build = version.replace("V", "").replace("_", "")
+        results.append(subprocess.run([java_tool("java"), "-cp", str(output), f"dev.ivlyrics.spotify.KaraokeEligibility{build}Regression"],
                                       stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True))
 report="Production Spotify hook code; counted synthetic bindings, no device timings.\n"
 report += "".join(f"{p.relative_to(ROOT)} SHA256 {hashlib.sha256(p.read_bytes()).hexdigest()}\n" for p in production)

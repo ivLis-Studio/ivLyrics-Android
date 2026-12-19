@@ -301,9 +301,11 @@ flag does not affect song cards, and episode-backed tracks and other non-song UR
 remain excluded. It requires only a JDK and does not simulate Android hooks or
 claim that device rendering passed.
 
-The module hook-cache regression also checks SingAlong playback gating on 9.2.4, 9.2.6 and 9.2.8
+The module hook-cache regression also checks SingAlong playback gating on 9.2.4, 9.2.6, 9.2.8 and 9.2.12
 fixtures, including offline changes from the MediaSession and PlaybackState, Spotify Connect,
-LOW quality, missing state, and callbacks from replaced media sessions.
+LOW quality, missing state, and callbacks from replaced media sessions. The 9.2.12
+fixture follows the native Sing availability stream, including errors and stale
+subscriptions. These fixtures do not exercise the audio output on a device.
 
 The karaoke-controller regression runs the production module controller with
 deterministic scheduling and synthetic Spotify collaborators. It checks native

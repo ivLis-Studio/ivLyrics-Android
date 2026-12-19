@@ -110,11 +110,11 @@ public final class KaraokeTransportRegression {
 }''',
 }
 
-for host in ("legacy", "9.2.6", "9.2.8"):
+for host in ("legacy", "9.2.6", "9.2.8", "9.2.12"):
     new_schema = host != "legacy"
     fixture = work / host
     request = "com/spotify/karaoke/esperanto/proto/KaraokePostStatusRequest.java"
-    field = "public static final int MASK_VERSION_FIELD_NUMBER=2;" if new_schema else ""
+    field = "public static final int MASK_VERSION_FIELD_NUMBER=2;" if new_schema and host != "9.2.12" else ""
     provided = {**sources, request: "package com.spotify.karaoke.esperanto.proto; "
                 "public final class KaraokePostStatusRequest {" + field + "}"}
     if host == "9.2.8":
@@ -124,6 +124,25 @@ for host in ("legacy", "9.2.6", "9.2.8"):
         provided["p/h2s.java"] = provided["p/h2s.java"].replace("final g2s fo", "g2s ro")
         # The old graph name is reused for an unrelated class in 9.2.8.
         provided["p/lqr.java"] = "package p; public final class lqr {public Object get(){return null;}}"
+    if host == "9.2.12":
+        provided.update({
+            "p/rhs1.java": "package p; public interface rhs1 {}",
+            "p/o5t.java": "package p; public final class o5t { public Object get(){return new k45();} }",
+            "p/k45.java": "package p; public final class k45 { public static boolean v2; public boolean e(){return v2;} }",
+            "p/uhs1.java": """package p;
+public final class uhs1 implements rhs1 {
+ public final o5t e=new o5t();
+ public uhs1(dxm a,io.reactivex.rxjava3.core.Flowable b,ecp c,mc d,o5t e){}
+}""",
+            "io/reactivex/rxjava3/core/Flowable.java":
+                "package io.reactivex.rxjava3.core; public class Flowable {}",
+            **{f"p/{name}.java": f"package p; public class {name} {{}}" for name in ("dxm", "ecp", "mc")},
+        })
+        test = "dev/ivlyrics/spotify/KaraokeTransportRegression.java"
+        provided[test] = provided[test].replace(
+            "new p.lqr(new com.spotify.music.SpotifyApplication())",
+            "new p.uhs1(null,null,null,null,null)",
+        ).replace("p.ky4.v2", "p.k45.v2")
     fixture.mkdir(parents=True, exist_ok=True)
     files = []
     for name, content in provided.items():

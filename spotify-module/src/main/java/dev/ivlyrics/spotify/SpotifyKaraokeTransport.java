@@ -198,6 +198,15 @@ public final class SpotifyKaraokeTransport {
         volatile Object provider;
 
         static MaskVersion bind(ClassLoader loader) throws ReflectiveOperationException {
+            Class<?> nativeService;
+            try {
+                nativeService = Class.forName("p.uhs1", false, loader);
+            } catch (ClassNotFoundException olderHost) {
+                nativeService = null;
+            }
+            if (nativeService != null && implementsNativeService(nativeService, loader)) {
+                return new MaskVersion(nativeService, loader);
+            }
             try {
                 Class.forName("com.spotify.karaoke.esperanto.proto.KaraokePostStatusRequest", false, loader)
                         .getField("MASK_VERSION_FIELD_NUMBER");
@@ -209,6 +218,29 @@ public final class SpotifyKaraokeTransport {
             } catch (ClassNotFoundException | NoSuchFieldException | NoSuchMethodException oldMappingUnavailable) {
                 // 9.2.8.2987: ttq1.e.get() delegates through exw.e to the app graph's provider.
                 return new MaskVersion(loader, "p.h2s", "ro", "p.g2s", "p.e05");
+            }
+        }
+
+        private static boolean implementsNativeService(Class<?> type, ClassLoader loader) {
+            for (Class<?> iface : type.getInterfaces()) {
+                if (iface.getName().equals("p.rhs1") && iface.getClassLoader() == loader) return true;
+            }
+            return false;
+        }
+
+        // 9.2.12.3767: the native vocal-removal service reads this provider before enabling.
+        private MaskVersion(Class<?> service, ClassLoader loader) throws ReflectiveOperationException {
+            graphConstructor = service.getConstructor(
+                    Class.forName("p.dxm", false, loader),
+                    Class.forName("io.reactivex.rxjava3.core.Flowable", false, loader),
+                    Class.forName("p.ecp", false, loader),
+                    Class.forName("p.mc", false, loader),
+                    Class.forName("p.o5t", false, loader));
+            providerField = service.getField("e");
+            getConfig = providerField.getType().getMethod("get");
+            isV2 = Class.forName("p.k45", false, loader).getMethod("e");
+            if (!providerField.getType().getName().equals("p.o5t") || isV2.getReturnType() != boolean.class) {
+                throw new NoSuchMethodException("Unsupported Spotify karaoke mask configuration");
             }
         }
 

@@ -10,6 +10,7 @@ import android.util.Log;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.lang.reflect.Proxy;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -38,6 +39,8 @@ public final class SpotifyKaraokePlayback {
     private static long qualityTimestamp = Long.MIN_VALUE;
     private static boolean routeKnown;
     private static boolean local;
+    private static volatile NativeGate nativeGate;
+    private static Boolean nativeAllowed;
 
     // MediaController registration and listener ownership are confined to the main thread.
     private static MediaController controller;
@@ -61,6 +64,24 @@ public final class SpotifyKaraokePlayback {
         }
         List<XC_MethodHook.Unhook> hooks = new ArrayList<>();
         try {
+            if (profile == SpotifyHostProfile.V9_2_12) {
+                NativeGate gate = new NativeGate(loader);
+                hooks.addAll(XposedBridge.hookAllConstructors(gate.service, new XC_MethodHook() {
+                    @Override protected void afterHookedMethod(MethodHookParam param) {
+                        if (!param.hasThrowable()) MAIN.post(() -> gate.attach(param.thisObject));
+                    }
+                }));
+                Class<?> availability = Class.forName("p.mwf1", false, loader);
+                hooks.addAll(XposedBridge.hookAllConstructors(availability, new XC_MethodHook() {
+                    @Override protected void afterHookedMethod(MethodHookParam param) {
+                        if (!param.hasThrowable()) SpotifyKaraokeEligibility.onNativeAvailability(param.thisObject);
+                    }
+                }));
+                nativeGate = gate;
+                synchronized (LOCK) { supported = true; }
+                Log.i(TAG, "Native Sing playback hooks installed (" + hooks.size() + ")");
+                return;
+            }
             boolean sessionOffline = profile != SpotifyHostProfile.V9_1_80;
             Binding mapping = new Binding(loader, sessionOffline);
             if (mapping.offlineField != null) {
@@ -104,6 +125,7 @@ public final class SpotifyKaraokePlayback {
                 if (controller != next) {
                     detachController();
                     controller = next;
+                    if (nativeGate != null) nativeGate.observe();
                 }
                 attachController();
                 refreshRoute();
@@ -118,6 +140,7 @@ public final class SpotifyKaraokePlayback {
         MAIN.post(() -> {
             listener = next;
             deliveredListener = null;
+            if (nativeGate != null) nativeGate.observe();
             if (next == null) detachController();
             else {
                 attachController();
@@ -242,7 +265,11 @@ public final class SpotifyKaraokePlayback {
         synchronized (LOCK) {
             if (!attempted) reason = "WAITING";
             else if (!supported) reason = "UNSUPPORTED";
-            else if (offlineKnown && offline) reason = "OFFLINE";
+            else if (nativeGate != null) {
+                if (routeKnown && !local) reason = "REMOTE";
+                else if (!routeKnown || !Boolean.TRUE.equals(nativeAllowed)) reason = "WAITING";
+                else reason = "";
+            } else if (offlineKnown && offline) reason = "OFFLINE";
             else if (routeKnown && !local) reason = "REMOTE";
             else if (qualityKnown && lowQuality) reason = "LOW_QUALITY";
             else if (!offlineKnown || !qualityKnown || !routeKnown) reason = "WAITING";
@@ -257,6 +284,68 @@ public final class SpotifyKaraokePlayback {
         deliveredAllowed = allowed;
         deliveredReason = reason;
         try { listener.onPlayback(known, allowed, reason); } catch (Throwable ignored) { }
+    }
+
+    /** The host combines its playback restrictions, offline state and bitrate in this observable. */
+    private static final class NativeGate {
+        final Class<?> service, consumer;
+        final Method availability, subscribe, dispose;
+        Object instance, subscription;
+        int generation;
+
+        NativeGate(ClassLoader loader) throws ReflectiveOperationException {
+            service = Class.forName("p.uhs1", false, loader);
+            consumer = Class.forName("io.reactivex.rxjava3.functions.Consumer", false, loader);
+            Class<?> observable = Class.forName("io.reactivex.rxjava3.core.Observable", false, loader);
+            availability = service.getMethod("d");
+            if (availability.getReturnType() != observable) throw new NoSuchMethodException("Native playback gate");
+            subscribe = observable.getMethod("subscribe", consumer, consumer);
+            dispose = Class.forName("io.reactivex.rxjava3.disposables.Disposable", false, loader).getMethod("dispose");
+        }
+
+        void attach(Object value) {
+            if (instance == value) return;
+            instance = value;
+            Log.i(TAG, "Native Sing playback service attached");
+            observe();
+        }
+
+        void observe() {
+            int token = ++generation;
+            nativeAllowed = null;
+            if (subscription != null) {
+                try { dispose.invoke(subscription); } catch (ReflectiveOperationException | RuntimeException ignored) { }
+                subscription = null;
+            }
+            if (listener != null && instance != null) {
+                try {
+                    subscription = subscribe.invoke(availability.invoke(instance), callback(token, true),
+                            callback(token, false));
+                } catch (ReflectiveOperationException | RuntimeException | LinkageError error) {
+                    Log.w(TAG, "Native Sing observation failed " + error.getClass().getSimpleName());
+                }
+            }
+            scheduleDelivery();
+        }
+
+        Object callback(int token, boolean success) {
+            return Proxy.newProxyInstance(consumer.getClassLoader(), new Class<?>[]{consumer}, (proxy, method, args) -> {
+                switch (method.getName()) {
+                    case "hashCode": return System.identityHashCode(proxy);
+                    case "equals": return proxy == args[0];
+                    case "toString": return "ivLyrics native playback callback";
+                    case "accept":
+                        Object value = success ? args[0] : null;
+                        MAIN.post(() -> {
+                            if (generation != token) return;
+                            nativeAllowed = value instanceof Boolean ? (Boolean) value : null;
+                            scheduleDelivery();
+                        });
+                        return null;
+                    default: throw new UnsupportedOperationException(method.getName());
+                }
+            });
+        }
     }
 
     private static final class Binding {

@@ -97,11 +97,17 @@ public final class SpotifyXposedHooks implements IXposedHookLoadPackage, IXposed
         SpotifyHostProfile.Card mapping = profile.card;
         Method renderer = cardRenderer(loader, profile);
         ComposeAdapter.AndroidView cardView = ComposeAdapter.cardView(loader, profile.compose);
-        ComposeAdapter.Availability card = new ComposeAdapter.Availability(loader, mapping);
+        boolean nativeAvailability = profile.usesNativeLyricsAvailability();
+        ComposeAdapter.Availability card = nativeAvailability ? null : new ComposeAdapter.Availability(loader, mapping);
+        Class<?> trackType = nativeAvailability
+                ? SpotifyHostProfile.type(loader, "com.spotify.player.model.ContextTrack") : card.track;
+        Method nativeTrackUri = nativeAvailability ? trackType.getMethod("uri") : null;
+        Method nativeTrackMetadata = nativeAvailability ? trackType.getMethod("metadata") : null;
+        Field nativeCardLyrics = nativeAvailability ? renderer.getParameterTypes()[0].getField("a") : null;
         Class<?> availabilityOwner = SpotifyHostProfile.type(loader, mapping.availabilityOwner());
         Field branch = mapping.availabilityBranch() == null ? null : availabilityOwner.getField(mapping.availabilityBranch());
-        Method availability = branch == null ? availabilityOwner.getDeclaredMethod(mapping.availabilityMethod(), card.track, String.class)
-                : availabilityOwner.getDeclaredMethod(mapping.availabilityMethod(), card.track);
+        Method availability = branch == null ? availabilityOwner.getDeclaredMethod(mapping.availabilityMethod(), trackType, String.class)
+                : availabilityOwner.getDeclaredMethod(mapping.availabilityMethod(), trackType);
         if (!availability.getReturnType().getName().equals("io.reactivex.rxjava3.core.Maybe")) {
             throw new NoSuchMethodException("Native lyrics availability return type changed");
         }
@@ -111,6 +117,8 @@ public final class SpotifyXposedHooks implements IXposedHookLoadPackage, IXposed
             hooks.add(XposedBridge.hookMethod(renderer, new XC_MethodHook() {
                 @Override protected void beforeHookedMethod(MethodHookParam param) {
                     try {
+                        if (nativeCardLyrics != null && (param.args[0] == null
+                                || nativeCardLyrics.get(param.args[0]) == null)) return;
                         cardView.render(param.args[mapping.composerIndex()]);
                         param.setResult(null);
                     } catch (InvocationTargetException error) {
@@ -120,7 +128,22 @@ public final class SpotifyXposedHooks implements IXposedHookLoadPackage, IXposed
                     } catch (ReflectiveOperationException | RuntimeException error) { failure("CARD_BINDING", error); }
                 }
             }));
-            hooks.add(XposedBridge.hookMethod(availability, new XC_MethodHook() {
+            if (nativeAvailability) {
+                hooks.add(XposedBridge.hookMethod(availability, new XC_MethodHook() {
+                    @Override protected void afterHookedMethod(MethodHookParam param) {
+                        if (param.hasThrowable() || !trackType.isInstance(param.args[0])) return;
+                        try {
+                            Object track = param.args[0];
+                            SpotifyKaraokeEligibility.onCardProvider(param.thisObject, track);
+                            @SuppressWarnings("unchecked")
+                            Map<String, String> metadata = (Map<String, String>) nativeTrackMetadata.invoke(track);
+                            SpotifyMetadataBridge.onContextTrack((String) nativeTrackUri.invoke(track), metadata);
+                        } catch (ReflectiveOperationException | RuntimeException error) {
+                            failure("CARD_METADATA", error);
+                        }
+                    }
+                }));
+            } else hooks.add(XposedBridge.hookMethod(availability, new XC_MethodHook() {
                 @Override protected void beforeHookedMethod(MethodHookParam param) {
                     try {
                         if (branch != null && branch.getInt(param.thisObject) != 0) return;
@@ -160,7 +183,7 @@ public final class SpotifyXposedHooks implements IXposedHookLoadPackage, IXposed
                     catch (RuntimeException error) { failure("MEDIA_SESSION", error); }
                 }
             }));
-            hooks.add(SpotifyLyricsCardPresence.install(loader, mapping, card));
+            if (!nativeAvailability) hooks.add(SpotifyLyricsCardPresence.install(loader, mapping, card));
         } catch (ReflectiveOperationException | RuntimeException | LinkageError error) {
             unhook(hooks);
             throw error;
@@ -170,12 +193,23 @@ public final class SpotifyXposedHooks implements IXposedHookLoadPackage, IXposed
     private static void installExtras(ClassLoader loader, SpotifyHostProfile profile) {
         // Host releases can remove one protobuf package or add a parse overload.
         // A missing parser must not roll back other working metadata sources.
+        boolean compactClassic = profile == SpotifyHostProfile.V9_2_12;
         optional("TRACK_CLASSIC", hooks -> hookMetadataParser(loader, hooks,
-                "com.spotify.metadata.classic.proto.Metadata$Track", false));
-        optional("TRACK_METADATA", hooks -> hookMetadataParser(loader, hooks,
-                "com.spotify.metadata.proto.Metadata$Track", false));
-        optional("TRACK_BATCH", hooks -> hookMetadataParser(loader, hooks,
-                "com.spotify.metadata.cosmos.proto.MetadataCosmos$MultiResponse", true));
+                "com.spotify.metadata.classic.proto.Metadata$Track", false, compactClassic));
+        // In 9.2.12 only classic Track exposes a direct byte parser. TrackV4 and
+        // ContextTrack supply the other metadata without hooking shared protobuf code.
+        if (!compactClassic) {
+            optional("TRACK_METADATA", hooks -> hookMetadataParser(loader, hooks,
+                    "com.spotify.metadata.proto.Metadata$Track", false, false));
+            optional("TRACK_BATCH", hooks -> hookMetadataParser(loader, hooks,
+                    "com.spotify.metadata.cosmos.proto.MetadataCosmos$MultiResponse", true, false));
+        }
+        if (profile.usesNativeLyricsAvailability()) {
+            // Keep Spotify's provider intact. If it omits a song card, mount our own
+            // preview in the completed section list without changing native lyric data.
+            optional("CARD_PRESENCE", hooks -> hooks.add(SpotifyLyricsCardPresence.install(
+                    loader, profile.card, new ComposeAdapter.Availability(loader, profile.card))));
+        }
         if (profile.order != null) optional("CARD_ORDER", hooks -> hooks.add(SpotifyLyricsOrder.install(loader, profile)));
         if (profile.inline != null) optional("INLINE", hooks -> SpotifyInlineLyrics.install(loader, profile, hooks));
         if (profile.supportsSingAlong()) optional("KARAOKE", hooks -> {
@@ -196,17 +230,17 @@ public final class SpotifyXposedHooks implements IXposedHookLoadPackage, IXposed
     }
 
     private static void hookMetadataParser(ClassLoader loader, List<XC_MethodHook.Unhook> hooks,
-                                           String name, boolean batch) throws ReflectiveOperationException {
+                                           String name, boolean batch, boolean compactClassic) throws ReflectiveOperationException {
         Class<?> type = Class.forName(name, false, loader);
         for (Method method : type.getDeclaredMethods()) {
             if (!Modifier.isStatic(method.getModifiers()) || method.getReturnType() != type
                     || method.getParameterTypes().length != 1
-                    || (batch && method.getParameterTypes()[0] != byte[].class)) continue;
+                    || ((batch || compactClassic) && method.getParameterTypes()[0] != byte[].class)) continue;
             hooks.add(XposedBridge.hookMethod(method, new XC_MethodHook() {
                 @Override protected void afterHookedMethod(MethodHookParam param) {
                     if (param.hasThrowable() || param.getResult() == null) return;
                     if (batch) SpotifyMetadataBridge.onMetadataBatch(param.getResult());
-                    else SpotifyMetadataBridge.onTrackMetadata(param.getResult());
+                    else SpotifyMetadataBridge.onTrackMetadata(param.getResult(), compactClassic);
                 }
             }));
         }

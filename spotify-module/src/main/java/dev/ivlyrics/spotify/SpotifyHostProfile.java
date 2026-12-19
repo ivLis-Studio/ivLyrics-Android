@@ -34,7 +34,14 @@ enum SpotifyHostProfile {
             new Compose("p.acl", "p.ci60", "p.yfq0", "p.vv5", "a", "p.ui7"),
             new Order("p.j2t0", "p.dah1"),
             new Inline("p.hrg0", "b1", 11, byte.class, "p.z0j0", "p.dkn1", "p.c1x", 2, null, "d",
-                    "p.vfq0", "p.koe1", "p.xfu1", "s", true));
+                    "p.vfq0", "p.koe1", "p.xfu1", "s", true)),
+    V9_2_12("9.2.12.3767", 149972737,
+            new Card("p.mjx1", "f", 9, "p.f4k0", "d", null, "p.buj0", "k", "p.otj0",
+                    "p.q6u0", "p.j7u0", "p.od30", "p.o8n1"),
+            new Compose("p.oul", "p.db70", "p.xkr0", "p.sz5", "a", "p.rn7"),
+            new Order("p.q7u0", "p.joi1"),
+            new Inline("p.ohg0", "e", 24, byte.class, "p.a2k0", "p.r3p1", null, 0, null, null,
+                    "p.ukr0", "p.j2g1", "p.e4w1", "z", true));
 
     final String versionName;
     final long versionCode;
@@ -62,7 +69,11 @@ enum SpotifyHostProfile {
     }
 
     boolean supportsSingAlong() {
-        return this == V9_1_80 || this == V9_2_4 || this == V9_2_6 || this == V9_2_8;
+        return this == V9_1_80 || this == V9_2_4 || this == V9_2_6 || this == V9_2_8 || this == V9_2_12;
+    }
+
+    boolean usesNativeLyricsAvailability() {
+        return this == V9_2_12;
     }
 
     static Class<?> type(ClassLoader loader, String name) throws ClassNotFoundException {

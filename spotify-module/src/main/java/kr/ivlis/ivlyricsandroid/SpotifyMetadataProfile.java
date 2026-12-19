@@ -8,7 +8,8 @@ public enum SpotifyMetadataProfile {
     V9_1_80("9.1.80.2221", "p.w1x", "p.yh", "kotlin.jvm.functions.Function1", "p.x181", "p.fs61", null),
     V9_2_4("9.2.4.2659", "p.rk20", "p.nh", "p.bn50", "p.vel1", "p.zvj1", "p.xvj1"),
     V9_2_6("9.2.6.2785", "p.zw20", "p.yg", "p.xy50", "p.j2m1", "p.cjk1", "p.ajk1"),
-    V9_2_8("9.2.8.2987", "p.wd30", "p.ch", "p.ci60", "p.dkn1", "p.q0m1", "p.o0m1");
+    V9_2_8("9.2.8.2987", "p.wd30", "p.ch", "p.ci60", "p.dkn1", "p.q0m1", "p.o0m1"),
+    V9_2_12("9.2.12.3767", "p.f640", "p.ah", "p.db70", "p.r3p1", "p.ghn1", "p.ehn1");
 
     private final String versionName;
     private final String clientType;

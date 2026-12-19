@@ -122,7 +122,9 @@ public final class SpotifyKaraokeEligibility {
     public interface Listener { void onEligibility(String uri, boolean loaded, boolean supported); }
     static Listener listener;
     public static void setListener(Listener value) { listener = value; }
+    static Runnable refresh;
     public static void onTrack(String track) { }
+    static void refreshBeforeEnable() { if (refresh != null) refresh.run(); }
     public static void stop() { listener = null; }
     static void emit(String track, boolean loaded, boolean supported) {
         if (listener != null) listener.onEligibility(track, loaded, supported);
@@ -428,6 +430,16 @@ public final class KaraokeControllerRegression {
         page.closeCleanly();
     }
 
+    private static void revokedEligibilityBeforeEnable() {
+        Page page = new Page();
+        page.support(A);
+        check("Cached support is initially available", page.available);
+        SpotifyKaraokeEligibility.refresh = () -> SpotifyKaraokeEligibility.emit(A, false, false);
+        page.controller.toggle();
+        check("Revoked eligibility prevents any native command", count("enable") == 0 && !page.available);
+        page.closeCleanly();
+    }
+
     private static void repeatedUnsupportedDuringReset() {
         Page page = new Page();
         page.activate();
@@ -683,6 +695,7 @@ public final class KaraokeControllerRegression {
         Handler.reset();
         SpotifyKaraokeTransport.reset();
         SpotifyKaraokeEligibility.listener = null;
+        SpotifyKaraokeEligibility.refresh = null;
         SpotifyKaraokePlayback.listener = null;
         Log.messages.clear();
         scenarios++;
@@ -710,6 +723,7 @@ public final class KaraokeControllerRegression {
         scenario("reset timeout blocks further enable", () -> failedDisable(true));
         scenario("playback gate loss", KaraokeControllerRegression::playbackGateLoss);
         scenario("unsupported and unknown routes remain closed", KaraokeControllerRegression::unavailableRoutes);
+        scenario("eligibility revoked before enable", KaraokeControllerRegression::revokedEligibilityBeforeEnable);
         scenario("repeated unsupported updates during reset", KaraokeControllerRegression::repeatedUnsupportedDuringReset);
         scenario("destroyed listener ignores late callbacks", KaraokeControllerRegression::destroyedPageCannotNotify);
         scenario("reopened page remembers failed reset", KaraokeControllerRegression::reopenedPageAfterFailedReset);

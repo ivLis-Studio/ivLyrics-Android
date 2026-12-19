@@ -28,6 +28,7 @@ public final class SpotifyKaraokeEligibility {
     private static final long TIMEOUT_MS = 12_000L;
     private static final Pattern TRACK_URI = Pattern.compile("spotify:track:[A-Za-z0-9]{22}");
     private static volatile ProviderBinding providerBinding;
+    private static volatile Object nativeAvailability;
     private static volatile ProviderDependencies providerDependencies;
     private static final Map<String, Cached> CACHE = new LinkedHashMap<String, Cached>(16, .75f, true) {
         @Override protected boolean removeEldestEntry(Map.Entry<String, Cached> entry) {
@@ -120,6 +121,17 @@ public final class SpotifyKaraokeEligibility {
         }
     }
 
+    /** Called on main before a new enable request can use a cached eligibility result. */
+    static void refreshBeforeEnable() {
+        if (activeProvider != null && activeProvider.binding.modern != null
+                && activeProvider.binding.modern.nativeFlags != null) requestIfNeeded();
+    }
+
+    static void onNativeAvailability(Object value) {
+        nativeAvailability = value;
+        runOnMain(SpotifyKaraokeEligibility::requestIfNeeded);
+    }
+
     private static void useProvider(ProviderDependencies value) {
         boolean sourceChanged = playerSource != value.source;
         boolean dependenciesChanged = repository != value.repository
@@ -167,19 +179,39 @@ public final class SpotifyKaraokeEligibility {
         });
     }
 
+    // Emit transitions only. Never include song IDs, request data or account details.
+    private static String lastGate = "";
+
+    private static void reportGate(String state) {
+        if (state.equals(lastGate)) return;
+        lastGate = state;
+        Log.i(TAG, "Sing eligibility " + state);
+    }
+
     private static void requestIfNeeded() {
-        if (listener == null || currentUri.isEmpty() || activeProvider == null) return;
+        if (listener == null || currentUri.isEmpty()) return;
+        if (activeProvider == null) {
+            reportGate("waiting for card provider");
+            return;
+        }
         ProviderDependencies provider = activeProvider;
         ModernBinding modern = provider.binding.modern;
         if (modern != null) {
             observePlayer(provider);
             try {
-                if (nativeTrack == null || !currentUri.equals(nativeTrack.uri)
-                        || !provider.binding.stillBound(provider) || !modern.featureEnabled(provider.repository)) {
+                String blocked = null;
+                if (provider.source == null) blocked = "waiting for player source";
+                else if (nativeTrack == null) blocked = "no eligible player track";
+                else if (!currentUri.equals(nativeTrack.uri)) blocked = "waiting for track change";
+                else if (!provider.binding.stillBound(provider)) blocked = "card provider changed";
+                else blocked = modern.featureBlockReason(provider.repository);
+                if (blocked != null) {
+                    reportGate(blocked);
                     clearEligibility();
                     return;
                 }
             } catch (ReflectiveOperationException | RuntimeException | LinkageError error) {
+                reportGate("native check failed " + error.getClass().getSimpleName());
                 clearEligibility();
                 return;
             }
@@ -237,7 +269,7 @@ public final class SpotifyKaraokeEligibility {
         try {
             ModernBinding modern = provider.binding.modern;
             if (modern != null) {
-                if (!provider.binding.stillBound(provider) || !modern.featureEnabled(provider.repository)) {
+                if (!provider.binding.stillBound(provider) || modern.featureBlockReason(provider.repository) != null) {
                     clearEligibility();
                     return;
                 }
@@ -265,6 +297,7 @@ public final class SpotifyKaraokeEligibility {
         if (!isCurrent(expectedGeneration, uri)) return;
         loaded = resultLoaded;
         supported = resultLoaded && resultSupported;
+        reportGate(!loaded ? "lookup failed" : supported ? "supported" : "unsupported track");
         CACHE.put(uri, new Cached(loaded, supported));
         cancel();
         publish();
@@ -422,7 +455,8 @@ public final class SpotifyKaraokeEligibility {
             flowable = Class.forName("io.reactivex.rxjava3.core.Flowable", false, loader);
             providerMapper = finalField(type, "c");
             providerPool = finalField(type, "a");
-            mapperBranch = finalField(mapperType, "a");
+            // The new card validates the concrete repository and predicate dependencies.
+            mapperBranch = mapping == ModernMapping.V9_2_12 ? null : finalField(mapperType, "a");
             mapperRepository = mapperType.getField("c");
             repositoryService = finalField(repositoryType, "d");
             branch = mapping == null ? 26 : mapping.branch;
@@ -450,7 +484,8 @@ public final class SpotifyKaraokeEligibility {
 
         ProviderDependencies capture(Object provider) throws ReflectiveOperationException {
             Object mapper = providerMapper.get(provider);
-            if (!mapperType.isInstance(mapper) || mapperBranch.getInt(mapper) != branch) return null;
+            if (!mapperType.isInstance(mapper)
+                    || (mapperBranch != null && mapperBranch.getInt(mapper) != branch)) return null;
             Object repository = mapperRepository.get(mapper);
             if (!repositoryType.isInstance(repository)) return null;
             Object service = repositoryService.get(repository);
@@ -498,7 +533,9 @@ public final class SpotifyKaraokeEligibility {
         V9_2_6("p.e5i0", "p.iyc", 18, "p.p5i0", "p.iyh0", "p.kyh0", "p.lvt0",
                 "p.w5i0", "p.tbi0", "p.dv4", "p.hy4", "b", "p.l3i", "p.cvh0", "p.bvh0"),
         V9_2_8("p.h3j0", "p.t6d", 18, "p.u3j0", "p.rvi0", "p.yvi0", "p.wyu0",
-                "p.b4j0", "p.iaj0", "p.uw4", "p.b05", "b", "p.dei", "p.psi0", "p.osi0");
+                "p.b4j0", "p.iaj0", "p.uw4", "p.b05", "b", "p.dei", "p.psi0", "p.osi0"),
+        V9_2_12("p.f4k0", "p.ogd", 0, "p.t4k0", "p.qwj0", "p.xwj0", "p.l5w0",
+                "p.y4k0", "p.hbk0", "p.a15", "p.g45", "b", "p.lsi", "p.mtj0", "p.ltj0");
 
         final String provider, mapper, repository, predicate, requestOrigin, stateOptional;
         final int branch;
@@ -529,6 +566,7 @@ public final class SpotifyKaraokeEligibility {
             if (V9_2_4.provider.equals(name)) return V9_2_4;
             if (V9_2_6.provider.equals(name)) return V9_2_6;
             if (V9_2_8.provider.equals(name)) return V9_2_8;
+            if (V9_2_12.provider.equals(name)) return V9_2_12;
             return null;
         }
     }
@@ -537,7 +575,8 @@ public final class SpotifyKaraokeEligibility {
         final Field mapperPredicate, serviceField, flagProvider, flagProviderV3, remoteConfigStore;
         final Field repositoryCache, cacheEntries, lyrics, removal, hasRemoval, lyricsStatus, syncStatus;
         final Method trackAllowed, stateTrack, statePlaybackId, unwrapOptional, request, cacheGet;
-        final Method providerGet, removalEnabled, singEnabled;
+        final Method providerGet, removalEnabled, singEnabled, nativeFlags;
+        final Field nativeRepository;
         final Constructor<?> singConfig;
         final Object npv;
         Object currentStore;
@@ -576,6 +615,18 @@ public final class SpotifyKaraokeEligibility {
             flagProvider = ProviderBinding.finalField(Class.forName(mapping.service, false, loader), "b");
             flagProviderV3 = typedField(Class.forName(mapping.serviceV3, false, loader), "b", flagProvider.getType());
             providerGet = flagProvider.getType().getMethod("get");
+            if (mapping == ModernMapping.V9_2_12) {
+                Class<?> availability = Class.forName("p.mwf1", false, loader);
+                nativeFlags = availability.getMethod("c");
+                nativeRepository = typedField(availability, "f", binding.repositoryType);
+                if (nativeFlags.getReturnType() != boolean.class) throw new NoSuchMethodException("Native Sing flags");
+                removalEnabled = singEnabled = null;
+                remoteConfigStore = null;
+                singConfig = null;
+                return;
+            }
+            nativeFlags = null;
+            nativeRepository = null;
             Class<?> removalConfig = Class.forName(mapping.removalConfig, false, loader);
             removalEnabled = removalConfig.getMethod(mapping.flagGetter);
             remoteConfigStore = ProviderBinding.finalField(removalConfig, "b");
@@ -589,19 +640,26 @@ public final class SpotifyKaraokeEligibility {
                     || flagProviderV3.getDeclaringClass().isInstance(service);
         }
 
-        boolean featureEnabled(Object repository) throws ReflectiveOperationException {
+        /** A null reason means Spotify has enabled both native features. */
+        String featureBlockReason(Object repository) throws ReflectiveOperationException {
+            if (nativeFlags != null) {
+                Object availability = nativeAvailability;
+                if (!nativeFlags.getDeclaringClass().isInstance(availability)) return "waiting for Sing service";
+                if (nativeRepository.get(availability) != repository) return "different Sing repository";
+                return Boolean.TRUE.equals(nativeFlags.invoke(availability)) ? null : "native Sing flags disabled";
+            }
             Object service = serviceField.get(repository);
             Field provider = flagProvider.getDeclaringClass().isInstance(service) ? flagProvider : flagProviderV3;
             Object config = providerGet.invoke(provider.get(service));
-            if (!Boolean.TRUE.equals(removalEnabled.invoke(config))) return false;
+            if (!Boolean.TRUE.equals(removalEnabled.invoke(config))) return "vocal removal disabled";
             Object store = remoteConfigStore.get(config);
-            if (store == null) return false;
+            if (store == null) return "waiting for native config";
             if (currentStore != store) {
                 // Same read-only property model and false default used by SingAvailabilityImpl.
                 currentConfig = singConfig.newInstance(false, store);
                 currentStore = store;
             }
-            return Boolean.TRUE.equals(singEnabled.invoke(currentConfig));
+            return Boolean.TRUE.equals(singEnabled.invoke(currentConfig)) ? null : "native Sing disabled";
         }
 
         NativeTrack trackFromState(Object state, Object predicate, Method trackUri) throws ReflectiveOperationException {

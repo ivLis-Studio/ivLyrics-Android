@@ -110,6 +110,7 @@ final class SpotifyKaraokeController {
     void toggle() {
         if (state == State.STOPPING) return;
         if (nativeMayBeEnabled) { disable(); return; }
+        SpotifyKaraokeEligibility.refreshBeforeEnable();
         if (!available()) { publish(); return; }
         cancelOperation();
         final int token = generation;

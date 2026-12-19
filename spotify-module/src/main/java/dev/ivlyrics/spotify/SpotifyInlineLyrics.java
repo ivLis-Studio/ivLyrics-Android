@@ -42,11 +42,46 @@ final class SpotifyInlineLyrics {
             throws ReflectiveOperationException {
         SpotifyHostProfile.Inline mapping = profile.inline;
         Class<?> renderer = SpotifyHostProfile.type(loader, mapping.rendererOwner());
-        Class<?> visibility = SpotifyHostProfile.type(loader, mapping.visibilityOwner());
         Class<?> model = SpotifyHostProfile.type(loader, mapping.model());
         Class<?> composer = SpotifyHostProfile.type(loader, profile.compose.composer());
         Object unit = SpotifyHostProfile.type(loader, mapping.unit()).getField("a").get(null);
         Field renderBranch = field(renderer, "a", mapping.rendererBranchType());
+        boolean nativeAvailability = profile.usesNativeLyricsAvailability();
+        Field nativeState = nativeAvailability ? model.getField("c") : null;
+        Class<?> loadedLyrics = nativeAvailability ? SpotifyHostProfile.type(loader, "p.y1k0") : null;
+        Method render = renderer.getDeclaredMethod(mapping.rendererMethod(), Object.class, Object.class,
+                Object.class, Object.class, Object.class);
+        if (render.getReturnType() != Object.class || unit == null) {
+            throw new NoSuchMethodException("Native inline lyrics renderer shape changed");
+        }
+        ComposeAdapter.AndroidView inlineView = ComposeAdapter.inlineView(loader, profile);
+        if (!nativeAvailability) hookVisibility(loader, profile, hooks);
+        hooks.add(XposedBridge.hookMethod(render, new XC_MethodHook() {
+            @Override protected void beforeHookedMethod(MethodHookParam param) throws IllegalAccessException {
+                if (renderBranch.getInt(param.thisObject) != mapping.rendererBranch() || !model.isInstance(param.args[1])
+                        || !composer.isInstance(param.args[3])) return;
+                if (nativeState != null && !loadedLyrics.isInstance(nativeState.get(param.args[1]))) return;
+                if (!nativeAvailability && !rendererObserved) { rendererObserved = true; updateHosts(); }
+                try {
+                    inlineView.render(param.args[3]);
+                    param.setResult(unit);
+                } catch (InvocationTargetException error) {
+                    // AndroidView entered Compose; do not advance the same composer a second time.
+                    Throwable cause = error.getCause() == null ? error : error.getCause();
+                    param.setThrowable(cause);
+                    Log.e("ivLyricsInline", "Native inline composition failed", cause);
+                } catch (ReflectiveOperationException | RuntimeException error) {
+                    Log.e("ivLyricsInline", "Inline mapping failed before composition", error);
+                }
+            }
+        }));
+        Log.i("ivLyricsInline", "Now Playing inline lyrics hooks installed");
+    }
+
+    private static void hookVisibility(ClassLoader loader, SpotifyHostProfile profile,
+                                       List<XC_MethodHook.Unhook> hooks) throws ReflectiveOperationException {
+        SpotifyHostProfile.Inline mapping = profile.inline;
+        Class<?> visibility = SpotifyHostProfile.type(loader, mapping.visibilityOwner());
         Field visibilityBranch = field(visibility, "a", mapping.rendererBranchType());
         Field layoutBlocked = field(visibility, "b", boolean.class);
         Field preferenceEnabled = field(visibility, "c", boolean.class);
@@ -54,13 +89,10 @@ final class SpotifyInlineLyrics {
         Field playbackAvailable = mapping.playbackField() == null ? null
                 : field(visibility, mapping.playbackField(), boolean.class);
         Field mixingBlocked = field(visibility, mapping.mixingField(), boolean.class);
-        Method render = renderer.getDeclaredMethod(mapping.rendererMethod(), Object.class, Object.class,
-                Object.class, Object.class, Object.class);
         Method visibilityUpdate = visibility.getDeclaredMethod("invokeSuspend", Object.class);
-        if (render.getReturnType() != Object.class || visibilityUpdate.getReturnType() != Object.class || unit == null) {
-            throw new NoSuchMethodException("Native inline lyrics shape changed");
+        if (visibilityUpdate.getReturnType() != Object.class) {
+            throw new NoSuchMethodException("Native inline lyrics visibility shape changed");
         }
-        ComposeAdapter.AndroidView inlineView = ComposeAdapter.inlineView(loader, profile);
         boolean legacy = profile == SpotifyHostProfile.V9_1_80;
         if (legacy) {
             hookLegacyPlayback(loader, hooks);
@@ -86,25 +118,6 @@ final class SpotifyInlineLyrics {
                 updateHosts();
             }
         }));
-        hooks.add(XposedBridge.hookMethod(render, new XC_MethodHook() {
-            @Override protected void beforeHookedMethod(MethodHookParam param) throws IllegalAccessException {
-                if (renderBranch.getInt(param.thisObject) != mapping.rendererBranch() || !model.isInstance(param.args[1])
-                        || !composer.isInstance(param.args[3])) return;
-                if (!rendererObserved) { rendererObserved = true; updateHosts(); }
-                try {
-                    inlineView.render(param.args[3]);
-                    param.setResult(unit);
-                } catch (InvocationTargetException error) {
-                    // AndroidView entered Compose; do not advance the same composer a second time.
-                    Throwable cause = error.getCause() == null ? error : error.getCause();
-                    param.setThrowable(cause);
-                    Log.e("ivLyricsInline", "Native inline composition failed", cause);
-                } catch (ReflectiveOperationException | RuntimeException error) {
-                    Log.e("ivLyricsInline", "Inline mapping failed before composition", error);
-                }
-            }
-        }));
-        Log.i("ivLyricsInline", "Now Playing inline lyrics hooks installed");
     }
 
     private static void hookLegacyPlayback(ClassLoader loader, List<XC_MethodHook.Unhook> hooks)
@@ -135,7 +148,9 @@ final class SpotifyInlineLyrics {
         return field;
     }
 
-    static View createView(Context context) { return new InlineHost(context); }
+    static View createView(Context context) { return new InlineHost(context, false); }
+
+    static View createNativeView(Context context) { return new InlineHost(context, true); }
 
     /** Pure player restrictions; Spotify lyric presence is intentionally not an input. */
     static final class Gates {
@@ -182,10 +197,12 @@ final class SpotifyInlineLyrics {
     }
 
     private static final class InlineHost extends FrameLayout {
+        private final boolean nativeAvailability;
         private View preview;
 
-        InlineHost(Context context) {
+        InlineHost(Context context, boolean nativeAvailability) {
             super(context);
+            this.nativeAvailability = nativeAvailability;
             setTag("ivLyricsInlineHost");
             setLayoutParams(new ViewGroup.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
         }
@@ -214,7 +231,7 @@ final class SpotifyInlineLyrics {
 
         void update() {
             if (!isAttachedToWindow()) return;
-            boolean show = Gates.show(nativeLayoutAllows, nativePlaybackAllows, userEnabled);
+            boolean show = nativeAvailability || Gates.show(nativeLayoutAllows, nativePlaybackAllows, userEnabled);
             if (show && preview == null) {
                 preview = IvLyricsBridge.createInlinePreview(getContext());
                 addView(preview, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
