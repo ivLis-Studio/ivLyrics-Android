@@ -53,7 +53,6 @@ final class LrcRedWordSync {
         }
     };
     private int pending;
-    private long unavailableUntilMs;
     private volatile boolean closed;
 
     LrcRedWordSync(Host host, Handler mainHandler) {
@@ -97,7 +96,7 @@ final class LrcRedWordSync {
                 }
                 return;
             }
-            if (now < unavailableUntilMs || pending >= MAX_PENDING) return;
+            if (LrcRedLyricsProvider.isCoolingDown() || pending >= MAX_PENDING) return;
             String recordIsrc = checkFresh ? "" : recordings.getOrDefault(key, "");
             job = new Job(key, track, result, recordIsrc, checkFresh, callback);
             jobs.remove(key);
@@ -131,17 +130,24 @@ final class LrcRedWordSync {
         };
         LyricsResult upgraded = null;
         try {
-            if (System.currentTimeMillis() < unavailableUntilMs) throw new IllegalStateException("server cooling down");
+            if (!host.enabled(job.key) || LrcRedLyricsProvider.isCoolingDown()) return;
             String recordIsrc = job.recordIsrc;
             List<LyricsLine> timedLines = null;
             if (job.checkFresh || recordIsrc.isEmpty()) {
                 LrcRedLyricsProvider.Fetched fresh = LrcRedLyricsProvider.fetch(job.track, job.base.isrc, job.base.spotifyTrackId, log);
-                if (fresh != null) {
-                    recordIsrc = fresh.recordIsrc;
-                    if (fresh.result.karaoke) timedLines = fresh.result.lines;
+                if (fresh == null) throw new IllegalStateException("no lrc.red recording");
+                recordIsrc = fresh.recordIsrc;
+                if (!fresh.result.karaoke && !LyricsTimingUpgrade.hasLineTiming(fresh.result)) {
+                    throw new IllegalStateException("lrc.red recording has no line timing");
                 }
+                List<LyricsLine> freshLines = LyricsLine.timedPlaybackLines(fresh.result.lines);
+                if (!LrcRedLyricsProvider.sameLineTexts(job.base.lines, freshLines)) {
+                    throw new IllegalStateException("fresh text differs from the displayed lyrics");
+                }
+                if (fresh.result.karaoke) timedLines = freshLines;
             }
             if (timedLines == null) {
+                if (!host.enabled(job.key)) return;
                 if (recordIsrc.isEmpty()) throw new IllegalStateException("no lrc.red recording");
                 synchronized (lock) {
                     job.generating = true;
@@ -155,13 +161,6 @@ final class LrcRedWordSync {
             if (upgraded == null) throw new IllegalStateException("generated text differs from the displayed lyrics");
             host.persist(job.key, upgraded);
             log.write("word timing applied: lines=" + upgraded.lines.size());
-        } catch (LrcRedLyricsProvider.HttpStatusException error) {
-            if (error.status == 429 || error.status == 503) {
-                synchronized (lock) {
-                    unavailableUntilMs = System.currentTimeMillis() + Math.max(FAILURE_RETRY_MS, error.retryAfterMs);
-                }
-            }
-            log.write("unavailable: " + error.getMessage());
         } catch (Exception error) {
             log.write("unavailable: " + (error.getMessage() == null ? error.getClass().getSimpleName() : error.getMessage()));
         } finally {

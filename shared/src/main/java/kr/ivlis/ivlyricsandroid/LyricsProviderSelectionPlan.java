@@ -37,10 +37,14 @@ final class LyricsProviderSelectionPlan {
         List<LyricsProviderSettings.ProviderConfig> providers = preferredProviders(settings, syncProviders);
         List<Attempt> attempts = new ArrayList<>();
         // Generating lrc.red word timing first needs every source checked for karaoke lyrics.
-        if (settings.typeFirst || settings.automaticWordSyncFallback()) {
+        boolean automaticWordSync = settings.automaticWordSyncFallback();
+        if (settings.typeFirst || automaticWordSync) {
             for (String type : TYPES) {
+                LyricsProviderSettings.ProviderConfig first = automaticWordSync && LyricsProviderSettings.TYPE_SYNCED.equals(type)
+                        ? settings.config(LyricsProviderSettings.PROVIDER_LRC_RED) : null;
+                if (canParticipate(first, type, syncProviders)) attempts.add(new Attempt(first, type));
                 for (LyricsProviderSettings.ProviderConfig config : providers) {
-                    if (canParticipate(config, type, syncProviders)) {
+                    if (config != first && canParticipate(config, type, syncProviders)) {
                         attempts.add(new Attempt(config, type));
                     }
                 }

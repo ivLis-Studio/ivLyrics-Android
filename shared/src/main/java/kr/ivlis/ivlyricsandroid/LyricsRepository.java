@@ -488,7 +488,7 @@ final class LyricsRepository {
                 } else {
                     log.write("background sync-data recheck complete: cached lyrics kept");
                 }
-                wordSync.request(track, key, result, callback, false);
+                wordSync.request(track, key, result, callback, reusableCached != null);
             } catch (Exception error) {
                 if (request.isCancelled()) return;
                 String message = error.getMessage() == null ? error.getClass().getSimpleName() : error.getMessage();
@@ -965,29 +965,9 @@ final class LyricsRepository {
                 () -> shutdown,
                 config -> fetchConcurrentCandidate(config, track, isrc, spotifyTrackId, trackKey, log)
         );
-        boolean wordSyncFallbackChecked = !settings.automaticWordSyncFallback();
         try {
             lookups.fill();
             for (LyricsProviderSelectionPlan.Attempt attempt : plan.attempts) {
-                if (!wordSyncFallbackChecked && !LyricsProviderSettings.TYPE_KARAOKE.equals(attempt.type)) {
-                    // No enabled source has karaoke lyrics. Show lrc.red's own text while its
-                    // word timing is generated, rather than another source's lines.
-                    wordSyncFallbackChecked = true;
-                    LyricsProviderSettings.ProviderConfig lrcRed = settings.config(LyricsProviderSettings.PROVIDER_LRC_RED);
-                    ProviderCandidate lrcRedCandidate = loadProviderOnce(attempts, lrcRed, track, isrc, spotifyTrackId,
-                            spotifyMatch, syncDataProviders, trackKey, requestGeneration, callback, log, lookups);
-                    LyricsResult fallback = lrcRedCandidate == null ? null
-                            : lrcRed.synced && lrcRedCandidate.synced != null ? lrcRedCandidate.synced
-                            : lrcRed.plain ? lrcRedCandidate.plain : null;
-                    if (fallback != null) {
-                        log.write("provider selected: lrcred / type=" + (fallback == lrcRedCandidate.synced ? "synced" : "plain")
-                                + " / word timing will be generated");
-                        return fallback.withSelection(
-                                LyricsProviderSettings.PROVIDER_LRC_RED,
-                                settings.cacheKeyForProvider(LyricsProviderSettings.PROVIDER_LRC_RED)
-                        );
-                    }
-                }
                 LyricsProviderSettings.ProviderConfig config = attempt.config;
                 ProviderCandidate candidate = loadProviderOnce(
                         attempts,
@@ -1109,8 +1089,9 @@ final class LyricsRepository {
     }
 
     private ProviderCandidate candidateFromResult(LyricsResult result) {
-        LyricsResult karaoke = result.karaoke ? result : null;
-        LyricsResult synced = hasTimedLyrics(result.lines) ? asLineSynced(result) : null;
+        List<LyricsLine> timed = LyricsLine.timedPlaybackLines(result.lines);
+        LyricsResult karaoke = result.karaoke && !timed.isEmpty() ? result.withLines(timed) : null;
+        LyricsResult synced = asLineSynced(result, timed);
         LyricsResult plain = asPlain(result);
         return new ProviderCandidate(karaoke, synced, plain);
     }
@@ -1155,8 +1136,8 @@ final class LyricsRepository {
             } else if (LyricsProviderSettings.PROVIDER_LRC_RED.equals(providerId)) {
                 LrcRedLyricsProvider.Fetched fetched = LrcRedLyricsProvider.fetch(track, isrc, spotifyTrackId, log::write);
                 if (fetched != null) {
-                    wordSync.rememberRecording(trackKey, fetched.recordIsrc);
                     result = fetched.result;
+                    wordSync.rememberRecording(trackKey, LyricsTimingUpgrade.hasLineTiming(result) ? fetched.recordIsrc : "");
                 }
             }
             return result == null || result.lines.isEmpty() ? null : candidateFromResult(result);
@@ -1180,7 +1161,9 @@ final class LyricsRepository {
         return new LrcRedWordSync(new LrcRedWordSync.Host() {
             @Override
             public boolean enabled(String trackKey) {
-                return lyricsProviderSettings.snapshotForTrack(trackKey).automaticWordSyncFallback();
+                LyricsProviderSettings.Snapshot settings = lyricsProviderSettings.snapshotForTrack(trackKey);
+                return settings.automaticWordSyncFallback()
+                        && settings.config(LyricsProviderSettings.PROVIDER_LRC_RED).synced;
             }
 
             @Override
@@ -1211,10 +1194,10 @@ final class LyricsRepository {
         return candidate.plain;
     }
 
-    private LyricsResult asLineSynced(LyricsResult source) {
+    private LyricsResult asLineSynced(LyricsResult source, List<LyricsLine> timed) {
+        if (timed.isEmpty()) return null;
         List<LyricsLine> lines = new ArrayList<>();
-        for (LyricsLine line : source.lines) {
-            if (!line.isTimed()) continue;
+        for (LyricsLine line : timed) {
             lines.add(new LyricsLine(
                     line.startTimeMs,
                     line.endTimeMs,
@@ -1231,7 +1214,6 @@ final class LyricsRepository {
                     line.sourceText
             ));
         }
-        if (lines.isEmpty()) return null;
         return new LyricsResult(lines, providerBaseLabel(source.providerLabel) + " synced", source.detail,
                 false, source.isrc, source.spotifyTrackId, source.contributors);
     }
@@ -1256,11 +1238,6 @@ final class LyricsRepository {
             }
         }
         return value;
-    }
-
-    private boolean hasTimedLyrics(List<LyricsLine> lines) {
-        for (LyricsLine line : lines) if (line.isTimed()) return true;
-        return false;
     }
 
     private Set<String> availableSyncDataProviders(String isrc, LogSink log) {

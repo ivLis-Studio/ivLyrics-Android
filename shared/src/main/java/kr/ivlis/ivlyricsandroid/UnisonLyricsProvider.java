@@ -243,6 +243,7 @@ final class UnisonLyricsProvider {
                 new InputSource(new StringReader(declareMissingNamespaces(ttml)))
         );
 
+        boolean plain = "none".equalsIgnoreCase(attribute(document.getDocumentElement(), "timing").trim());
         Map<String, Integer> agentOrder = new LinkedHashMap<>();
         List<Element> agentElements = elementsByLocalName(document, "agent");
         for (Element agent : agentElements) {
@@ -252,25 +253,41 @@ final class UnisonLyricsProvider {
             }
         }
 
-        List<ParsedLine> parsedLines = new ArrayList<>();
+        List<LyricsLine> lines = new ArrayList<>();
+        boolean karaoke = false;
+        boolean synced = false;
         List<Element> paragraphs = elementsByLocalName(document, "p");
         for (int lineIndex = 0; lineIndex < paragraphs.size(); lineIndex++) {
             Element paragraph = paragraphs.get(lineIndex);
-            Long parsedStart = parseTimeMs(attribute(paragraph, "begin"));
-            long startTime = parsedStart == null ? 0L : parsedStart;
-            Long explicitEnd = parseTimeMs(attribute(paragraph, "end"));
-            Long paragraphDuration = parseTimeMs(attribute(paragraph, "dur"));
-            long endTime = explicitEnd != null
-                    ? explicitEnd
-                    : (paragraphDuration != null ? startTime + paragraphDuration : startTime + 2500L);
+            String lineAgent = attribute(paragraph, "agent");
+            addAgentIfNeeded(agentOrder, lineAgent);
+            SpeakerPresentation lineSpeaker = speakerPresentation(lineAgent, agentOrder);
+            Long parsedStart = plain ? null : parseTimeMs(attribute(paragraph, "begin"));
+            Long spanEnd = null;
+            if (!plain && parsedStart == null) {
+                for (Element span : elementsByLocalName(paragraph.getElementsByTagName("*"), "span")) {
+                    Long begin = parseTimeMs(attribute(span, "begin"));
+                    if (begin == null) continue;
+                    parsedStart = parsedStart == null ? begin : Math.min(parsedStart, begin);
+                    Long end = authoredEnd(span, begin);
+                    if (end != null) spanEnd = spanEnd == null ? end : Math.max(spanEnd, end);
+                }
+            }
+            if (parsedStart == null) {
+                String text = normalizeDisplayText(paragraph.getTextContent());
+                if (!text.isEmpty()) {
+                    lines.add(new LyricsLine(0L, 0L, text, Collections.emptyList(), lineSpeaker.speaker,
+                            lineSpeaker.color, lineSpeaker.fallback, "vocal", Collections.emptyList()));
+                }
+                continue;
+            }
+            long startTime = parsedStart;
+            Long explicitEnd = authoredEnd(paragraph, startTime);
+            long endTime = explicitEnd != null ? explicitEnd : (spanEnd != null ? spanEnd : startTime + 2500L);
             String lineKey = firstNonEmpty(attribute(paragraph, "key"), attribute(paragraph, "id"));
             if (lineKey.isEmpty()) {
                 lineKey = "line-" + (lineIndex + 1);
             }
-            String lineAgent = attribute(paragraph, "agent");
-            addAgentIfNeeded(agentOrder, lineAgent);
-            SpeakerPresentation lineSpeaker = speakerPresentation(lineAgent, agentOrder);
-
             TimedPart lead = parseTimedNodes(paragraph.getChildNodes(), startTime, endTime, true);
             List<LyricsLine.VocalPart> backgrounds = new ArrayList<>();
             for (Element child : childElements(paragraph.getChildNodes())) {
@@ -280,13 +297,16 @@ final class UnisonLyricsProvider {
                 String backgroundAgent = firstNonEmpty(attribute(child, "agent"), lineAgent);
                 addAgentIfNeeded(agentOrder, backgroundAgent);
                 Long parsedBackgroundStart = parseTimeMs(attribute(child, "begin"));
-                Long parsedBackgroundEnd = parseTimeMs(attribute(child, "end"));
-                TimedPart parsedBackground = stripBackgroundParentheses(parseTimedNodes(
-                        child.getChildNodes(),
-                        parsedBackgroundStart == null ? startTime : parsedBackgroundStart,
-                        parsedBackgroundEnd == null ? endTime : parsedBackgroundEnd,
-                        false
-                ));
+                long backgroundStart = parsedBackgroundStart == null ? startTime : parsedBackgroundStart;
+                Long parsedBackgroundEnd = authoredEnd(child, backgroundStart);
+                long backgroundEnd = parsedBackgroundEnd == null ? endTime : parsedBackgroundEnd;
+                TimedPart background = parseTimedNodes(child.getChildNodes(), backgroundStart, backgroundEnd, false);
+                if (background.syllables.isEmpty() && (parsedBackgroundStart != null || parsedBackgroundEnd != null)) {
+                    background = new TimedPart(background.text, Collections.singletonList(
+                            new LyricsLine.Syllable(background.text, backgroundStart, backgroundEnd)
+                    ), true);
+                }
+                TimedPart parsedBackground = stripBackgroundParentheses(background);
                 LyricsLine.VocalPart part = createVocalPart(
                         lineKey + "-background-" + (backgrounds.size() + 1),
                         "background",
@@ -373,48 +393,31 @@ final class UnisonLyricsProvider {
                 hasWordTiming = false;
             }
 
-            parsedLines.add(new ParsedLine(
-                    lineIndex,
-                    lineKey,
-                    lineAgent,
-                    resolvedStart,
-                    resolvedEnd,
-                    displayText,
-                    lineSyllables,
-                    lineSpeaker,
-                    vocalParts,
-                    hasWordTiming
-            ));
+            synced = true;
+            karaoke |= hasWordTiming;
+            lines.add(new LyricsLine(resolvedStart, resolvedEnd, displayText, lineSyllables,
+                    lineSpeaker.speaker, lineSpeaker.color, lineSpeaker.fallback, "vocal", vocalParts));
         }
 
-        parsedLines.sort((left, right) -> Long.compare(left.startTimeMs, right.startTimeMs));
-        boolean karaoke = false;
-        for (ParsedLine line : parsedLines) {
-            karaoke = karaoke || line.hasWordTiming;
+        for (int index = 0; index < lines.size(); index++) {
+            LyricsLine line = lines.get(index);
+            if (!line.isTimed() || !line.syllables.isEmpty() || !line.vocalParts.isEmpty() || !karaoke) continue;
+            lines.set(index, new LyricsLine(line.startTimeMs, line.endTimeMs, line.text,
+                    Collections.singletonList(new LyricsLine.Syllable(line.text, line.startTimeMs, line.endTimeMs)),
+                    line.speaker, line.speakerColor, line.speakerFallback, line.kind, line.vocalParts));
         }
-        List<LyricsLine> lines = new ArrayList<>();
-        for (ParsedLine line : parsedLines) {
-            List<LyricsLine.Syllable> syllables = line.syllables;
-            if (karaoke && syllables.isEmpty() && line.vocalParts.isEmpty()) {
-                syllables = Collections.singletonList(new LyricsLine.Syllable(
-                        line.text, line.startTimeMs, line.endTimeMs
-                ));
-            }
-            LyricsLine outputLine = new LyricsLine(
-                    line.startTimeMs,
-                    line.endTimeMs,
-                    line.text,
-                    karaoke ? syllables : Collections.emptyList(),
-                    line.speaker.speaker,
-                    line.speaker.color,
-                    line.speaker.fallback,
-                    "vocal",
-                    karaoke ? line.vocalParts : Collections.emptyList()
-            );
-            lines.add(outputLine);
+        // Keep source order for plain display when the document mixes timed and untimed rows.
+        if (synced && lines.stream().allMatch(LyricsLine::isTimed)) {
+            lines.sort((left, right) -> Long.compare(left.startTimeMs, right.startTimeMs));
         }
-        // Each TTML paragraph remains a source row; only its explicit x-bg parts are grouped.
-        return new ParsedLyrics(lines, karaoke, !lines.isEmpty());
+        return new ParsedLyrics(lines, karaoke, synced);
+    }
+
+    private static Long authoredEnd(Element element, long start) {
+        Long end = parseTimeMs(attribute(element, "end"));
+        if (end != null) return end;
+        Long duration = parseTimeMs(attribute(element, "dur"));
+        return duration == null || duration > Long.MAX_VALUE - start ? null : start + duration;
     }
 
     private static TimedPart parseTimedNodes(
@@ -455,12 +458,9 @@ final class UnisonLyricsProvider {
             }
 
             Long elementStart = parseTimeMs(attribute(element, "begin"));
-            Long explicitEnd = parseTimeMs(attribute(element, "end"));
-            Long duration = parseTimeMs(attribute(element, "dur"));
             long start = elementStart == null ? state.fallbackStart : elementStart;
-            long end = explicitEnd != null
-                    ? explicitEnd
-                    : (duration != null ? start + duration : state.fallbackEnd);
+            Long authoredEnd = authoredEnd(element, start);
+            long end = authoredEnd == null ? state.fallbackEnd : authoredEnd;
             if (!childElements(element.getChildNodes()).isEmpty()) {
                 TimedPart nested = parseTimedNodes(element.getChildNodes(), start, end, excludeBackground);
                 state.text.append(nested.text);
@@ -468,7 +468,7 @@ final class UnisonLyricsProvider {
                 state.hasTimedText = state.hasTimedText || nested.hasTimedText;
                 continue;
             }
-            boolean hasExplicitTiming = elementStart != null || explicitEnd != null || duration != null;
+            boolean hasExplicitTiming = elementStart != null || authoredEnd != null;
             appendText(state, element.getTextContent(), start, end, hasExplicitTiming);
         }
 
@@ -615,7 +615,7 @@ final class UnisonLyricsProvider {
                 double multiplier = "h".equals(unit)
                         ? 3_600_000.0
                         : ("m".equals(unit) ? 60_000.0 : ("s".equals(unit) ? 1000.0 : 1.0));
-                return Math.round(amount * multiplier);
+                return validTimeMs(amount * multiplier);
             } catch (NumberFormatException ignored) {
                 return null;
             }
@@ -635,10 +635,15 @@ final class UnisonLyricsProvider {
             } else {
                 seconds = Double.parseDouble(parts[0]);
             }
-            return Math.round(seconds * 1000.0);
+            return validTimeMs(seconds * 1000.0);
         } catch (NumberFormatException ignored) {
             return null;
         }
+    }
+
+    private static Long validTimeMs(double millis) {
+        return Double.isFinite(millis) && millis >= 0 && millis < Long.MAX_VALUE - 2500L
+                ? Math.round(millis) : null;
     }
 
     private static long parseLrcTimestamp(String minutes, String seconds, String fraction) {
@@ -720,8 +725,11 @@ final class UnisonLyricsProvider {
     }
 
     private static List<Element> elementsByLocalName(Document document, String name) {
+        return elementsByLocalName(document.getElementsByTagName("*"), name);
+    }
+
+    private static List<Element> elementsByLocalName(NodeList elements, String name) {
         List<Element> result = new ArrayList<>();
-        NodeList elements = document.getElementsByTagName("*");
         for (int index = 0; index < elements.getLength(); index++) {
             Node node = elements.item(index);
             if (node instanceof Element && name.equals(localName(node))) {
@@ -1006,43 +1014,6 @@ final class UnisonLyricsProvider {
             this.text = text == null ? "" : text;
             this.syllables = syllables == null ? Collections.emptyList() : syllables;
             this.hasTimedText = hasTimedText;
-        }
-    }
-
-    private static final class ParsedLine {
-        final int sourceIndex;
-        final String lineKey;
-        final String laneKey;
-        final long startTimeMs;
-        final long endTimeMs;
-        final String text;
-        final List<LyricsLine.Syllable> syllables;
-        final SpeakerPresentation speaker;
-        final List<LyricsLine.VocalPart> vocalParts;
-        final boolean hasWordTiming;
-
-        ParsedLine(
-                int sourceIndex,
-                String lineKey,
-                String laneKey,
-                long startTimeMs,
-                long endTimeMs,
-                String text,
-                List<LyricsLine.Syllable> syllables,
-                SpeakerPresentation speaker,
-                List<LyricsLine.VocalPart> vocalParts,
-                boolean hasWordTiming
-        ) {
-            this.sourceIndex = sourceIndex;
-            this.lineKey = lineKey;
-            this.laneKey = laneKey;
-            this.startTimeMs = startTimeMs;
-            this.endTimeMs = endTimeMs;
-            this.text = text;
-            this.syllables = syllables;
-            this.speaker = speaker;
-            this.vocalParts = vocalParts;
-            this.hasWordTiming = hasWordTiming;
         }
     }
 

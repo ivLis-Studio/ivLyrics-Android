@@ -122,6 +122,21 @@ final class LyricsLine {
         return startTimeMs > 0 || endTimeMs > startTimeMs;
     }
 
+    /** Mixed TTML retains source order for plain text. Only playback needs a sorted, timed view. */
+    static List<LyricsLine> timedPlaybackLines(List<LyricsLine> lines) {
+        long previous = Long.MIN_VALUE;
+        for (LyricsLine line : lines) {
+            if (!line.isTimed() || line.startTimeMs < previous) {
+                List<LyricsLine> timed = new ArrayList<>();
+                for (LyricsLine row : lines) if (row.isTimed()) timed.add(row);
+                timed.sort((left, right) -> Long.compare(left.startTimeMs, right.startTimeMs));
+                return timed;
+            }
+            previous = line.startTimeMs;
+        }
+        return lines;
+    }
+
     /** The text that community sync offsets and fingerprints refer to. */
     String syncSourceText() {
         return sourceText.isEmpty() ? text : sourceText;

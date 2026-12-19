@@ -15,10 +15,11 @@ final class LyricsTimingUpgrade {
 
     /** The word-timed replacement for a line-timed lrc.red result, or null if it does not apply. */
     static LyricsResult upgradedBase(LyricsResult base, List<LyricsLine> timedLines) {
+        if (!canUpgrade(base)) return null;
         // Generated timing never passes the repository's fold, so each job folds its
         // lines here to match the displayed rows.
         timedLines = LyricRadicals.foldLines(timedLines, false);
-        if (!canUpgrade(base) || timedLines == null || timedLines.size() != base.lines.size()
+        if (timedLines == null || timedLines.size() != base.lines.size()
                 || !LrcRedLyricsProvider.sameLineTexts(base.lines, timedLines)) {
             return null;
         }
@@ -41,8 +42,13 @@ final class LyricsTimingUpgrade {
 
     /** Whether a displayed base may receive generated lrc.red word timing. */
     static boolean canUpgrade(LyricsResult base) {
-        return base != null && !base.karaoke && !base.loading && !base.lines.isEmpty()
-                && LyricsProviderSettings.PROVIDER_LRC_RED.equals(base.providerId);
+        return base != null && !base.loading && !"manual".equals(base.selectionPolicyKey)
+                && LyricsProviderSettings.PROVIDER_LRC_RED.equals(base.providerId)
+                && hasLineTiming(base);
+    }
+
+    static boolean hasLineTiming(LyricsResult result) {
+        return !result.karaoke && result.lines.stream().anyMatch(LyricsLine::isTimed);
     }
 
     /** True when an upgraded base replaces exactly this line-timed base. */

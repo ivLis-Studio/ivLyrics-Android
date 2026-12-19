@@ -6,6 +6,7 @@ import org.json.JSONObject;
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.net.HttpURLConnection;
+import java.net.SocketTimeoutException;
 import java.net.URI;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
@@ -14,6 +15,8 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
+import java.util.concurrent.CancellationException;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -31,6 +34,8 @@ final class LrcRedLyricsProvider {
     private static final String CLIENT_ID = "ivLyrics-Android (+https://github.com/ivLis-Studio/ivLyrics-Android; mailto:me@ivl.is)";
     private static final int REQUEST_TIMEOUT_MS = 15_000;
     static final int WORD_SYNC_TIMEOUT_MS = 75_000;
+    private static final long DEFAULT_COOLDOWN_MS = 10L * 60L * 1000L;
+    private static final AtomicLong unavailableUntilMs = new AtomicLong();
     private static final Pattern ISRC_PATTERN = Pattern.compile("^[A-Z]{2}[A-Z0-9]{3}\\d{7}$");
     private static final Pattern ENHANCED_LRC_TAG = Pattern.compile("<(?:\\d{1,3}:)?\\d{1,2}:\\d{1,2}(?:[.:]\\d{1,3})?>");
     private static final Pattern TITLE_DECORATION = Pattern.compile("\\s*[(\\[][^)\\]]*[)\\]]");
@@ -96,8 +101,8 @@ final class LrcRedLyricsProvider {
                     recordIsrc = firstNonEmpty(normalizeIsrc(record.optString("isrc", "")), resolvedIsrc);
                     logger.write("lrc.red: ISRC match " + recordIsrc);
                 }
-            } catch (java.util.concurrent.CancellationException cancelled) {
-                throw cancelled;
+            } catch (CancellationException | SocketTimeoutException | HttpStatusException stop) {
+                throw stop;
             } catch (Exception error) {
                 logger.write("lrc.red: ISRC lookup failed, searching instead: " + error.getMessage());
             }
@@ -111,8 +116,8 @@ final class LrcRedLyricsProvider {
                     HttpResult response = get(API_BASE + "/search.json?q=" + urlEncode(query));
                     JSONObject body = response.ok() ? parseObject(response.body) : null;
                     hits = body == null ? null : body.optJSONArray("hits");
-                } catch (java.util.concurrent.CancellationException cancelled) {
-                    throw cancelled;
+                } catch (CancellationException | SocketTimeoutException | HttpStatusException stop) {
+                    throw stop;
                 } catch (Exception ignored) {
                     hits = null;
                 }
@@ -142,8 +147,8 @@ final class LrcRedLyricsProvider {
             if (!ttml.ok()) throw new IllegalStateException("TTML fetch failed (" + ttml.status + ")");
             parsed = UnisonLyricsProvider.parseTtmlLyrics(ttml.body, track.durationMs);
             if (parsed.lines.isEmpty()) parsed = null;
-        } catch (java.util.concurrent.CancellationException cancelled) {
-            throw cancelled;
+        } catch (CancellationException | SocketTimeoutException | HttpStatusException stop) {
+            throw stop;
         } catch (Exception ttmlError) {
             logger.write("lrc.red: TTML unavailable, trying LRC: " + ttmlError.getMessage());
         }
@@ -154,8 +159,8 @@ final class LrcRedLyricsProvider {
                     parsed = UnisonLyricsProvider.parseLrcLyrics(stripEnhancedLrcTags(lrc.body), track.durationMs);
                     if (parsed.lines.isEmpty()) parsed = null;
                 }
-            } catch (java.util.concurrent.CancellationException cancelled) {
-                throw cancelled;
+            } catch (CancellationException | SocketTimeoutException | HttpStatusException stop) {
+                throw stop;
             } catch (Exception lrcError) {
                 logger.write("lrc.red: LRC unavailable: " + lrcError.getMessage());
             }
@@ -184,6 +189,7 @@ final class LrcRedLyricsProvider {
     static List<LyricsLine> requestWordSync(String recordIsrc) throws Exception {
         String isrc = normalizeIsrc(recordIsrc);
         if (isrc.isEmpty()) throw new IllegalArgumentException("Missing lrc.red recording");
+        checkCooldown();
         HttpURLConnection connection = (HttpURLConnection) URI.create(API_BASE + "/s/" + urlEncode(isrc) + "/sync")
                 .toURL().openConnection();
         try {
@@ -197,6 +203,7 @@ final class LrcRedLyricsProvider {
             connection.setRequestProperty("User-Agent", "ivLyrics-Android");
             connection.getOutputStream().close();
             int status = connection.getResponseCode();
+            checkOverload(connection, status);
             if (status < 200 || status >= 300) {
                 long retryAfter = parseRetryAfterMs(connection.getHeaderField("Retry-After"));
                 throw new HttpStatusException("Word sync failed (" + status + ")", status, retryAfter);
@@ -415,7 +422,8 @@ final class LrcRedLyricsProvider {
     static long parseRetryAfterMs(String value) {
         if (value == null || value.trim().isEmpty()) return 0L;
         try {
-            return Math.max(0L, Math.round(Double.parseDouble(value.trim()) * 1000.0));
+            double millis = Double.parseDouble(value.trim()) * 1000.0;
+            return Double.isFinite(millis) && millis < Long.MAX_VALUE ? Math.max(0L, Math.round(millis)) : 0L;
         } catch (NumberFormatException notSeconds) {
             try {
                 long at = java.time.ZonedDateTime.parse(value.trim(), java.time.format.DateTimeFormatter.RFC_1123_DATE_TIME)
@@ -427,18 +435,40 @@ final class LrcRedLyricsProvider {
         }
     }
 
+    static boolean isCoolingDown() {
+        return System.currentTimeMillis() < unavailableUntilMs.get();
+    }
+
+    private static void checkCooldown() throws HttpStatusException {
+        long remaining = unavailableUntilMs.get() - System.currentTimeMillis();
+        if (remaining > 0) throw new HttpStatusException("lrc.red server cooling down", 503, remaining);
+    }
+
+    private static void checkOverload(HttpURLConnection connection, int status) throws HttpStatusException {
+        if (status != 429 && status != 503) return;
+        long retryAfter = parseRetryAfterMs(connection.getHeaderField("Retry-After"));
+        long delay = retryAfter > 0 ? retryAfter : DEFAULT_COOLDOWN_MS;
+        long now = System.currentTimeMillis();
+        unavailableUntilMs.accumulateAndGet(now + Math.min(delay, Long.MAX_VALUE - now), Math::max);
+        throw new HttpStatusException("lrc.red server unavailable (" + status + ")", status, retryAfter);
+    }
+
     private static HttpResult get(String endpoint) throws Exception {
         RequestCancellation.check();
+        checkCooldown();
         HttpURLConnection connection = (HttpURLConnection) URI.create(endpoint).toURL().openConnection();
         try (RequestCancellation.AutoCloseableConnection registration = RequestCancellation.register(connection)) {
             connection.setConnectTimeout(REQUEST_TIMEOUT_MS);
             connection.setReadTimeout(REQUEST_TIMEOUT_MS);
             connection.setRequestMethod("GET");
+            // A recording can gain word timing after the app cached line lyrics.
+            connection.setUseCaches(false);
             connection.setRequestProperty("Accept", "application/json, application/ttml+xml, text/plain, */*");
             connection.setRequestProperty("X-Client-ID", CLIENT_ID);
             connection.setRequestProperty("User-Agent", "ivLyrics-Android");
             try {
                 int status = connection.getResponseCode();
+                checkOverload(connection, status);
                 InputStream stream = status >= 200 && status < 300 ? connection.getInputStream() : connection.getErrorStream();
                 return new HttpResult(status, stream == null ? "" : readBody(stream));
             } finally {

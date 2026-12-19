@@ -35,7 +35,7 @@ import java.util.regex.Pattern;
 /** Connects to public lyrics servers on GitHub. */
 final class OpenLyricsProvider {
     static final String PROJECT_URL = decode("aHR0cHM6Ly9naXRodWIuY29tL2l2TGlzLVN0dWRpby9pdkx5cmljcw==");
-    static final String TEXT_CACHE_REVISION = "open-lyrics-v2";
+    static final String TEXT_CACHE_REVISION = "open-lyrics-v3";
     private static final String AGGREGATE_ONE_URL = decode("aHR0cHM6Ly9hcGkubGlyaXFvLWFsZmFycml6aS5teS5pZC92MS9seXJpY3M=");
     private static final String AGGREGATE_TWO_URL = decode("aHR0cHM6Ly9hcGkubHJjbXV4LmRldi9nZXQ=");
 
@@ -1283,8 +1283,9 @@ final class OpenLyricsProvider {
             String spotifyTrackId
     ) {
         if (parsed == null || parsed.lines.isEmpty()) return null;
-        List<LyricsLine> karaoke = parsed.karaoke ? parsed.lines : null;
-        List<LyricsLine> synced = parsed.synced ? toSyncedLines(parsed.lines) : null;
+        List<LyricsLine> timed = LyricsLine.timedPlaybackLines(parsed.lines);
+        List<LyricsLine> karaoke = parsed.karaoke ? timed : null;
+        List<LyricsLine> synced = parsed.synced ? toSyncedLines(timed) : null;
         List<LyricsLine> plain = toPlainLines(parsed.lines);
         return buildVariants(karaoke, synced, plain, isrc, spotifyTrackId);
     }

@@ -383,9 +383,8 @@ final class LyricsProviderSettings {
         }
 
         /**
-         * After every enabled source lacks karaoke timing, lrc.red's own text is preferred while
-         * it generates word timing. This needs its karaoke type and is never used for a source
-         * the user chose for one track, which does not mean the others were searched.
+         * Automatic word timing checks every enabled source for karaoke timing first.
+         * An explicit source choice for one track bypasses this automatic selection.
          */
         boolean automaticWordSyncFallback() {
             ProviderConfig config = config(PROVIDER_LRC_RED);
@@ -422,6 +421,10 @@ final class LyricsProviderSettings {
 
         String cacheKeyForProvider(String providerId) {
             String base = cacheKey();
+            // Older lrc.red entries may contain fabricated timing or bypass the synced phase.
+            if (PROVIDER_LRC_RED.equals(normalizeProviderId(providerId))) {
+                base += "|lrcred-timing:2";
+            }
             if (PROVIDER_OPEN_LYRICS.equals(normalizeProviderId(providerId))) {
                 return base + "|open-lyrics-text:" + OpenLyricsProvider.TEXT_CACHE_REVISION;
             }

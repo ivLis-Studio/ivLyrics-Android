@@ -1,8 +1,25 @@
 package kr.ivlis.ivlyricsandroid;
 
 import android.content.SharedPreferences;
-import java.lang.reflect.*;
+import android.os.Handler;
+import android.os.Looper;
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.lang.reflect.Field;
+import java.lang.reflect.Proxy;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.net.URLStreamHandler;
+import java.nio.charset.StandardCharsets;
+import java.time.ZoneOffset;
+import java.time.ZonedDateTime;
+import java.time.format.DateTimeFormatter;
 import java.util.*;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
 import org.json.JSONObject;
 
 /** Production lrc.red parsing/matching, provider order and timing carry-over with synthetic data. */
@@ -67,8 +84,197 @@ public final class LrcRedRegression {
         return ids;
     }
 
+    static UnisonLyricsProvider.ParsedLyrics ttml(String attrs, String rows) throws Exception {
+        return UnisonLyricsProvider.parseTtmlLyrics("<tt " + attrs + "><body><div>" + rows + "</div></body></tt>", 20_000);
+    }
+
+    static void checkTtml() throws Exception {
+        for (String attrs : List.of("timing='None'", "itunes:timing=' noNE '")) {
+            var plain = ttml(attrs, "<p begin='0s'>First</p><p><span begin='10s'>Second</span></p>");
+            check(!plain.synced && !plain.karaoke && plain.lines.size() == 2
+                    && plain.lines.stream().noneMatch(LyricsLine::isTimed), "timing=None overrides authored timestamps");
+        }
+        var plain = ttml("", "<p dur='2s'>First</p><p begin='NaN'>Second</p>");
+        check(!plain.synced && !plain.karaoke && plain.lines.size() == 2
+                && plain.lines.stream().noneMatch(LyricsLine::isTimed), "missing or invalid begin does not imply zero");
+
+        var mixed = ttml("", """
+                <p ttm:agent='one'><span><span begin='5s' dur='0.5s'>He</span><span begin='5.5s' end='6s'>llo</span></span>
+                <span ttm:role='x-bg' ttm:agent='two' begin='6s' dur='1s'>(echo)</span></p>
+                <p>Untimed row</p>
+                <p><span begin='10s' end='11s'>Next</span></p>
+                <p begin='0s' dur='1s'>Start</p>
+                """);
+        check(mixed.synced && mixed.karaoke && mixed.lines.size() == 4 && mixed.lines.get(1).text.equals("Untimed row"),
+                "mixed TTML keeps plain source rows");
+        List<LyricsLine> playback = LyricsLine.timedPlaybackLines(mixed.lines);
+        check(playback.stream().map(line -> line.startTimeMs).toList().equals(List.of(0L, 5000L, 10000L)),
+                "playback skips untimed rows and keeps explicit zero and inferred starts");
+        check(playback.stream().map(line -> line.endTimeMs).toList().equals(List.of(1000L, 7000L, 11000L)),
+                "descendant end and dur bound playback");
+        List<LyricsLine.VocalPart> vocals = playback.get(1).vocalParts;
+        check(vocals.size() == 2 && vocals.get(0).speaker.equals("NORMAL") && vocals.get(1).speaker.equals("CUSTOM")
+                && vocals.get(1).text.equals("echo") && vocals.get(1).endTimeMs == 7000L, "background and speakers survive inference");
+        check(vocals.get(0).syllables.size() == 2 && vocals.get(0).syllables.get(1).startTimeMs == 5500L,
+                "authored character timing survives inference");
+        var open = OpenLyricsProvider.parsePayloadVariants(new JSONObject().put("ttmlContent",
+                "<tt><body><p><span begin='5s' end='6s'>Next</span></p><p>Untimed</p>"
+                + "<p begin='0s' dur='1s'>Start</p></body></tt>"), 20_000, "", "", "Song", "Artist");
+        for (var result : List.of(open.karaoke, open.synced)) {
+            check(result.lines.stream().map(row -> row.text).toList().equals(List.of("Start", "Next")),
+                    "Open Lyrics timed views only contain chronological playback rows");
+        }
+        check(open.plain.lines.stream().map(row -> row.text).toList().equals(List.of("Next", "Untimed", "Start")),
+                "Open Lyrics plain view keeps all source rows");
+    }
+
+    record Response(int status, String body, String retryAfter) {
+        Response(int status, String body) { this(status, body, null); }
+    }
+
+    static void checkReadsAndReload(String isrc, LyricsResult lineTimed) throws Exception {
+        Deque<Response> responses = new ArrayDeque<>();
+        List<String> requests = new ArrayList<>();
+        URL.setURLStreamHandlerFactory(protocol -> !"https".equals(protocol) ? null : new URLStreamHandler() {
+            @Override protected HttpURLConnection openConnection(URL url) {
+                if (!url.getHost().equals("lrc.red")) throw new AssertionError(url);
+                return new HttpURLConnection(url) {
+                    @Override public int getResponseCode() throws java.net.SocketTimeoutException {
+                        requests.add(getRequestMethod() + " " + url.getPath());
+                        if (getRequestMethod().equals("GET") && getUseCaches()) throw new AssertionError("stale HTTP cache");
+                        response = responses.removeFirst();
+                        if (response.status() == -1) throw new java.net.SocketTimeoutException("stalled");
+                        return response.status();
+                    }
+                    private Response response;
+                    @Override public String getHeaderField(String name) { return response.retryAfter(); }
+                    @Override public InputStream getInputStream() {
+                        return new ByteArrayInputStream(response.body().getBytes(StandardCharsets.UTF_8));
+                    }
+                    @Override public OutputStream getOutputStream() { return new ByteArrayOutputStream(); }
+                    @Override public void connect() {}
+                    @Override public void disconnect() {}
+                    @Override public boolean usingProxy() { return false; }
+                };
+            }
+        });
+
+        TrackSnapshot track = new TrackSnapshot("Song", "Artist", "", "", "", isrc, 200_000,
+                0, 1, 1, false, null, "");
+        String record = "/s/" + isrc;
+        String recordJson = new JSONObject().put("isrc", isrc).toString();
+        String hits = "{\"hits\":[{\"isrc\":\"" + isrc + "\",\"title\":\"Song\",\"artist\":\"Artist\",\"duration\":200}]}";
+        Field deadlineField = LrcRedLyricsProvider.class.getDeclaredField("unavailableUntilMs");
+        deadlineField.setAccessible(true);
+        AtomicLong deadline = (AtomicLong) deadlineField.get(null);
+
+        // Overload at lookup, search, TTML or LRC must stop the entire provider attempt.
+        for (int stage = 0; stage < 4; stage++) {
+            requests.clear();
+            if (stage == 1) responses.add(new Response(404, ""));
+            if (stage >= 2) responses.add(new Response(200, recordJson));
+            if (stage == 3) responses.add(new Response(404, ""));
+            int status = stage % 2 == 0 ? 429 : 503;
+            responses.add(new Response(status, "", "60"));
+            List<String> expected = switch (stage) {
+                case 0 -> List.of("GET " + record + ".json");
+                case 1 -> List.of("GET " + record + ".json", "GET /search.json");
+                case 2 -> List.of("GET " + record + ".json", "GET " + record + ".ttml");
+                default -> List.of("GET " + record + ".json", "GET " + record + ".ttml", "GET " + record + ".lrc");
+            };
+            try {
+                LrcRedLyricsProvider.fetch(track, isrc, "", ignored -> {});
+                throw new AssertionError("read should report overload");
+            } catch (LrcRedLyricsProvider.HttpStatusException error) {
+                check(error.status == status && error.retryAfterMs == 60_000L && requests.equals(expected),
+                        "overload stops read stage " + stage);
+            }
+            try {
+                LrcRedLyricsProvider.fetch(track, isrc, "", ignored -> {});
+                throw new AssertionError("next read should respect cooldown");
+            } catch (LrcRedLyricsProvider.HttpStatusException error) {
+                check(requests.equals(expected), "cooldown blocks further reads");
+            }
+            try {
+                LrcRedLyricsProvider.requestWordSync(isrc);
+                throw new AssertionError("sync should respect read cooldown");
+            } catch (LrcRedLyricsProvider.HttpStatusException error) {
+                check(requests.equals(expected), "read cooldown blocks /sync");
+            }
+            deadline.set(0);
+        }
+
+        requests.clear();
+        responses.addAll(List.of(new Response(200, recordJson), new Response(-1, "")));
+        try {
+            LrcRedLyricsProvider.fetch(track, isrc, "", ignored -> {});
+            throw new AssertionError("timeout should stop lookup");
+        } catch (java.net.SocketTimeoutException expected) {
+            check(requests.equals(List.of("GET " + record + ".json", "GET " + record + ".ttml")),
+                    "TTML timeout skips LRC");
+        }
+
+        requests.clear();
+        responses.addAll(List.of(new Response(404, ""), new Response(404, ""), new Response(200, hits),
+                new Response(404, ""), new Response(200, "[00:00.00]Bodies moving")));
+        var fallback = LrcRedLyricsProvider.fetch(track, isrc, "", ignored -> {});
+        check(fallback != null && LyricsTimingUpgrade.hasLineTiming(fallback.result) && requests.equals(List.of(
+                "GET " + record + ".json", "GET /search.json", "GET /search.json",
+                "GET " + record + ".ttml", "GET " + record + ".lrc")),
+                "404 still falls back to search variants and LRC, preserving a line at zero");
+
+        requests.clear();
+        responses.add(new Response(503, ""));
+        try {
+            LrcRedLyricsProvider.requestWordSync(isrc);
+            throw new AssertionError("sync overload should be reported");
+        } catch (LrcRedLyricsProvider.HttpStatusException error) {
+            check(error.status == 503 && LrcRedLyricsProvider.isCoolingDown(), "sync overload sets a default cooldown");
+        }
+        try {
+            LrcRedLyricsProvider.fetch(track, isrc, "", ignored -> {});
+            throw new AssertionError("reads should respect sync cooldown");
+        } catch (LrcRedLyricsProvider.HttpStatusException error) {
+            check(requests.equals(List.of("POST " + record + "/sync")), "sync cooldown blocks reads");
+        }
+        deadline.set(0);
+
+        // A reloaded line-timed base must recheck the record even if its ISRC is remembered.
+        List<String> logs = new ArrayList<>();
+        LrcRedWordSync worker = new LrcRedWordSync(new LrcRedWordSync.Host() {
+            public boolean enabled(String key) { return true; }
+            public void persist(String key, LyricsResult result) { throw new AssertionError("unexpected timing upgrade"); }
+            public void log(String key, LyricsRepository.Callback callback, String message) { logs.add(message); }
+        }, new Handler(Looper.getMainLooper()));
+        LyricsRepository.Callback callback = (LyricsRepository.Callback) Proxy.newProxyInstance(
+                LyricsRepository.Callback.class.getClassLoader(), new Class<?>[]{LyricsRepository.Callback.class},
+                (proxy, method, args) -> { throw new AssertionError(method.getName()); });
+        Field executorField = LrcRedWordSync.class.getDeclaredField("executor");
+        executorField.setAccessible(true);
+        ExecutorService executor = (ExecutorService) executorField.get(worker);
+        try {
+            requests.clear();
+            responses.addAll(List.of(new Response(200, recordJson), new Response(200,
+                    "<tt timing='None'><body><p>Bodies moving</p></body></tt>")));
+            worker.rememberRecording("plain", isrc);
+            worker.request(track, "plain", lineTimed.withLines(List.of(new LyricsLine(0, 0, "Bodies moving", List.of()))),
+                    callback, true);
+            executor.submit(() -> {}).get(5, TimeUnit.SECONDS);
+            check(requests.isEmpty(), "reloaded plain lyrics skip reads and /sync");
+            worker.rememberRecording("cached", isrc);
+            worker.request(track, "cached", lineTimed, callback, true);
+            executor.submit(() -> {}).get(5, TimeUnit.SECONDS);
+            Handler.drain();
+            check(requests.equals(List.of("GET " + record + ".json", "GET " + record + ".ttml"))
+                    && logs.stream().anyMatch(log -> log.contains("no line timing")), "fresh plain TTML never triggers /sync");
+        } finally {
+            worker.close();
+        }
+    }
+
     public static void main(String[] args) throws Exception {
         String isrc = "JPAAA2600001";
+        checkTtml();
         // Words carry the following whitespace; fragments join without inserted spaces.
         List<LyricsLine> spaced = LrcRedLyricsProvider.parseWordSyncResponse(payload(isrc, "word", "Bodies moving",
                 "[[{\"text\":\"Bod\",\"begin\":1,\"end\":1.2},{\"text\":\"ies\",\"begin\":1.2,\"end\":1.5}],[{\"text\":\"moving\",\"begin\":1.5,\"end\":2}]]"), isrc);
@@ -88,6 +294,11 @@ public final class LrcRedRegression {
                 "reversed timing is rejected");
         check(LrcRedLyricsProvider.stripEnhancedLrcTags("[00:01.00]<00:01.00>Hello <00:01.50>world").equals("[00:01.00]Hello world"), "enhanced LRC tags");
         check(LrcRedLyricsProvider.parseRetryAfterMs("60") == 60_000L, "Retry-After seconds");
+        check(LrcRedLyricsProvider.parseRetryAfterMs("Infinity") == 0L, "invalid Retry-After cannot disable the provider");
+
+        long dateDelay = LrcRedLyricsProvider.parseRetryAfterMs(
+                ZonedDateTime.now(ZoneOffset.UTC).plusSeconds(60).format(DateTimeFormatter.RFC_1123_DATE_TIME));
+        check(dateDelay > 58_000L && dateDelay <= 60_000L, "Retry-After HTTP date");
 
         // Matching accepts only the same song.
         check(LrcRedLyricsProvider.titleMatchScore("Song (Remastered 2011)", "Song") == 0.9, "version label ignored");
@@ -121,6 +332,18 @@ public final class LrcRedRegression {
         providerFirst.put("prefer_lyrics_type_over_provider_order", false);
         LyricsProviderSelectionPlan plan = LyricsProviderSelectionPlan.create(settings(providerFirst).snapshot(), Set.of());
         check(plan.attempts.get(0).type.equals("karaoke") && plan.attempts.get(1).type.equals("karaoke"), "fallback forces type-first attempts");
+        List<String> attemptKeys = plan.attempts.stream().map(LyricsProviderSelectionPlan.Attempt::key).toList();
+        int firstSynced = attemptKeys.indexOf("lrcred:synced");
+        check(firstSynced > 0 && attemptKeys.subList(0, firstSynced).stream().allMatch(key -> key.endsWith(":karaoke"))
+                && firstSynced < attemptKeys.indexOf("open-lyrics:synced")
+                && attemptKeys.indexOf("lrcred:plain") > attemptKeys.indexOf("open-lyrics:plain"),
+                "lrc.red preempts in the synced phase and follows normal plain order");
+        providerFirst.put("allow_lrcred_synced", false);
+        var syncedDisabled = settings(providerFirst).snapshot();
+        List<String> optedOut = LyricsProviderSelectionPlan.create(syncedDisabled, Set.of())
+                .attempts.stream().map(LyricsProviderSelectionPlan.Attempt::key).toList();
+        check(!optedOut.contains("lrcred:synced") && optedOut.indexOf("lrcred:plain") > optedOut.indexOf("open-lyrics:synced"),
+                "synced opt-out keeps lrc.red in the normal plain phase");
         providerFirst.put("enabled_lrcred", false);
         plan = LyricsProviderSelectionPlan.create(settings(providerFirst).snapshot(), Set.of());
         check(plan.attempts.get(1).type.equals("synced"), "provider-first order remains without lrc.red");
@@ -129,8 +352,22 @@ public final class LrcRedRegression {
         List<LyricsLine> base = List.of(new LyricsLine(1000, 3000, "Bodies moving", List.of()));
         LyricsResult lineTimed = new LyricsResult(base, "lrc.red synced", "attribution", false, isrc, "", List.of())
                 .withSelection("lrcred", "policy");
+        LyricsResult plain = lineTimed.withLines(List.of(new LyricsLine(0, 0, "Bodies moving", List.of())));
+        check(!LyricsTimingUpgrade.canUpgrade(plain) && LyricsTimingUpgrade.upgradedBase(plain, spaced) == null,
+                "plain cache cannot generate timing");
+        LyricsResult manual = lineTimed.withSelection("lrcred", "manual");
+        check(!LyricsTimingUpgrade.canUpgrade(manual) && LyricsRepository.isCachedResultReusable(manual, defaults),
+                "manual lyrics remain reusable and retain their timing");
+        LyricsResult staleTiming = lineTimed.withLines(List.of(new LyricsLine(0, 2500, "Bodies moving", List.of())))
+                .withSelection("lrcred", defaults.cacheKey());
+        check(!LyricsRepository.isCachedResultReusable(staleTiming, defaults)
+                && LyricsRepository.isCachedResultReusable(plain.withSelection("lrcred", defaults.cacheKeyForProvider("lrcred")), defaults),
+                "old automatic cache is expired, current plain cache remains eligible");
+        LyricsResult zeroStart = lineTimed.withLines(List.of(new LyricsLine(0, 1000, "Bodies moving", List.of())));
+        check(LyricsTimingUpgrade.canUpgrade(zeroStart), "real zero line timestamp can generate timing");
         LyricsResult upgraded = LyricsTimingUpgrade.upgradedBase(lineTimed, spaced);
         check(upgraded != null && upgraded.karaoke && upgraded.providerLabel.equals("lrc.red karaoke"), "upgrade produced");
+        check(!LyricsTimingUpgrade.canUpgrade(upgraded), "existing genuine word timing stays intact");
         check(upgraded.selectionPolicyKey.equals("policy") && upgraded.isrc.equals(isrc), "identity kept");
         check(LyricsTimingUpgrade.upgrades(lineTimed, upgraded), "upgrade matches its source");
         LyricsResult translated = new LyricsResult(List.of(base.get(0).withSupplements("pron", "translation", "")),
@@ -162,7 +399,8 @@ public final class LrcRedRegression {
                 "attribution", false, isrc, "", List.of()).withSelection("lrcred", "policy");
         check(LyricsTimingUpgrade.upgrades(olderCache, radicalUpgrade) && LyricsTimingUpgrade.upgrades(shownBase, radicalUpgrade),
                 "a cache entry saved before folding still takes the timing");
-        System.out.println("PASS " + checks + " checks: lrc.red word sync parsing, matching, default order, type-first fallback, timing carry-over");
+        checkReadsAndReload(isrc, lineTimed);
+        System.out.println("PASS " + checks + " checks: TTML, lrc.red matching, selection, timing upgrades and HTTP backoff");
     }
 }
 
