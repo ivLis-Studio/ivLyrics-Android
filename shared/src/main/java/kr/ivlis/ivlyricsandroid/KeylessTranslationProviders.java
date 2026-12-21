@@ -19,6 +19,7 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.function.Consumer;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -31,11 +32,14 @@ final class KeylessTranslationProviders {
 
     private static final int REQUEST_TIMEOUT_MS = 15_000;
     private static final int MAX_CHUNK_LINES = 40;
-    private static final Pattern PROTECTED_LINE_PATTERN = Pattern.compile(
-            "^\\s*(?:♪+|\\[[^\\]\\r\\n]+]|\\([^()\\r\\n]+\\))\\s*$"
+    private static final Pattern BLANK = Pattern.compile("[\\s\\p{Z}]*");
+    private static final Pattern LYRIC_TEXT = Pattern.compile("[\\p{L}\\p{N}]");
+    private static final Pattern SECTION = Pattern.compile("[\\s\\p{Z}]*\\[[^\\]\\r\\n]+][\\s\\p{Z}]*");
+    private static final Pattern BACKING_VOCAL = Pattern.compile(
+            "([\\s\\p{Z}]*[(（][\\s\\p{Z}]*)([^()（）\\r\\n]+?)([\\s\\p{Z}]*[)）][\\s\\p{Z}]*)"
     );
-    private static final String USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-            + "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/150.0.0.0 Safari/537.36 Edg/151.0.4129.59";
+    // Use the same app identity on the translator page and on both translation requests.
+    private static final String USER_AGENT = "ivLyrics-Android/1";
 
     // Salt-rotated 16-bit packing keeps service routes out of plain-text source.
     private static final String GOOGLE_ENDPOINT = unpack(0x47, 51, new int[]{
@@ -141,6 +145,12 @@ final class KeylessTranslationProviders {
         throw new IOException("Unknown keyless translation provider: " + providerId);
     }
 
+    private record TranslationRow(String prefix, String[] parts, String suffix) {
+        String render() {
+            return prefix + String.join(" / ", parts) + suffix;
+        }
+    }
+
     private static List<String> translateBatched(
             List<String> source,
             String targetLanguage,
@@ -157,50 +167,67 @@ final class KeylessTranslationProviders {
             TextTranslator translator,
             boolean preserveLyricsStructure
     ) throws Exception {
-        List<String> safeSource = source == null ? Collections.emptyList() : source;
-        List<String> output = new ArrayList<>(Collections.nCopies(safeSource.size(), ""));
+        if (source == null || source.isEmpty()) return Collections.emptyList();
+        // Translate only vocal text. Keeping markers, separators and blank slots locally prevents
+        // the provider from merging them into adjacent lines or silently dropping a backing vocal.
+        List<TranslationRow> rows = new ArrayList<>(source.size());
+        List<String> pending = new ArrayList<>();
+        List<Consumer<String>> destinations = new ArrayList<>();
+        for (String line : source) {
+            // Parentheses may wrap the entire duet or just one of its voices.
+            Matcher outer = BACKING_VOCAL.matcher(line);
+            boolean wrapped = preserveLyricsStructure && outer.matches();
+            String text = wrapped ? outer.group(2) : line;
+            String[] parts = preserveLyricsStructure ? text.split(" / ", -1) : new String[]{text};
+            rows.add(wrapped ? new TranslationRow(outer.group(1), parts, outer.group(3))
+                    : new TranslationRow("", parts, ""));
+            if (preserveLyricsStructure && SECTION.matcher(text).matches()) continue;
+            for (int index = 0; index < parts.length; index++) {
+                String part = parts[index];
+                if (BLANK.matcher(part).matches()) continue;
+                if (preserveLyricsStructure && (SECTION.matcher(part).matches()
+                        || !LYRIC_TEXT.matcher(part).find())) continue;
+                int column = index;
+                Matcher backing = BACKING_VOCAL.matcher(part);
+                if (preserveLyricsStructure && backing.matches()) {
+                    String prefix = backing.group(1);
+                    String suffix = backing.group(3);
+                    pending.add(backing.group(2));
+                    destinations.add(value -> parts[column] = prefix + value + suffix);
+                } else {
+                    pending.add(part);
+                    destinations.add(value -> parts[column] = value);
+                }
+            }
+        }
         int start = 0;
-        while (start < safeSource.size()) {
+        while (start < pending.size()) {
             int end = start;
             int characterCount = 0;
-            while (end < safeSource.size() && end - start < MAX_CHUNK_LINES) {
-                int nextLength = safeSource.get(end).length() + (end > start ? 1 : 0);
+            while (end < pending.size() && end - start < MAX_CHUNK_LINES) {
+                int nextLength = pending.get(end).length() + (end > start ? 1 : 0);
                 if (end > start && characterCount + nextLength > maxCharacters) {
                     break;
                 }
                 characterCount += nextLength;
                 end++;
             }
-            List<String> chunk = safeSource.subList(start, Math.max(start + 1, end));
-            List<String> translated = translateAligned(chunk, targetLanguage, translator, preserveLyricsStructure);
+            List<String> translated = translateAligned(pending.subList(start, end), targetLanguage, translator);
             for (int index = 0; index < translated.size(); index++) {
-                output.set(start + index, translated.get(index));
+                destinations.get(start + index).accept(translated.get(index));
             }
-            start += chunk.size();
+            start = end;
         }
+        List<String> output = new ArrayList<>(rows.size());
+        for (TranslationRow row : rows) output.add(row.render());
         return output;
     }
 
     private static List<String> translateAligned(
             List<String> lines,
             String targetLanguage,
-            TextTranslator translator,
-            boolean preserveLyricsStructure
+            TextTranslator translator
     ) throws Exception {
-        if (lines.isEmpty()) {
-            return Collections.emptyList();
-        }
-        boolean allBlank = true;
-        for (String line : lines) {
-            if (!line.trim().isEmpty()) {
-                allBlank = false;
-                break;
-            }
-        }
-        if (allBlank) {
-            return new ArrayList<>(lines);
-        }
-
         String translatedText = translator.translate(joinLines(lines), targetLanguage).replace("\r\n", "\n").replace('\r', '\n');
         String[] split = translatedText.split("\n", -1);
         int count = split.length;
@@ -209,44 +236,32 @@ final class KeylessTranslationProviders {
         }
         if (count == lines.size()) {
             List<String> output = new ArrayList<>(lines.size());
-            for (int index = 0; index < lines.size(); index++) {
-                String source = lines.get(index);
-                String translated = source.trim().isEmpty()
-                        || (preserveLyricsStructure && PROTECTED_LINE_PATTERN.matcher(source).matches())
-                        ? source
-                        : split[index];
-                output.add(preserveLyricsStructure
-                        ? repairVocalParts(source, translated, targetLanguage, translator)
-                        : translated);
+            for (int index = 0; index < count; index++) {
+                if (BLANK.matcher(split[index]).matches()) break;
+                output.add(split[index]);
             }
-            return output;
+            if (output.size() == count) return output;
         }
         if (lines.size() == 1) {
-            return Collections.singletonList(translatedText);
+            return Collections.singletonList(translatedText.replace('\n', ' ').trim());
         }
 
+        // A merged paragraph ending in a newline can have the expected count but an empty last row.
         int middle = (lines.size() + 1) / 2;
         List<String> output = new ArrayList<>(lines.size());
-        output.addAll(translateAligned(lines.subList(0, middle), targetLanguage, translator, preserveLyricsStructure));
-        output.addAll(translateAligned(lines.subList(middle, lines.size()), targetLanguage, translator, preserveLyricsStructure));
+        output.addAll(translateAligned(lines.subList(0, middle), targetLanguage, translator));
+        output.addAll(translateAligned(lines.subList(middle, lines.size()), targetLanguage, translator));
         return output;
     }
 
-    private static String repairVocalParts(
-            String source,
-            String translated,
-            String targetLanguage,
-            TextTranslator translator
-    ) throws Exception {
-        String[] sourceParts = source.split(" / ", -1);
-        if (sourceParts.length <= 1 || translated.split(" / ", -1).length == sourceParts.length) {
-            return translated;
+    // Fail before attempting paragraph repair. A wholly empty reply is a provider failure,
+    // so splitting a 40-line batch into 79 requests would only delay the next provider.
+    private static String requireTranslation(Object value, String provider) throws ProviderException {
+        if (!(value instanceof String) || BLANK.matcher((String) value).matches()) {
+            throw new ProviderException("error.provider_unexpected_response_format",
+                    provider + " response has no translation text", provider);
         }
-        List<String> translatedParts = new ArrayList<>(sourceParts.length);
-        for (String part : sourceParts) {
-            translatedParts.add(translator.translate(part, targetLanguage));
-        }
-        return String.join(" / ", translatedParts);
+        return (String) value;
     }
 
     private static String translateGoogleText(String text, String targetLanguage) throws Exception {
@@ -260,7 +275,8 @@ final class KeylessTranslationProviders {
         HttpResponse response = request(
                 GOOGLE_ENDPOINT,
                 "POST",
-                Map.of("Content-Type", "application/x-www-form-urlencoded;charset=UTF-8"),
+                Map.of("Accept", "application/json",
+                        "Content-Type", "application/x-www-form-urlencoded;charset=UTF-8"),
                 body
         );
         if (response.status < 200 || response.status >= 300) {
@@ -275,34 +291,35 @@ final class KeylessTranslationProviders {
         StringBuilder translated = new StringBuilder();
         for (int index = 0; index < segments.length(); index++) {
             JSONArray segment = segments.optJSONArray(index);
-            if (segment != null) {
-                translated.append(segment.optString(0, ""));
+            Object value = segment == null ? null : segment.opt(0);
+            if (!(value instanceof String) || ((String) value).isEmpty()) {
+                throw new ProviderException("error.provider_unexpected_response_format",
+                        "Google Translate returned an invalid segment", GOOGLE_LABEL);
             }
+            translated.append((String) value);
         }
-        return translated.toString();
+        return requireTranslation(translated.toString(), GOOGLE_LABEL);
     }
 
     private static String translateBingText(String text, String targetLanguage) throws Exception {
-        Exception lastError = null;
-        for (int attempt = 0; attempt < 2; attempt++) {
-            BingConfig config = ensureBingConfig(attempt > 0);
+        String language = normalizeBingLanguage(targetLanguage);
+        for (int attempt = 0; ; attempt++) {
+            BingConfig config = ensureBingConfig();
             try {
-                return postBingTranslation(config, text, normalizeBingLanguage(targetLanguage));
+                return postBingTranslation(config, text, language);
             } catch (HttpStatusException error) {
-                lastError = error;
-                if (error.status != 401 && error.status != 403) {
-                    throw error;
+                if (error.status != 401 && error.status != 403) throw error;
+                synchronized (BING_CONFIG_LOCK) {
+                    // A concurrent lyrics or metadata request may already have replaced it.
+                    if (bingConfig == config) bingConfig = null;
                 }
+                if (attempt > 0) throw error;
             }
         }
-        throw lastError == null ? new IOException("Bing Translate request failed") : lastError;
     }
 
-    private static BingConfig ensureBingConfig(boolean forceRefresh) throws Exception {
+    private static BingConfig ensureBingConfig() throws Exception {
         synchronized (BING_CONFIG_LOCK) {
-            if (forceRefresh) {
-                bingConfig = null;
-            }
             if (bingConfig == null || bingConfig.expired()) {
                 bingConfig = fetchBingConfig();
             }
@@ -314,10 +331,7 @@ final class KeylessTranslationProviders {
         HttpResponse response = request(
                 BING_ORIGIN + BING_TRANSLATOR_PATH,
                 "GET",
-                Map.of(
-                        "Accept", "text/html,application/xhtml+xml",
-                        "User-Agent", USER_AGENT
-                ),
+                Map.of("Accept", "text/html,application/xhtml+xml"),
                 null
         );
         if (response.status < 200 || response.status >= 300) {
@@ -366,11 +380,11 @@ final class KeylessTranslationProviders {
         synchronized (config) {
             sequence = ++config.count;
         }
+        // BING_TRANSLATE_PATH already ends in '&'. This is a translator page session.
         String endpoint = config.origin + BING_TRANSLATE_PATH
-                + "&IG=" + encode(config.ig)
+                + "IG=" + encode(config.ig)
                 + "&IID=" + encode(config.iid)
-                + "&SFX=" + sequence
-                + "&ref=TThis&edgepdftranslator=1";
+                + "&SFX=" + sequence;
         String body = form(Map.of(
                 "fromLang", "auto-detect",
                 "text", text,
@@ -384,24 +398,40 @@ final class KeylessTranslationProviders {
         headers.put("Content-Type", "application/x-www-form-urlencoded;charset=UTF-8");
         headers.put("Referer", config.origin + BING_TRANSLATOR_PATH);
         headers.put("Origin", config.origin);
-        headers.put("User-Agent", USER_AGENT);
         if (!config.cookieHeader.isEmpty()) {
             headers.put("Cookie", config.cookieHeader);
         }
         HttpResponse response = request(endpoint, "POST", headers, body);
-        if (response.status < 200 || response.status >= 300) {
-            throw new HttpStatusException(response.status, BING_LABEL, "Bing Translate request failed");
-        }
+        validateBingResponse(response);
         JSONArray root = jsonArray(response.body, BING_LABEL);
         JSONObject first = root.optJSONObject(0);
         JSONArray translations = first == null ? null : first.optJSONArray("translations");
         JSONObject translation = translations == null ? null : translations.optJSONObject(0);
-        String value = translation == null ? "" : translation.optString("text", "");
-        if (value.isEmpty() && !text.isEmpty()) {
-            throw new ProviderException("error.provider_unexpected_response_format",
-                    "Bing Translate response has no translation text", BING_LABEL);
+        return requireTranslation(translation == null ? null : translation.opt("text"), BING_LABEL);
+    }
+
+    private static void validateBingResponse(HttpResponse response) throws ProviderException {
+        // Bing can report an expired session inside an HTTP 200 object. Never refresh a
+        // session for a CAPTCHA or quota error, even if a 401 or 403 accompanies it.
+        int status = response.status;
+        if (response.body.trim().startsWith("{")) {
+            try {
+                JSONObject error = new JSONObject(response.body);
+                if (error.optBoolean("ShowCaptcha") || error.optBoolean("showCaptcha")) {
+                    throw new ProviderException("error.provider_unavailable_format",
+                            "Bing Translate requested a CAPTCHA", BING_LABEL);
+                }
+                int code = error.optInt("StatusCode", error.optInt("statusCode", 0));
+                if (code == 429 || (status >= 200 && status < 300 && (code == 401 || code == 403))) {
+                    status = code;
+                }
+            } catch (JSONException malformed) {
+                // Fall through to the HTTP status or the normal array validation.
+            }
         }
-        return value;
+        if (status < 200 || status >= 300) {
+            throw new HttpStatusException(status, BING_LABEL, "Bing Translate request failed");
+        }
     }
 
     /** Parses a JSON array; anything else is the provider's unexpected answer, not a translation. */
@@ -428,25 +458,26 @@ final class KeylessTranslationProviders {
         connection.setInstanceFollowRedirects(true);
         connection.setRequestMethod(method);
         connection.setUseCaches(false);
+        connection.setRequestProperty("User-Agent", USER_AGENT);
         for (Map.Entry<String, String> header : headers.entrySet()) {
             connection.setRequestProperty(header.getKey(), header.getValue());
         }
-        if (body != null) {
-            byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
-            connection.setDoOutput(true);
-            connection.setFixedLengthStreamingMode(bytes.length);
-            try (OutputStream output = connection.getOutputStream()) {
-                output.write(bytes);
+        try {
+            if (body != null) {
+                byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
+                connection.setDoOutput(true);
+                connection.setFixedLengthStreamingMode(bytes.length);
+                try (OutputStream output = connection.getOutputStream()) {
+                    output.write(bytes);
+                }
             }
-        }
 
-        int status = connection.getResponseCode();
-        InputStream stream = status >= 400 ? connection.getErrorStream() : connection.getInputStream();
-        String responseBody = read(stream);
-        String cookies = cookiesFrom(connection.getHeaderFields());
-        URL finalUrl = connection.getURL();
-        connection.disconnect();
-        return new HttpResponse(status, responseBody, cookies, finalUrl);
+            int status = connection.getResponseCode();
+            InputStream stream = status >= 400 ? connection.getErrorStream() : connection.getInputStream();
+            return new HttpResponse(status, read(stream), cookiesFrom(connection.getHeaderFields()), connection.getURL());
+        } finally {
+            connection.disconnect();
+        }
     }
 
     private static String read(InputStream stream) throws IOException {
