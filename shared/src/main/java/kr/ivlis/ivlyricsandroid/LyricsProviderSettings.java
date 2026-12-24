@@ -433,5 +433,11 @@ final class LyricsProviderSettings {
             }
             return base;
         }
+
+        /** The key a cached copy of this result carries, with the revision of community timing when it has one. */
+        String cacheKeyFor(LyricsResult result) {
+            String key = cacheKeyForProvider(result.providerId);
+            return result.hasCommunityTiming() ? key + "|sync-timing:" + SyncDataApplier.TIMING_CACHE_REVISION : key;
+        }
     }
 }

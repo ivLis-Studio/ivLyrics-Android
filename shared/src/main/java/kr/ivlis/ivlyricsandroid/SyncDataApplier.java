@@ -13,8 +13,9 @@ import java.util.Set;
 import java.util.function.Function;
 
 final class SyncDataApplier {
-    private static final long DURATION_OFFSET_MIN_DIFF_MS = 500L;
-    private static final double DURATION_FRONT_OFFSET_RATIO = 0.3;
+    /** Changes when community sync gives the same lyrics other times, so cached results are timed again. */
+    static final int TIMING_CACHE_REVISION = 2;
+    private static final long EDITION_LENGTH_DIFF_MS = 500L;
     private static final int MAX_STYLE_RANGES_PER_LINE = 256;
 
     private SyncDataApplier() {
@@ -104,31 +105,14 @@ final class SyncDataApplier {
             }
         }
 
-        DurationAdjustment durationAdjustment = computeDurationAdjustment(syncBody, track);
-        if (durationAdjustment.offsetMs != 0L) {
-            syncLines = shiftSyncTimes(syncLines, durationAdjustment.offsetMs / 1000.0);
-            diagnostics.add("duration offset applied: frontOffset="
-                    + durationAdjustment.offsetMs
-                    + "ms / registered="
-                    + durationAdjustment.registeredDurationMs
-                    + "ms / current="
-                    + durationAdjustment.currentDurationMs
-                    + "ms / diff="
-                    + durationAdjustment.diffMs
-                    + "ms / rearRemainder="
-                    + (durationAdjustment.diffMs - durationAdjustment.offsetMs)
-                    + "ms / frontRatio="
-                    + DURATION_FRONT_OFFSET_RATIO);
-        } else if (durationAdjustment.registeredDurationMs > 0L
-                && durationAdjustment.currentDurationMs > 0L
-                && durationAdjustment.diffMs != 0L) {
-            diagnostics.add("duration offset skipped: registered="
-                    + durationAdjustment.registeredDurationMs
-                    + "ms / current="
-                    + durationAdjustment.currentDurationMs
-                    + "ms / diff="
-                    + durationAdjustment.diffMs
-                    + "ms");
+        long recordedMs = normalizeSyncDataDurationMs(
+                syncBody.opt("trackDurationMs"), syncBody.opt("durationMs"), syncBody.opt("duration_ms"));
+        long currentMs = track == null ? 0L : Math.max(0L, track.durationMs);
+        if (recordedMs > 0L && currentMs > 0L && Math.abs(currentMs - recordedMs) >= EDITION_LENGTH_DIFF_MS) {
+            // Editions that share an ISRC can differ in length, but the difference is almost
+            // always after the singing, so the marks are used as recorded.
+            diagnostics.add("recorded on an edition of another length: registered=" + recordedMs
+                    + "ms / current=" + currentMs + "ms");
         }
 
         List<String> fullChars = splitChars(joinLines(baseLines));
@@ -1131,65 +1115,6 @@ final class SyncDataApplier {
         return shifted;
     }
 
-    private static List<SyncLine> shiftSyncTimes(List<SyncLine> lines, double offsetSeconds) {
-        List<SyncLine> shifted = new ArrayList<>();
-        for (SyncLine line : lines) {
-            List<Double> chars = shiftTimes(line.chars, offsetSeconds);
-            List<ParallelPart> parts = new ArrayList<>();
-            for (ParallelPart part : line.parts) {
-                parts.add(part.withChars(shiftTimes(part.chars, offsetSeconds)));
-            }
-            shifted.add(new SyncLine(
-                    line.start,
-                    line.end,
-                    chars,
-                    line.granularity,
-                    line.speaker,
-                    line.speakerColor,
-                    line.speakerFallback,
-                    line.kind,
-                    line.styleRanges,
-                    parts,
-                    line.hiddenRanges
-            ));
-        }
-        return shifted;
-    }
-
-    private static List<Double> shiftTimes(List<Double> values, double offsetSeconds) {
-        if (values instanceof SyncDataV6Codec.Timing) return ((SyncDataV6Codec.Timing) values).shifted(offsetSeconds);
-        List<Double> shifted = new ArrayList<>();
-        for (double value : values) {
-            shifted.add(Math.max(0.0, round3(value + offsetSeconds)));
-        }
-        return shifted;
-    }
-
-    private static DurationAdjustment computeDurationAdjustment(JSONObject syncBody, TrackSnapshot track) {
-        long currentDurationMs = track == null ? 0L : track.durationMs;
-        if (currentDurationMs <= 0L) {
-            return new DurationAdjustment(0L, currentDurationMs, 0L, 0L);
-        }
-        long registeredDurationMs = normalizeSyncDataDurationMs(
-                syncBody == null ? null : syncBody.opt("trackDurationMs"),
-                syncBody == null ? null : syncBody.opt("durationMs"),
-                syncBody == null ? null : syncBody.opt("duration_ms")
-        );
-        if (registeredDurationMs <= 0L) {
-            return new DurationAdjustment(0L, currentDurationMs, 0L, 0L);
-        }
-        long diffMs = currentDurationMs - registeredDurationMs;
-        if (Math.abs(diffMs) < DURATION_OFFSET_MIN_DIFF_MS) {
-            return new DurationAdjustment(registeredDurationMs, currentDurationMs, diffMs, 0L);
-        }
-        return new DurationAdjustment(
-                registeredDurationMs,
-                currentDurationMs,
-                diffMs,
-                Math.round(diffMs * DURATION_FRONT_OFFSET_RATIO)
-        );
-    }
-
     private static long normalizeSyncDataDurationMs(Object... values) {
         if (values == null) {
             return 0L;
@@ -1485,10 +1410,6 @@ final class SyncDataApplier {
         return Math.round(Math.max(0.0, seconds) * 1000.0);
     }
 
-    private static double round3(double value) {
-        return Math.round(value * 1000.0) / 1000.0;
-    }
-
     private static String firstNonEmpty(String first, String second) {
         if (first != null && !first.trim().isEmpty()) {
             return first.trim();
@@ -1639,10 +1560,6 @@ final class SyncDataApplier {
         ParallelPart withRangesAndChars(List<Range> nextRanges, List<Double> nextChars) {
             return new ParallelPart(id, role, speaker, speakerColor, speakerFallback, kind, granularity, nextRanges, join, nextChars);
         }
-
-        ParallelPart withChars(List<Double> nextChars) {
-            return new ParallelPart(id, role, speaker, speakerColor, speakerFallback, kind, granularity, ranges, join, nextChars);
-        }
     }
 
     private static final class Range {
@@ -1684,20 +1601,6 @@ final class SyncDataApplier {
         ShiftedRanges(List<Range> ranges, int removedLeadingChars) {
             this.ranges = ranges;
             this.removedLeadingChars = removedLeadingChars;
-        }
-    }
-
-    private static final class DurationAdjustment {
-        final long registeredDurationMs;
-        final long currentDurationMs;
-        final long diffMs;
-        final long offsetMs;
-
-        DurationAdjustment(long registeredDurationMs, long currentDurationMs, long diffMs, long offsetMs) {
-            this.registeredDurationMs = Math.max(0L, registeredDurationMs);
-            this.currentDurationMs = Math.max(0L, currentDurationMs);
-            this.diffMs = diffMs;
-            this.offsetMs = offsetMs;
         }
     }
 

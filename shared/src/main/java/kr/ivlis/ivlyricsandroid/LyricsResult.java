@@ -162,6 +162,11 @@ final class LyricsResult {
         this.loading = loading;
     }
 
+    /** Whether the timing comes from community sync data instead of the lyrics provider. */
+    boolean hasCommunityTiming() {
+        return karaoke && (!contributors.isEmpty() || syncPoints > 0);
+    }
+
     LyricsResult withSelection(String providerId, String selectionPolicyKey) {
         return new LyricsResult(
                 lines,

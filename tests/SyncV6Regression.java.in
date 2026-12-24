@@ -33,6 +33,9 @@ public final class SyncV6Regression {
         }
         return result;
     }
+    static TrackSnapshot edition(long durationMs) {
+        return new TrackSnapshot("青ノ栞歌","FantasticYouth","生生動動","com.spotify.music","spotify:track:7DHUkDjvmbesaWzBxwofkM","JPPO02203209",durationMs,0,1,1f,false,null,"");
+    }
     static List<String> expanded(List<LyricsLine.Syllable> syllables) {
         List<String> result = new ArrayList<>();
         for(LyricsLine.Syllable syllable:syllables){
@@ -52,8 +55,8 @@ public final class SyncV6Regression {
                 if(name.equals("line"))check(time.storedMarkCount()==1&&time.size()==9,"Compact line timing");
                 if(name.equals("word"))check(time.storedMarkCount()==3&&time.size()==9,"Compact word timing");
                 if(name.equals("mixed"))check(time.unit(0).equals("word")&&time.unit(2).equals("character"),"Mixed precision retained");
-                SyncDataV6Codec.Timing sliced=time.subList(1,length),shifted=sliced.shifted(.123);
-                for(int k=0;k<shifted.size();k++)check(shifted.get(k)==Math.round((time.get(k+1)+.123)*1000)/1000.0,"Slice/offset: "+name);
+                SyncDataV6Codec.Timing sliced=time.subList(1,length);
+                for(int k=0;k<sliced.size();k++)check(sliced.get(k).equals(time.get(k+1)),"Slice: "+name);
                 check(java.util.Objects.equals(sliced.endMs,time.endMs),"Hold retained on surviving last character");
             }
             String text=vector.optString("text","x".repeat(count));List<LyricsLine> base=List.of(new LyricsLine(0,10000,text,List.of()));
@@ -68,6 +71,19 @@ public final class SyncV6Regression {
                 for(int k=0;k<line.vocalParts.size();k++){
                     LyricsLine.VocalPart part=line.vocalParts.get(k),oldPart=previous.vocalParts.get(k);
                     check(part.text.equals(oldPart.text),"Vocal text: "+name);check(expanded(part.syllables).equals(expanded(oldPart.syllables)),"Vocal timing: "+name);
+                }
+            }
+            // Editions that share an ISRC can differ in length. The marks are played as recorded in all of them.
+            JSONObject recorded=new JSONObject(wire.toString()).put("trackDurationMs",208000);
+            for(long duration:new long[]{208000,212377,203623,303000}){
+                List<LyricsLine> played=SyncDataApplier.applyWithDiagnostics(base,recorded,edition(duration)).lines;
+                check(played.size()==nativeResult.lines.size(),"Edition line count: "+name);
+                for(int j=0;j<played.size();j++){
+                    LyricsLine line=played.get(j),expected=nativeResult.lines.get(j);
+                    check(line.startTimeMs==expected.startTimeMs&&line.endTimeMs==expected.endTimeMs
+                            &&expanded(line.syllables).equals(expanded(expected.syllables)),"Edition of "+duration+" ms: "+name);
+                    for(int k=0;k<line.vocalParts.size();k++)
+                        check(expanded(line.vocalParts.get(k).syllables).equals(expanded(expected.vocalParts.get(k).syllables)),"Edition vocal of "+duration+" ms: "+name);
                 }
             }
             if(name.equals("parallel-held")){

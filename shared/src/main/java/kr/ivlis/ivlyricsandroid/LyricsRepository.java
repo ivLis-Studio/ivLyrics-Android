@@ -356,7 +356,16 @@ final class LyricsRepository {
             return settings == null || settings.order.size() != 1 || settings.config(result.providerId) != null;
         }
         return settings != null
-                && settings.cacheKeyForProvider(result.providerId).equals(result.selectionPolicyKey);
+                && settings.cacheKeyFor(result).equals(result.selectionPolicyKey);
+    }
+
+    private static LyricsResult withCurrentPolicy(
+            LyricsResult result,
+            String providerId,
+            LyricsProviderSettings.Snapshot settings
+    ) {
+        LyricsResult selected = result.withSelection(providerId, "");
+        return selected.withSelection(providerId, settings.cacheKeyFor(selected));
     }
 
     private boolean shouldRevalidateCachedResult(
@@ -865,11 +874,11 @@ final class LyricsRepository {
                             log,
                             !cachedBase.contributors.isEmpty()
                     );
-                    return applySyncDataToCachedBase(cachedBase, syncData, configProviderLabel(preferredSyncProvider), track, isrc, spotifyTrackId, log)
-                            .withSelection(
-                                    cachedBase.providerId,
-                                    providerSettings.cacheKeyForProvider(cachedBase.providerId)
-                            );
+                    return withCurrentPolicy(
+                            applySyncDataToCachedBase(cachedBase, syncData, configProviderLabel(preferredSyncProvider), track, isrc, spotifyTrackId, log),
+                            cachedBase.providerId,
+                            providerSettings
+                    );
                 }
                 log.write("cached provider " + cachedBase.providerId
                         + " replaced by OpenDB sync-data provider " + preferredSyncProvider);
@@ -895,11 +904,11 @@ final class LyricsRepository {
                                 log,
                                 !cachedBase.contributors.isEmpty()
                         );
-                return applySyncDataToCachedBase(cachedBase, syncData, configProviderLabel(cachedBase.providerId), track, isrc, spotifyTrackId, log)
-                        .withSelection(
-                                cachedBase.providerId,
-                                providerSettings.cacheKeyForProvider(cachedBase.providerId)
-                        );
+                return withCurrentPolicy(
+                        applySyncDataToCachedBase(cachedBase, syncData, configProviderLabel(cachedBase.providerId), track, isrc, spotifyTrackId, log),
+                        cachedBase.providerId,
+                        providerSettings
+                );
             }
             if (cachedBase.karaoke
                     && !cachedBase.contributors.isEmpty()
@@ -909,16 +918,16 @@ final class LyricsRepository {
                 if (currentSyncData != null) {
                     log.write("sync-data contributors refreshed for cached lyrics: count="
                             + currentSyncData.contributors.size());
-                    return withContributors(
-                            cachedBase,
-                            currentSyncData.contributors,
-                            currentSyncData.syncType,
-                            currentSyncData.syncPoints
-                    )
-                            .withSelection(
-                                    cachedBase.providerId,
-                                    providerSettings.cacheKeyForProvider(cachedBase.providerId)
-                            );
+                    return withCurrentPolicy(
+                            withContributors(
+                                    cachedBase,
+                                    currentSyncData.contributors,
+                                    currentSyncData.syncType,
+                                    currentSyncData.syncPoints
+                            ),
+                            cachedBase.providerId,
+                            providerSettings
+                    );
                 }
                 log.write("sync-data contributor refresh failed; using anonymous contributor fallback");
             }
@@ -986,10 +995,7 @@ final class LyricsRepository {
                 LyricsResult selected = resultForType(candidate, attempt.type);
                 if (selected != null) {
                     log.write("provider selected: " + config.provider.id + " / type=" + attempt.type);
-                    return selected.withSelection(
-                            config.provider.id,
-                            settings.cacheKeyForProvider(config.provider.id)
-                    );
+                    return withCurrentPolicy(selected, config.provider.id, settings);
                 }
             }
         } finally {

@@ -73,12 +73,6 @@ final class SyncDataV6Codec {
             }
             return new Timing(next, to - from, to == count ? endMs : null);
         }
-        Timing shifted(double seconds) {
-            long offset = Math.round(seconds * 1000);
-            List<Mark> next = new ArrayList<>();
-            for (Mark mark : marks) next.add(new Mark(mark.end, Math.max(0L, mark.ms + offset), mark.unit));
-            return new Timing(next, count, endMs == null ? null : Math.max(0L, endMs + offset));
-        }
     }
     static List<Double> copyTiming(List<Double> values) {
         return values instanceof Timing ? values : values == null ? Collections.emptyList() : new ArrayList<>(values);

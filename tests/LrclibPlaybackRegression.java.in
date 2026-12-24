@@ -360,6 +360,39 @@ public final class LrclibPlaybackRegression {
         return loaded;
     }
 
+    /**
+     * Up to 2.0.33 community sync was shifted by 30% of the length difference between editions that
+     * share an ISRC, and the shifted times are in the disk cache.
+     */
+    static void communityTimingCacheTests() throws Exception {
+        JSONObject record = radicalRecord(4242, RAW_ROWS, String.join("\n", RAW_ROWS));
+        File directory = Files.createTempDirectory(Path.of(System.getProperty("user.dir"), "build/reports/regressions/lrclib-playback"), "timing-").toFile();
+        LyricsResult timed = new LyricsResult(List.of(new LyricsLine(2313, 6313, SHOWN_ROWS.get(0), List.of())),
+                "ivLyrics sync-data + LRCLIB", "", true, "", "",
+                List.of(new LyricsResult.SyncContributor("", "", false, true, false, null, "character", 26)), "character", 26)
+                .withSelection("lrclib", "");
+        LyricsRepository app = appRepository(directory);
+        LyricsProviderSettings.Snapshot policy = ((LyricsProviderSettings) value(app, "lyricsProviderSettings")).snapshot();
+        try {
+            ((LyricsDiskCache) value(app, "diskCache")).put(SONG.stableKey(),
+                    timed.withSelection("lrclib", policy.cacheKeyForProvider("lrclib")));
+            reset(); replies = url -> lyric(url, record);
+            List<LyricsResult> loaded = appLoad(app, SONG);
+            check(loaded.size() == 1 && !loaded.get(0).karaoke && loaded.get(0).lines.get(0).startTimeMs == 1000L,
+                    "community timing saved with the old shift is loaded again: " + logs);
+        } finally { app.shutdown(); }
+        LyricsRepository current = appRepository(directory);
+        try {
+            ((LyricsDiskCache) value(current, "diskCache")).put(SONG.stableKey(), timed.withSelection("lrclib", policy.cacheKeyFor(timed)));
+            reset();
+            List<LyricsResult> loaded = appLoad(current, SONG);
+            check(loaded.size() == 1 && loaded.get(0).karaoke && loaded.get(0).lines.get(0).startTimeMs == 2313L && requests.isEmpty(),
+                    "community timing saved since is reused without a request: " + logs);
+        } finally { current.shutdown(); }
+        check(LyricsRepository.isCachedResultReusable(timed.withSelection("lrclib", "manual"), policy),
+                "a manual LRCLIB choice is kept");
+    }
+
     static void radicalTests() throws Exception {
         JSONObject record = radicalRecord(4242, RAW_ROWS, String.join("\n", RAW_ROWS));
         Path root = Files.createTempDirectory(Path.of(System.getProperty("user.dir"), "build/reports/regressions/lrclib-playback"), "radicals-");
@@ -791,7 +824,7 @@ public final class LrclibPlaybackRegression {
         put(repo, "providerPolicyGeneration", new AtomicLong());
         ThreadPoolExecutor executor = (ThreadPoolExecutor) Executors.newFixedThreadPool(1);
         put(repo, "latestLyricsRequest", new LatestLyricsRequest(executor));
-        try { whitespaceTests(Path.of(args[0])); syncedWhitespaceTests(Path.of(args[0])); radicalTests(); localImportPriorityTests(); lookupTests(); cacheAndSettingsTests(); deadlineTests(); localizationTests(); }
+        try { whitespaceTests(Path.of(args[0])); syncedWhitespaceTests(Path.of(args[0])); radicalTests(); communityTimingCacheTests(); localImportPriorityTests(); lookupTests(); cacheAndSettingsTests(); deadlineTests(); localizationTests(); }
         finally { executor.shutdownNow(); }
         System.out.println("PASS " + checks + " checks: production playback order/pinned validation/canonical IDs/official compatibility/next provider/manual search/cache persistence/clearing/deadlines/redirects/headers/22 locales");
     }
