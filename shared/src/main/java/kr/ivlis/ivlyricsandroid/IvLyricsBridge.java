@@ -538,7 +538,7 @@ public final class IvLyricsBridge {
             }
             lyrics.setLyricsSegmentationLocale(state.sourceLanguage);
             lyrics.setLoadingState(state.loading);
-            lyrics.setSupplementLoading(state.pronunciationLoading, state.translationLoading);
+            lyrics.setSupplementLoading(state.pronunciationLoading, state.translationLoading, state.translationRows);
             lyrics.setTrackDuration(state.track == null ? 0 : state.track.durationMs);
             lyrics.setCulturalAnnotations(state.annotations, settings.culturalAnnotationsFontFamily,
                     settings.culturalAnnotationsFontSize, settings.culturalAnnotationsFontWeight,
@@ -709,6 +709,7 @@ public final class IvLyricsBridge {
         boolean requestInFlight;
         boolean pronunciationLoading;
         boolean translationLoading;
+        AiLyricsRepository.TranslationRows translationRows = AiLyricsRepository.TranslationRows.ALL;
         boolean released;
         boolean settingsDataReloadPending;
         final Runnable reloadSettings = this::reloadSettings;
@@ -902,8 +903,10 @@ public final class IvLyricsBridge {
             boolean ready = snapshot.hasReadyAiProvider();
             // Line pronunciation also comes from Pronunciation Lab (keyless) when no AI provider is ready.
             pronunciationLoading = rule.pronunciationEnabled && snapshot.hasLinePronunciationProvider();
+            String target = snapshot.resolveTargetLanguage(sourceLanguage);
+            translationRows = AiLyricsRepository.translationRows(sourceLanguage, target, base.lines);
             translationLoading = rule.translationEnabled
-                    && !snapshot.shouldSkipTranslation(sourceLanguage, snapshot.resolveTargetLanguage(sourceLanguage))
+                    && !snapshot.shouldSkipTranslation(sourceLanguage, target, base.lines)
                     && (ready || snapshot.hasKeylessTranslationProvider()
                             || snapshot.isAiProviderEnabled(AiLyricsSettings.Provider.LOCAL_AI_ID));
             LyricsResult requestBase = base;

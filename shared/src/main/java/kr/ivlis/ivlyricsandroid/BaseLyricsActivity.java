@@ -680,6 +680,7 @@ public class BaseLyricsActivity extends Activity implements
     private String lyricsLoadingProviderName = "";
     private boolean lyricsSupplementPronunciationLoading;
     private boolean lyricsSupplementTranslationLoading;
+    private AiLyricsRepository.TranslationRows lyricsTranslationRows = AiLyricsRepository.TranslationRows.ALL;
     private String pronunciationLoadingProviderName = "";
     private String translationLoadingProviderName = "";
     private boolean lyricsSupplementFuriganaLoading;
@@ -3773,7 +3774,7 @@ public class BaseLyricsActivity extends Activity implements
         configurePictureInPictureLyricsViewFromSettings(pictureInPictureLyricsView, 0.50f);
         pictureInPictureLyricsView.setTrackDuration(currentTrack == null ? 0L : lyricsTrackDuration(currentTrack.durationMs));
         pictureInPictureLyricsView.setResult(currentLyricsResult);
-        pictureInPictureLyricsView.setSupplementLoading(lyricsSupplementPronunciationLoading, lyricsSupplementTranslationLoading);
+        pictureInPictureLyricsView.setSupplementLoading(lyricsSupplementPronunciationLoading, lyricsSupplementTranslationLoading, lyricsTranslationRows);
         row.addView(pictureInPictureLyricsView, new LinearLayout.LayoutParams(
                 0,
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -3795,7 +3796,7 @@ public class BaseLyricsActivity extends Activity implements
         configurePictureInPictureLyricsViewFromSettings(pictureInPictureLyricsView, 0.50f);
         pictureInPictureLyricsView.setTrackDuration(currentTrack == null ? 0L : lyricsTrackDuration(currentTrack.durationMs));
         pictureInPictureLyricsView.setResult(currentLyricsResult);
-        pictureInPictureLyricsView.setSupplementLoading(lyricsSupplementPronunciationLoading, lyricsSupplementTranslationLoading);
+        pictureInPictureLyricsView.setSupplementLoading(lyricsSupplementPronunciationLoading, lyricsSupplementTranslationLoading, lyricsTranslationRows);
         FrameLayout.LayoutParams lyricsParams = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT
@@ -3878,7 +3879,7 @@ public class BaseLyricsActivity extends Activity implements
         configurePictureInPictureLyricsViewFromSettings(pictureInPictureLyricsView, 0.50f);
         pictureInPictureLyricsView.setTrackDuration(currentTrack == null ? 0L : lyricsTrackDuration(currentTrack.durationMs));
         pictureInPictureLyricsView.setResult(currentLyricsResult);
-        pictureInPictureLyricsView.setSupplementLoading(lyricsSupplementPronunciationLoading, lyricsSupplementTranslationLoading);
+        pictureInPictureLyricsView.setSupplementLoading(lyricsSupplementPronunciationLoading, lyricsSupplementTranslationLoading, lyricsTranslationRows);
         FrameLayout.LayoutParams lyricsParams = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT
@@ -3953,7 +3954,7 @@ public class BaseLyricsActivity extends Activity implements
         configurePictureInPictureLyricsViewFromSettings(pictureInPictureLyricsView, 0.50f);
         pictureInPictureLyricsView.setTrackDuration(currentTrack == null ? 0L : lyricsTrackDuration(currentTrack.durationMs));
         pictureInPictureLyricsView.setResult(currentLyricsResult);
-        pictureInPictureLyricsView.setSupplementLoading(lyricsSupplementPronunciationLoading, lyricsSupplementTranslationLoading);
+        pictureInPictureLyricsView.setSupplementLoading(lyricsSupplementPronunciationLoading, lyricsSupplementTranslationLoading, lyricsTranslationRows);
         FrameLayout.LayoutParams lyricsParams = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT
@@ -4186,7 +4187,7 @@ public class BaseLyricsActivity extends Activity implements
         landscapeLyricsView.setOnSeekListener(this::seekToPosition);
         landscapeLyricsView.setTrackDuration(currentTrack == null ? 0L : lyricsTrackDuration(currentTrack.durationMs));
         landscapeLyricsView.setResult(currentLyricsResult);
-        landscapeLyricsView.setSupplementLoading(lyricsSupplementPronunciationLoading, lyricsSupplementTranslationLoading);
+        landscapeLyricsView.setSupplementLoading(lyricsSupplementPronunciationLoading, lyricsSupplementTranslationLoading, lyricsTranslationRows);
         FrameLayout.LayoutParams landscapeLyricsParams = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT
@@ -13287,7 +13288,7 @@ public class BaseLyricsActivity extends Activity implements
             pictureInPictureLyricsView.setTrackDuration(currentTrack == null ? 0L : lyricsTrackDuration(currentTrack.durationMs));
             pictureInPictureLyricsView.setPlaybackPosition(currentTrack == null ? 0L : currentLyricsPlaybackPosition(currentTrack));
             pictureInPictureLyricsView.setResult(currentLyricsResult);
-            pictureInPictureLyricsView.setSupplementLoading(lyricsSupplementPronunciationLoading, lyricsSupplementTranslationLoading);
+            pictureInPictureLyricsView.setSupplementLoading(lyricsSupplementPronunciationLoading, lyricsSupplementTranslationLoading, lyricsTranslationRows);
         }
         if (currentTrack != null && currentTrack.hasUsableMetadata()) {
             String title = translatedTrackTitle == null || translatedTrackTitle.trim().isEmpty()
@@ -15953,7 +15954,7 @@ public class BaseLyricsActivity extends Activity implements
         String source = effectiveSelectedSourceLang();
         AiLyricsSettings.LanguageRule rule = snapshot.ruleForSource(source);
         String target = snapshot.resolveTargetLanguage(source);
-        boolean translationSkipped = snapshot.shouldSkipTranslation(source, target);
+        boolean translationSkipped = snapshot.shouldSkipTranslation(source, target, currentBaseLyricsResult.lines);
         boolean wantsAiTask = rule.pronunciationEnabled || (rule.translationEnabled && !translationSkipped);
         if (!snapshot.enabled()) {
             aiLyricsGenerating = false;
@@ -16024,6 +16025,7 @@ public class BaseLyricsActivity extends Activity implements
         aiLyricsGenerating = true;
         currentLyricsResult = mergeCurrentFuriganaInto(currentBaseLyricsResult);
         setLyricsResultOnViews(currentLyricsResult);
+        lyricsTranslationRows = AiLyricsRepository.translationRows(source, target, currentBaseLyricsResult.lines);
         setLyricsSupplementLoading(
                 requestedPronunciation && pronunciationReady,
                 requestedTranslation,
@@ -16343,13 +16345,13 @@ public class BaseLyricsActivity extends Activity implements
         lyricsSupplementTranslationLoading = translation;
         lyricsSupplementFuriganaLoading = furigana;
         if (lyricsView != null) {
-            lyricsView.setSupplementLoading(pronunciation, translation);
+            lyricsView.setSupplementLoading(pronunciation, translation, lyricsTranslationRows);
         }
         if (landscapeLyricsView != null) {
-            landscapeLyricsView.setSupplementLoading(pronunciation, translation);
+            landscapeLyricsView.setSupplementLoading(pronunciation, translation, lyricsTranslationRows);
         }
         if (pictureInPictureLyricsView != null) {
-            pictureInPictureLyricsView.setSupplementLoading(pronunciation, translation);
+            pictureInPictureLyricsView.setSupplementLoading(pronunciation, translation, lyricsTranslationRows);
         }
         updateLyricsSupplementLoadingText();
         updateLyricsSupplementLoadingIndicator(
@@ -18032,7 +18034,7 @@ public class BaseLyricsActivity extends Activity implements
                     original.rubyText,
                     original.syllables,
                     original.kind,
-                    isPreviewSupplementGenerating(AiLyricsSettings.PREVIEW_ITEM_PRONUNCIATION),
+                    isPreviewSupplementGenerating(AiLyricsSettings.PREVIEW_ITEM_PRONUNCIATION, line),
                     AiLyricsSettings.TYPO_MAIN_PREVIEW_PRONUNCIATION
             );
         }
@@ -18048,7 +18050,7 @@ public class BaseLyricsActivity extends Activity implements
                     original.rubyText,
                     original.syllables,
                     original.kind,
-                    isPreviewSupplementGenerating(AiLyricsSettings.PREVIEW_ITEM_TRANSLATION),
+                    isPreviewSupplementGenerating(AiLyricsSettings.PREVIEW_ITEM_TRANSLATION, line),
                     AiLyricsSettings.TYPO_MAIN_PREVIEW_TRANSLATION
             );
         }
@@ -18159,7 +18161,7 @@ public class BaseLyricsActivity extends Activity implements
         return false;
     }
 
-    private boolean isPreviewSupplementGenerating(int item) {
+    private boolean isPreviewSupplementGenerating(int item, LyricsLine line) {
         if (!aiLyricsGenerating || aiLyricsSettings == null) {
             return false;
         }
@@ -18169,7 +18171,7 @@ public class BaseLyricsActivity extends Activity implements
         if (item == AiLyricsSettings.PREVIEW_ITEM_TRANSLATION) {
             String target = snapshot.resolveTargetLanguage(source);
             return lyricsSupplementTranslationLoading && rule.translationEnabled
-                    && !snapshot.shouldSkipTranslation(source, target);
+                    && !snapshot.shouldSkipTranslation(source, target, Collections.singletonList(line));
         }
         if (item == AiLyricsSettings.PREVIEW_ITEM_PRONUNCIATION) {
             return lyricsSupplementPronunciationLoading && rule.pronunciationEnabled;

@@ -32,11 +32,29 @@ public final class SystemClock {
 ''')
 fixture = work / "RepositoryCompletionRegression.java"
 fixture.write_text((ROOT / "tests/RepositoryCompletionRegression.java.in").read_text())
+local_ai = work / "LocalAiProvider.java"
+local_ai.write_text('''package kr.ivlis.ivlyricsandroid;
+import java.util.ArrayList;
+import java.util.List;
+/** Local AI without its engine: the regression decides which rows arrive and in which order. */
+final class LocalAiProvider {
+    interface Engine { List<String> translate(List<String> rows, LocalAiTranslator.LineListener listener) throws Exception; }
+    static final List<List<String>> received = new ArrayList<>();
+    static Engine engine;
+    static List<String> translate(android.content.Context context, AiLyricsSettings.Snapshot settings, List<String> rows,
+            String targetLanguage, LocalAiTranslator.LineListener listener) throws Exception {
+        received.add(rows);
+        return engine.translate(rows, listener);
+    }
+    static boolean isSuperseded(Throwable error) { return false; }
+    static String userMessage(Throwable error, String uiLang) { return String.valueOf(error.getMessage()); }
+}
+''')
 production_files = [SHARED / name for name in (
     "LyricsLine.java", "LyricsResult.java", "LyricsDiskCache.java", "TrackSnapshot.java",
     "AiLyricsSettings.java", "AiLyricsRepository.java",
 )]
-files = production_files + [handler, clock, ROOT / "tests/android/os/Looper.java", fixture]
+files = production_files + [handler, clock, local_ai, ROOT / "tests/android/os/Looper.java", fixture]
 test_classpath = classpath(work, json_jar(), compiled_classes("shared"), android_jar())
 subprocess.run([java_tool("javac"), "-cp", test_classpath, "-d", str(work), *map(str, files)], check=True)
 result = subprocess.run([java_tool("java"), "-cp", test_classpath,

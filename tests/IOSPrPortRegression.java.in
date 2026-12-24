@@ -170,7 +170,7 @@ public final class IOSPrPortRegression {
     }
     static class LyricsView extends View {
         LyricsView(Object context) { super(context); }
-        void setTrackDuration(long v) {} void setResult(Object v) {} void setSupplementLoading(boolean p,boolean t) {}
+        void setTrackDuration(long v) {} void setResult(Object v) {} void setSupplementLoading(boolean p,boolean t,Object rows) {}
     }
     static class Gravity { static final int CENTER_VERTICAL = 1; }
     static class TextUtils { static class TruncateAt { static final int END = 0; } }
@@ -191,6 +191,7 @@ public final class IOSPrPortRegression {
         TrackSnapshot currentTrack;
         Object currentLyricsResult;
         boolean lyricsSupplementPronunciationLoading, lyricsSupplementTranslationLoading;
+        Object lyricsTranslationRows;
         float density = 1;
         int dp(float n) { return Math.round(n*density); }
         String ui(String key) { return key; }

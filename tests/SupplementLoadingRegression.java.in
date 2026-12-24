@@ -180,8 +180,19 @@ public final class SupplementLoadingRegression {
     private boolean aiLyricsGenerating = true;
     private boolean lyricsSupplementPronunciationLoading;
     private boolean lyricsSupplementTranslationLoading;
-    private String effectiveSelectedSourceLang() { return "en"; }
+    private String sourceLanguage = "en";
+    private String effectiveSelectedSourceLang() { return sourceLanguage; }
     // INSERT_PREVIEW_LOADING_METHOD
+
+    private static LyricsLine line(long start, String text, LyricsLine.VocalPart... parts) {
+        return new LyricsLine(start, start + 1000, text, List.of(), "", "vocal", List.of(parts));
+    }
+    private static LyricsLine.VocalPart part(String role, String text) {
+        return new LyricsLine.VocalPart(role, role, "", "vocal", text, List.of());
+    }
+    /** A Korean line, an English one, a mixed one, and a duet whose second voice is English. */
+    private static final List<LyricsLine> SONG = List.of(line(1000, "창문을 열어"), line(2000, "Stay with me"),
+            line(3000, "오늘 밤 come closer"), line(4000, "사랑해", part("lead", "사랑해"), part("background", "Hold me tight")));
 
     private void previewLoading() throws Exception {
         AiLyricsSettings.Snapshot settings = (AiLyricsSettings.Snapshot) unsafe.allocateInstance(AiLyricsSettings.Snapshot.class);
@@ -194,25 +205,231 @@ public final class SupplementLoadingRegression {
         put(settings, "apiKeys", "fixture-key");
         put(settings, "model", "fixture-model");
         aiLyricsSettings = new SettingsHolder(settings);
+        LyricsLine line = SONG.get(0);
         lyricsSupplementPronunciationLoading = false;
         lyricsSupplementTranslationLoading = true;
-        check(!isPreviewSupplementGenerating(AiLyricsSettings.PREVIEW_ITEM_PRONUNCIATION),
+        check(!isPreviewSupplementGenerating(AiLyricsSettings.PREVIEW_ITEM_PRONUNCIATION, line),
                 "finished pronunciation does not display generating while translation runs");
         put(settings, "apiKeys", "");
         put(settings, "model", "");
-        check(isPreviewSupplementGenerating(AiLyricsSettings.PREVIEW_ITEM_TRANSLATION),
+        check(isPreviewSupplementGenerating(AiLyricsSettings.PREVIEW_ITEM_TRANSLATION, line),
                 "translation task can load without the selected AI provider key (keyless provider)");
+        sourceLanguage = "ko";
+        List<Boolean> generating = new ArrayList<>();
+        for (LyricsLine lyric : SONG) generating.add(isPreviewSupplementGenerating(AiLyricsSettings.PREVIEW_ITEM_TRANSLATION, lyric));
+        check(generating.equals(List.of(false, true, true, true)), "only lines with foreign words await a translation in a Korean song: " + generating);
+        sourceLanguage = "en";
         lyricsSupplementPronunciationLoading = true;
         lyricsSupplementTranslationLoading = false;
-        check(isPreviewSupplementGenerating(AiLyricsSettings.PREVIEW_ITEM_PRONUNCIATION), "pronunciation task displays loading");
-        check(!isPreviewSupplementGenerating(AiLyricsSettings.PREVIEW_ITEM_TRANSLATION), "finished translation stays finished while pronunciation runs");
+        check(isPreviewSupplementGenerating(AiLyricsSettings.PREVIEW_ITEM_PRONUNCIATION, line), "pronunciation task displays loading");
+        check(!isPreviewSupplementGenerating(AiLyricsSettings.PREVIEW_ITEM_TRANSLATION, line), "finished translation stays finished while pronunciation runs");
         put(settings, "languageRules", Collections.singletonMap("en",
                 new AiLyricsSettings.LanguageRule("en", false, false, "ko")));
         lyricsSupplementTranslationLoading = true;
-        check(!isPreviewSupplementGenerating(AiLyricsSettings.PREVIEW_ITEM_PRONUNCIATION), "disabled pronunciation masks stale loading");
-        check(!isPreviewSupplementGenerating(AiLyricsSettings.PREVIEW_ITEM_TRANSLATION), "disabled translation masks stale loading");
+        check(!isPreviewSupplementGenerating(AiLyricsSettings.PREVIEW_ITEM_PRONUNCIATION, line), "disabled pronunciation masks stale loading");
+        check(!isPreviewSupplementGenerating(AiLyricsSettings.PREVIEW_ITEM_TRANSLATION, line), "disabled translation masks stale loading");
         aiLyricsGenerating = false;
-        check(!isPreviewSupplementGenerating(AiLyricsSettings.PREVIEW_ITEM_PRONUNCIATION), "terminal request cannot show generating");
+        check(!isPreviewSupplementGenerating(AiLyricsSettings.PREVIEW_ITEM_PRONUNCIATION, line), "terminal request cannot show generating");
+    }
+
+    /** LyricsView's production row selection. Drawing is replaced by the type and text of each row. */
+    private static final class RowView {
+        private record DrawGroup(String type, String text) { }
+        private record DisplayLine(LyricsLine line, int sourceIndex, Object interludeInfo) { boolean isInterlude() { return false; } }
+        private record LineInput(List<CulturalAnnotation> annotations) { }
+        static final float MAIN_TEXT_SP = 25f;
+        static final long KARAOKE_RELEASE_WINDOW_MS = 820L;
+        final boolean japaneseFuriganaEnabled = false;
+        final long positionMs = 0L;
+        final PronunciationFirst.Fill pronunciationFill = PronunciationFirst.Fill.NONE;
+        boolean pronunciationLoading, translationLoading;
+        AiLyricsRepository.TranslationRows translationRows = AiLyricsRepository.TranslationRows.ALL;
+        void invalidateFrameGroupCache() { }
+        void postInvalidateOnAnimation() { }
+        LineInput lineRenderInput(LyricsLine line, int index) { return new LineInput(List.of()); }
+        boolean shouldRenderKaraokeTiming() { return false; }
+        int normalActiveColor() { return 0; }
+        int withAlpha(int color, int alpha) { return 0; }
+        int blendColor(int from, int to, float progress) { return 0; }
+        int colorForSpeaker(String speaker, String color, String fallback, String role, int active) { return 0; }
+        int inactiveColorForSpeaker(String speaker, String color, String fallback, float distance) { return 0; }
+        int supplementInactiveColorForSpeaker(String speaker, String color, String fallback, float distance) { return 0; }
+        String partKey(LyricsLine.VocalPart part, int index) { return part.id; }
+        String distinctPronunciation(String pronunciation, String original) { return pronunciation; }
+        List<DrawGroup> visibleLyricGroups(List<DrawGroup> groups) { return groups; }
+        void addCulturalAnnotationGroups(List<DrawGroup> groups, int index, LyricsLine line, boolean active, float distance) { }
+        DrawGroup buildInterludeGroup(Object info, boolean active, float distance) { throw new AssertionError("No interlude here"); }
+        DrawGroup buildGroup(String text, String ruby, List<LyricsLine.Syllable> syllables, long start, long end, float size, int inactive,
+                int active, String kind, boolean animated, float completed, int seed, String key, String bounceKey, String slot) {
+            return new DrawGroup("text", text);
+        }
+        DrawGroup buildPronunciationFillGroup(List<LyricsLine.Syllable> units, long start, long end, int inactive, int active,
+                boolean animated, float completed, int line, String type, int seed, String reserve) { return new DrawGroup(type, reserve); }
+        DrawGroup buildSupplementGroup(String text, int color, int line, String type, int seed, String slot, String reserve) {
+            return new DrawGroup(type, text);
+        }
+        DrawGroup buildSupplementPlaceholderGroup(String text, int line, String type, int seed, String slot) {
+            return new DrawGroup(type, "(reserved)");
+        }
+        // INSERT_VIEW_ROW_METHODS
+        List<String> rows(LyricsLine line, int index) {
+            List<String> rows = new ArrayList<>();
+            for (DrawGroup group : buildLyricGroups(new DisplayLine(line, index, null), false, false, 0f, 1f)) {
+                rows.add(group.type() + "=" + group.text());
+            }
+            return rows;
+        }
+    }
+
+    private static void reservedRows() {
+        RowView view = new RowView();
+        List<String> korean = view.rows(SONG.get(0), 0);
+        view.setSupplementLoading(false, true, AiLyricsRepository.translationRows("ko", "ko", SONG));
+        check(view.rows(SONG.get(0), 0).equals(korean) && korean.equals(List.of("text=창문을 열어")), "a Korean line keeps its height while loading");
+        check(view.rows(SONG.get(1), 1).equals(List.of("text=Stay with me", "trans=(reserved)")), "an English line reserves its translation");
+        check(view.rows(SONG.get(2), 2).equals(List.of("text=오늘 밤 come closer", "trans=(reserved)")), "a mixed line reserves its translation");
+        check(view.rows(SONG.get(3), 3).equals(List.of("text=사랑해", "text=Hold me tight", "part:background:trans=(reserved)")),
+                "only the voice with foreign words reserves a row: " + view.rows(SONG.get(3), 3));
+        check(view.rows(SONG.get(2).withSupplements("", "오늘 밤 더 가까이"), 2).equals(List.of("text=오늘 밤 come closer", "trans=오늘 밤 더 가까이")),
+                "the translation takes the reserved row");
+
+        // Pronunciation-first shows the reading in place of the lyrics. The rows still follow the lyrics.
+        List<LyricsLine> read = PronunciationFirst.apply(new LyricsResult(List.of(
+                SONG.get(0).withSupplements("changmuneul yeoreo", ""), SONG.get(1).withSupplements("스테이 위드 미", "")),
+                "fixture", "", false), null).lines;
+        check(view.rows(read.get(0), 0).equals(List.of("text=changmuneul yeoreo", "pron=창문을 열어")), "a romanized Korean line reserves nothing");
+        check(view.rows(read.get(1), 1).equals(List.of("text=스테이 위드 미", "pron=Stay with me", "trans=(reserved)")),
+                "an English line read in Hangul still reserves its translation");
+
+        for (String[] pair : new String[][]{{"en", "ko"}, {"ko", "en"}}) {
+            view.setSupplementLoading(true, true, AiLyricsRepository.translationRows(pair[0], pair[1], SONG));
+            for (int index = 0; index < 3; index++) {
+                check(view.rows(SONG.get(index), index).subList(1, 3).equals(List.of("pron=(reserved)", "trans=(reserved)")),
+                        "every line of another song reserves its rows");
+            }
+            check(view.rows(SONG.get(3), 3).equals(List.of("text=사랑해", "part:lead:pron=(reserved)", "part:lead:trans=(reserved)",
+                    "text=Hold me tight", "part:background:pron=(reserved)", "part:background:trans=(reserved)")), "and so does every voice");
+        }
+    }
+
+    /** The production request method of the lyrics page, up to the repository and the views. */
+    private static final class Page {
+        private final class SupplementGenerationCallback { SupplementGenerationCallback(long generation, String key, LyricsResult base) { } }
+        private final class Requests {
+            void clearMemoryCache() { }
+            void loadSupplements(TrackSnapshot track, LyricsResult base, AiLyricsSettings.Snapshot settings, String source,
+                    boolean clearCache, SupplementGenerationCallback callback) { requests++; }
+        }
+        private static final class Status { void setText(String value) { } }
+        int requests;
+        boolean pronunciation, translation, furigana;
+        final SettingsHolder aiLyricsSettings;
+        final String source;
+        final Requests aiLyricsRepository = new Requests(), furiganaRepository = null;
+        final Status aiSettingsStatusView = null;
+        final TrackSnapshot currentTrack = new TrackSnapshot("Fixture", "Artist", "Album", "com.spotify.music",
+                "spotify:track:0123456789012345678901", "", 10000, 1000, 1000, 1, true, null, "");
+        final String currentLyricsKey = "fixture";
+        LyricsResult currentBaseLyricsResult, currentLyricsResult;
+        AiLyricsRepository.TranslationRows lyricsTranslationRows;
+        boolean aiLyricsGenerating;
+        long aiSupplementGeneration;
+        String pronunciationLoadingProviderName, translationLoadingProviderName;
+        Page(AiLyricsSettings.Snapshot settings, String source, List<LyricsLine> lines) {
+            aiLyricsSettings = new SettingsHolder(settings);
+            this.source = source;
+            currentBaseLyricsResult = new LyricsResult(lines, "fixture", "base", false);
+            requestAiLyrics(false);
+        }
+        String effectiveSelectedSourceLang() { return source; }
+        String ui(String key) { return key; }
+        String aiProviderLoadingText(String format, String fallback) { return fallback; }
+        void clearPreviewRowsCache() { }
+        void requestCulturalAnnotations(boolean clearCache) { }
+        void requestJapaneseFurigana(boolean clearCache) { }
+        boolean shouldGenerateJapaneseFurigana(AiLyricsSettings.Snapshot settings, String source) { return false; }
+        LyricsResult mergeCurrentFuriganaInto(LyricsResult result) { return result; }
+        void setLyricsResultOnViews(LyricsResult result) { }
+        void updateLyricPreview(long position) { }
+        long currentLyricsPlaybackPosition(TrackSnapshot track) { return 0L; }
+        void setLyricsSupplementLoading(boolean pronunciation, boolean translation, boolean furigana) {
+            this.pronunciation = pronunciation;
+            this.translation = translation;
+            this.furigana = furigana;
+        }
+        // INSERT_REQUEST_METHOD
+        String state() { return requests + (aiLyricsGenerating ? " generating" : " idle") + (pronunciation ? " pronunciation" : "") + (translation ? " translation" : ""); }
+    }
+
+    /** The production request method of the Spotify module's cards. */
+    private static final class Card {
+        private final class AiCallback { AiCallback(long request, LyricsResult base) { } }
+        private final class Ai {
+            void loadSupplements(TrackSnapshot track, LyricsResult base, AiLyricsSettings.Snapshot settings, String source,
+                    boolean clearCache, AiCallback callback) { requests++; }
+            void loadCulturalAnnotations(TrackSnapshot track, LyricsResult base, AiLyricsSettings.Snapshot settings, String source,
+                    boolean clearCache, AiCallback callback) { }
+        }
+        private static final class Furigana {
+            void loadFurigana(TrackSnapshot track, LyricsResult base, boolean clearCache, FuriganaRepository.Callback callback) { }
+        }
+        int requests;
+        boolean pronunciationLoading, translationLoading;
+        AiLyricsRepository.TranslationRows translationRows;
+        final SettingsHolder settings;
+        final String sourceLanguage;
+        final TrackSnapshot track = new TrackSnapshot("Fixture", "Artist", "Album", "com.spotify.music",
+                "spotify:track:0123456789012345678901", "", 10000, 1000, 1000, 1, true, null, "");
+        final Ai ai = new Ai();
+        final Furigana furigana = new Furigana();
+        LyricsResult base, result, furiganaResult;
+        Card(AiLyricsSettings.Snapshot settings, String source, List<LyricsLine> lines) {
+            this.settings = new SettingsHolder(settings);
+            sourceLanguage = source;
+            base = result = new LyricsResult(lines, "fixture", "base", false);
+            loadSupplements(1L);
+        }
+        boolean valid(long request, String key) { return true; }
+        boolean isCurrentBase(LyricsResult value) { return true; }
+        LyricsResult withFurigana(LyricsResult target, LyricsResult ruby) { return target; }
+        void renderCards() { }
+        // INSERT_CARD_REQUEST_METHOD
+        String state() { return requests + (pronunciationLoading ? " pronunciation" : "") + (translationLoading ? " translation" : ""); }
+    }
+
+    private static String requestedRows(AiLyricsRepository.TranslationRows requested) {
+        List<String> rows = new ArrayList<>();
+        for (int index = 0; index < SONG.size(); index++) {
+            for (int part = -1; part < 2; part++) if (requested.contains(index, part)) rows.add(index + ":" + part);
+        }
+        return String.join(" ", rows);
+    }
+
+    private static void pageAndCardRequests() throws Exception {
+        AiLyricsSettings.Snapshot settings = (AiLyricsSettings.Snapshot) unsafe.allocateInstance(AiLyricsSettings.Snapshot.class);
+        put(settings, "defaultRule", new AiLyricsSettings.LanguageRule("default", true, false, "ko"));
+        put(settings, "languageRules", Collections.emptyMap());
+        put(settings, "providerProfiles", Collections.emptyMap());
+        put(settings, "uiLang", "ko");
+        put(settings, "aiProviderOrder", List.of("google-translate", "pronunciation-lab"));
+        put(settings, "aiProviderEnabled", Map.of("google-translate", true, "pronunciation-lab", true));
+        put(settings, "googleTranslateEnabled", true);
+        Page mixed = new Page(settings, "ko", SONG);
+        check(mixed.state().equals("1 generating translation"), "a Korean song with foreign words loads a translation: " + mixed.state());
+        check(requestedRows(mixed.lyricsTranslationRows).equals("1:-1 2:-1 3:1"), "the page learns which rows load");
+        Card card = new Card(settings, "ko", SONG);
+        check(card.state().equals("1 translation") && requestedRows(card.translationRows).equals("1:-1 2:-1 3:1"), "so do the module's cards: " + card.state());
+        Page korean = new Page(settings, "ko", SONG.subList(0, 1));
+        check(korean.state().equals("0 idle") && korean.currentLyricsResult == korean.currentBaseLyricsResult,
+                "a Korean song without foreign words asks for nothing: " + korean.state());
+        check(new Card(settings, "ko", SONG.subList(0, 1)).state().equals("0"), "nor does a card");
+        check(new Page(settings, "en", SONG).lyricsTranslationRows == AiLyricsRepository.TranslationRows.ALL, "other songs load every row");
+        card = new Card(settings, "en", SONG);
+        check(card.state().equals("1 translation") && card.translationRows == AiLyricsRepository.TranslationRows.ALL, "in the module as well");
+        put(settings, "defaultRule", new AiLyricsSettings.LanguageRule("default", true, true, "ko"));
+        check(new Page(settings, "ko", SONG.subList(0, 1)).state().equals("1 generating pronunciation"), "pronunciation alone still loads");
+        check(new Card(settings, "ko", SONG.subList(0, 1)).state().equals("1 pronunciation"), "in a card too");
+        check(new Page(settings, "ko", SONG).state().equals("1 generating pronunciation translation"), "both load in a mixed song");
     }
 
     private static StreamConnection streamConnection;
@@ -320,7 +537,9 @@ public final class SupplementLoadingRegression {
         parallelCompletion(true);
         independentTasks();
         new SupplementLoadingRegression().previewLoading();
+        reservedRows();
+        pageAndCardRequests();
         providerCompletion();
-        System.out.println("PASS " + assertions + " checks: stream/completion ordering, terminal errors, independent tasks, disabled pronunciation, empty final rows, SSE completion without EOF");
+        System.out.println("PASS " + assertions + " checks: stream/completion ordering, terminal errors, independent tasks, disabled pronunciation, foreign words in Korean songs, empty final rows, SSE completion without EOF");
     }
 }

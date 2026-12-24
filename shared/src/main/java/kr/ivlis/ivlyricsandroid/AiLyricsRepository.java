@@ -23,6 +23,7 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.BitSet;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -31,6 +32,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.function.BiConsumer;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -536,6 +538,46 @@ final class AiLyricsRepository {
         }
     }
 
+    /**
+     * The rows a translation is requested for, by line and vocal part like a {@link SupplementRequest}
+     * (part -1 is the whole line). The lyric views reserve an empty row for these while it loads.
+     */
+    static final class TranslationRows {
+        static final TranslationRows ALL = new TranslationRows(null);
+
+        private final Map<Integer, BitSet> partsByLine;
+
+        private TranslationRows(Map<Integer, BitSet> partsByLine) {
+            this.partsByLine = partsByLine;
+        }
+
+        boolean contains(int lineIndex, int partIndex) {
+            if (partsByLine == null) return true;
+            BitSet parts = partsByLine.get(lineIndex);
+            return parts != null && parts.get(partIndex + 1);
+        }
+
+        boolean isEmpty() {
+            return partsByLine != null && partsByLine.isEmpty();
+        }
+    }
+
+    /**
+     * Every row for lyrics in another language. Lyrics that are already in the translation language
+     * have none, except the rows with foreign words in a Korean song.
+     */
+    static TranslationRows translationRows(String sourceLang, String targetLang, List<LyricsLine> lines) {
+        if (!AiLyricsSettings.isSameLanguage(sourceLang, targetLang)) return TranslationRows.ALL;
+        Map<Integer, BitSet> partsByLine = new HashMap<>();
+        if (SameLanguageLyrics.applies(sourceLang, targetLang)) {
+            for (SupplementRequest request : buildSupplementRequests(lines)) {
+                if (!SameLanguageLyrics.hasForeignWords(request.text)) continue;
+                partsByLine.computeIfAbsent(request.lineIndex, line -> new BitSet()).set(request.partIndex + 1);
+            }
+        }
+        return new TranslationRows(partsByLine);
+    }
+
     private static final class SupplementResult {
         final SupplementRequest request;
         final String pronunciation;
@@ -968,13 +1010,18 @@ final class AiLyricsRepository {
             callback.onAiLyricsLoaded(trackKey, baseResult);
             return;
         }
+        boolean translationSkipped = settings.shouldSkipTranslation(sourceLang, targetLang, baseResult.lines);
+        // Only the foreign words of a Korean song: earlier results under the plain keys lack them.
+        String translationCacheSuffix = rule.translationEnabled && !translationSkipped
+                && SameLanguageLyrics.applies(sourceLang, targetLang) ? SameLanguageLyrics.CACHE_SUFFIX : "";
         String cacheKey = trackKey
                 + "|source=" + sourceLang
                 + "|detected=" + detectedSourceLang
                 + "|prompt=" + SUPPLEMENT_PROMPT_VERSION
                 + "|" + settings.cacheKey()
                 + (rule.pronunciationEnabled ? settings.pronunciationLabCacheKey() : "")
-                + "|text=" + sha256(textPayload);
+                + "|text=" + sha256(textPayload)
+                + translationCacheSuffix;
         String pronunciationCacheKey = supplementTaskCacheKey(
                 trackKey,
                 detectedSourceLang,
@@ -1007,7 +1054,6 @@ final class AiLyricsRepository {
             }
         }
 
-        boolean translationSkipped = settings.shouldSkipTranslation(sourceLang, targetLang);
         // Line pronunciation: a ready AI provider or Pronunciation Lab (keyless, so it is always ready when on).
         boolean pronunciationReady = settings.hasLinePronunciationProvider();
         boolean translationReady = settings.hasLyricsTranslationProvider();
@@ -1048,7 +1094,7 @@ final class AiLyricsRepository {
                 textPayload,
                 SUPPLEMENT_TASK_TRANSLATION,
                 targetLang
-        );
+        ) + translationCacheSuffix;
 
         if (!bypassCache && needsPronunciation) {
             LyricsResult pronunciationCached = cachedResult(pronunciationCacheKey);
@@ -2322,6 +2368,7 @@ final class AiLyricsRepository {
                                     prompt,
                                     providerSettings,
                                     requests,
+                                    null,
                                     SUPPLEMENT_TASK_PRONUNCIATION,
                                     session,
                                     true,
@@ -2358,7 +2405,17 @@ final class AiLyricsRepository {
                 for (SupplementRequest request : requests) {
                     sourceTexts.add(request.text);
                 }
-                prompt = buildTranslationPrompt(requests, targetLang);
+                // Lyrics already in the target language only reach this task for their foreign words.
+                boolean foreignWordsOnly = SameLanguageLyrics.applies(sourceLang, targetLang);
+                List<SupplementRequest> promptRequests = requests;
+                if (foreignWordsOnly) {
+                    promptRequests = new ArrayList<>();
+                    for (SupplementRequest request : requests) {
+                        if (SameLanguageLyrics.hasForeignWords(request.text)) promptRequests.add(request);
+                    }
+                    log.write("ai translation limited to foreign words: lines=" + promptRequests.size() + "/" + expectedLineCount);
+                }
+                prompt = buildTranslationPrompt(promptRequests, targetLang, foreignWordsOnly);
                 for (String providerId : settings.enabledAiProviderOrder()) {
                     AiLyricsSettings.Provider provider = AiLyricsSettings.aiProviderById(providerId);
                     if (provider == null || !provider.canTranslate()) {
@@ -2366,22 +2423,23 @@ final class AiLyricsRepository {
                         continue;
                     }
                     session.resetTranslationValues();
+                    // Each provider kind gets its own rows, so a fallback plans the request again.
+                    SameLanguageLyrics.Plan plan = foreignWordsOnly
+                            ? SameLanguageLyrics.plan(sourceTexts, provider.translationOnly()) : null;
+                    List<String> rows = plan == null ? sourceTexts : plan.rows;
                     try {
                         if ("deepl".equals(provider.id)) {
                             AiLyricsSettings.Snapshot profile = settings.forProvider(provider.id);
                             if (profile == null || !profile.hasApiKey()) continue;
                             session.setProvider(false, provider.label);
                             reportSupplementProvider(trackKey, callback, false, provider.label);
-                            values = translateDeepL(sourceTexts, targetLang, profile, true);
+                            values = translateDeepL(rows, targetLang, profile, true);
                         } else if (provider.localModel) {
                             session.setProvider(false, provider.label);
                             reportSupplementProvider(trackKey, callback, false, provider.label);
                             log.write("translation attempt: provider=" + provider.label);
-                            values = LocalAiProvider.translate(localAiContext, settings, sourceTexts, targetLang,
-                                    (row, value) -> {
-                                        session.setTranslationValue(row, value);
-                                        partialDispatcher.request();
-                                    });
+                            values = LocalAiProvider.translate(localAiContext, settings, rows, targetLang,
+                                    translationRowSink(session, plan, partialDispatcher)::onRow);
                             log.write("translation response: provider=" + provider.label + " / lines=" + values.size());
                         } else if (provider.keyless) {
                             session.setProvider(false, provider.label);
@@ -2389,7 +2447,7 @@ final class AiLyricsRepository {
                             log.write("translation attempt: provider=" + provider.label);
                             KeylessTranslationProviders.Result result = KeylessTranslationProviders.translateWithProvider(
                                     provider.id,
-                                    sourceTexts,
+                                    rows,
                                     targetLang
                             );
                             values = result.values;
@@ -2405,11 +2463,12 @@ final class AiLyricsRepository {
                             session.setProvider(false, provider.label);
                             reportSupplementProvider(trackKey, callback, false, provider.label);
                             log.write("ai translation stream request: provider=" + provider.label
-                                    + " / model=" + providerSettings.model + " / lines=" + expectedLineCount);
+                                    + " / model=" + providerSettings.model + " / lines=" + rows.size());
                             values = loadSupplementValuesStreamFirst(
                                     prompt,
                                     providerSettings,
-                                    requests,
+                                    promptRequests,
+                                    plan,
                                     SUPPLEMENT_TASK_TRANSLATION,
                                     session,
                                     false,
@@ -2424,6 +2483,7 @@ final class AiLyricsRepository {
                             );
                         }
                         if (values != null) {
+                            if (plan != null) values = plan.restore(values);
                             break;
                         }
                     } catch (Exception providerError) {
@@ -2525,6 +2585,7 @@ final class AiLyricsRepository {
             String prompt,
             AiLyricsSettings.Snapshot settings,
             List<SupplementRequest> requests,
+            SameLanguageLyrics.Plan plan,
             String taskName,
             SupplementSession session,
             boolean pronunciation,
@@ -2541,7 +2602,7 @@ final class AiLyricsRepository {
             if (pronunciation) session.resetPronunciationValues();
             else session.resetTranslationValues();
             partialDispatcher.request();
-        }, connection -> loadSupplementValuesStreamFirstSingle(prompt, connection, requests, taskName,
+        }, connection -> loadSupplementValuesStreamFirstSingle(prompt, connection, requests, plan, taskName,
                 session, pronunciation, trackKey, rule, sourceLang, targetLang, pronunciationLang,
                 translationSkipped, partialDispatcher, log));
     }
@@ -2550,6 +2611,7 @@ final class AiLyricsRepository {
             String prompt,
             AiLyricsSettings.Snapshot settings,
             List<SupplementRequest> requests,
+            SameLanguageLyrics.Plan plan,
             String taskName,
             SupplementSession session,
             boolean pronunciation,
@@ -2563,12 +2625,8 @@ final class AiLyricsRepository {
             LogSink log
     ) throws Exception {
         TaggedTextStreamAccumulator accumulator = new TaggedTextStreamAccumulator(requests.size());
-        StreamRowSink rowSink = (index, value) -> {
-            if (pronunciation) {
-                session.setPronunciationValue(index, value);
-            } else {
-                session.setTranslationValue(index, value);
-            }
+        StreamRowSink rowSink = !pronunciation ? translationRowSink(session, plan, partialDispatcher) : (index, value) -> {
+            session.setPronunciationValue(index, value);
             partialDispatcher.request();
         };
 
@@ -2589,6 +2647,19 @@ final class AiLyricsRepository {
             String raw = callProviderRaw(prompt, settings);
             return parseTaggedTextLines(raw, requests, taskName, log);
         }
+    }
+
+    /** Shows streamed translation rows. The rows of a plan appear on their lyric line once it is complete. */
+    private static StreamRowSink translationRowSink(
+            SupplementSession session,
+            SameLanguageLyrics.Plan plan,
+            SupplementPartialDispatcher partialDispatcher
+    ) {
+        BiConsumer<Integer, String> sink = (index, value) -> {
+            session.setTranslationValue(index, value);
+            partialDispatcher.request();
+        };
+        return (plan == null ? sink : plan.stream(sink))::accept;
     }
 
     private void reportSupplementProvider(String trackKey, Callback callback, boolean pronunciation, String label) {
@@ -4058,11 +4129,17 @@ final class AiLyricsRepository {
         return "HTTP " + statusCode;
     }
 
-    private String buildTranslationPrompt(List<SupplementRequest> requests, String lang) {
+    private String buildTranslationPrompt(List<SupplementRequest> requests, String lang, boolean foreignWordsOnly) {
         AiLyricsSettings.Language langInfo = AiLyricsSettings.languageInfo(lang);
         int lineCount = requests == null ? 0 : requests.size();
         return "You are a lyrics translator. Translate these " + lineCount
                 + " indexed rows of song lyrics into " + langInfo.name + " (" + langInfo.nativeName + ").\n\n"
+                + (foreignWordsOnly
+                ? "MIXED-LANGUAGE LYRICS:\n"
+                + "- These lines come from a song that is mostly in " + langInfo.name + ". Every line contains words in another language.\n"
+                + "- Translate only the words that are not in " + langInfo.name + ", and keep the existing " + langInfo.name
+                + " words as written. Change only the particles or endings needed to join them.\n\n"
+                : "")
                 + "CRITICAL RULES:\n"
                 + "- This is a TRANSLATION task - translate the MEANING of each line\n"
                 + "- Output must be written in " + langInfo.name + " (" + langInfo.nativeName + ") only\n"

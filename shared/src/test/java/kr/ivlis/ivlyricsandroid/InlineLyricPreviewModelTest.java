@@ -146,11 +146,36 @@ public final class InlineLyricPreviewModelTest {
         int selection = AiLyricsSettings.PREVIEW_ITEM_ORIGINAL | AiLyricsSettings.PREVIEW_ITEM_TRANSLATION;
         assertEquals(1, model(Collections.singletonList(line), settings(selection, false,
                 Collections.emptyMap()), "en").rows(modelEntry(line)).size());
-        assertEquals(1, model(Collections.singletonList(line), settings(selection, true,
-                Collections.emptyMap()), "ko").rows(modelEntry(line)).size());
+        LyricsLine korean = new LyricsLine(1000, 3000, "창문을 열어", Collections.emptyList())
+                .withSupplements("", "cached translation");
+        assertEquals(1, model(Collections.singletonList(korean), settings(selection, true,
+                Collections.emptyMap()), "ko").rows(modelEntry(korean)).size());
         AiLyricsSettings.LanguageRule off = new AiLyricsSettings.LanguageRule("en", false, false, "ko");
         assertEquals(1, model(Collections.singletonList(line), settings(selection, true,
                 Collections.singletonMap("en", off)), "en-US").rows(modelEntry(line)).size());
+    }
+
+    @Test public void koreanSongAwaitsAndShowsTranslationsOnlyForLinesWithForeignWords() throws Exception {
+        int selection = AiLyricsSettings.PREVIEW_ITEM_ORIGINAL | AiLyricsSettings.PREVIEW_ITEM_TRANSLATION;
+        AiLyricsSettings.Snapshot settings = settings(selection, true, Collections.emptyMap());
+        LyricsLine korean = new LyricsLine(1000, 2000, "창문을 열어", Collections.emptyList());
+        LyricsLine mixed = new LyricsLine(2000, 3000, "오늘 밤 come closer", Collections.emptyList());
+        LyricsLine duet = new LyricsLine(3000, 4000, "사랑해", Collections.emptyList(), "", "vocal", Arrays.asList(
+                new LyricsLine.VocalPart("lead", "lead", "", "vocal", "사랑해", Collections.emptyList()),
+                new LyricsLine.VocalPart("backing", "background", "", "vocal", "Hold me tight", Collections.emptyList())));
+        LyricsResult song = new LyricsResult(Arrays.asList(korean, mixed, duet), "fixture", "", false);
+        InlineLyricPreviewModel loading = new InlineLyricPreviewModel(song, settings, 12000L, false, true, "ko");
+        InlineLyricPreviewModel finished = new InlineLyricPreviewModel(song, settings, 12000L, false, false, "ko");
+        assertEquals(1, loading.rows(loading.at(1500)).size());
+        assertEquals(finished.rows(finished.at(1500)).get(0).text, loading.rows(loading.at(1500)).get(0).text);
+        assertEquals(2, loading.rows(loading.at(2500)).size());
+        assertEquals(2, loading.rows(loading.at(3500)).size());
+        InlineLyricPreviewModel translated = new InlineLyricPreviewModel(new LyricsResult(Arrays.asList(korean,
+                mixed.withSupplements("", "오늘 밤 더 가까이"), duet), "fixture", "", false), settings, 12000L, false, true, "ko");
+        assertEquals("오늘 밤 더 가까이", translated.rows(translated.at(2500)).get(1).text);
+        // Every line of a song in another language still waits.
+        InlineLyricPreviewModel foreign = new InlineLyricPreviewModel(song, settings, 12000L, false, true, "en");
+        for (long position : new long[]{1500, 2500, 3500}) assertEquals(2, foreign.rows(foreign.at(position)).size());
     }
 
     @Test public void disabledPronunciationHidesCachedAndLoadingRowsWithoutChangingPreviewSelection() throws Exception {

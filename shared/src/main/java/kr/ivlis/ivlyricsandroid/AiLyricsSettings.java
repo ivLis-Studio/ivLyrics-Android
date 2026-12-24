@@ -2887,8 +2887,10 @@ final class AiLyricsSettings implements SharedPreferences.OnSharedPreferenceChan
             return resolveOutputLanguage(outputLang, uiLang);
         }
 
-        boolean shouldSkipTranslation(String sourceLang, String resolvedTargetLang) {
-            return ruleForSource(sourceLang).translationEnabled && isSameLanguage(sourceLang, resolvedTargetLang);
+        /** Whether translation, although on, has nothing to do for these lyrics or this line. */
+        boolean shouldSkipTranslation(String sourceLang, String resolvedTargetLang, List<LyricsLine> lines) {
+            return ruleForSource(sourceLang).translationEnabled
+                    && AiLyricsRepository.translationRows(sourceLang, resolvedTargetLang, lines).isEmpty();
         }
 
         String cacheKey() {

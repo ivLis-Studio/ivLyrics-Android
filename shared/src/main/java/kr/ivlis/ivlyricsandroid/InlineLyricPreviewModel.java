@@ -19,6 +19,7 @@ final class InlineLyricPreviewModel {
     private final boolean translationLoading;
     private final boolean pronunciationEnabled;
     private final boolean translationEnabled;
+    private final String sourceLanguage;
     private final long[] boundaries;
     private final Map<LyricsLine, List<MainLyricPreviewView.PreviewLine>> rowCache = new IdentityHashMap<>();
     private int cachedBucket = Integer.MIN_VALUE;
@@ -33,9 +34,9 @@ final class InlineLyricPreviewModel {
         trackDurationMs = durationMs;
         this.pronunciationLoading = pronunciationLoading;
         this.translationLoading = translationLoading;
+        this.sourceLanguage = sourceLanguage;
         pronunciationEnabled = settings.ruleForSource(sourceLanguage).pronunciationEnabled;
-        translationEnabled = settings.ruleForSource(sourceLanguage).translationEnabled
-                && !settings.shouldSkipTranslation(sourceLanguage, settings.resolveTargetLanguage(sourceLanguage));
+        translationEnabled = settings.ruleForSource(sourceLanguage).translationEnabled;
         TreeSet<Long> changes = new TreeSet<>();
         changes.add(0L);
         changes.add(Math.max(0L, durationMs));
@@ -91,7 +92,9 @@ final class InlineLyricPreviewModel {
                     original.text, original.rubyText, original.syllables, original.kind,
                     pronunciationLoading, AiLyricsSettings.TYPO_MAIN_PREVIEW_PRONUNCIATION);
         }
-        if (translationEnabled && (!line.translationText.trim().isEmpty()
+        if (translationEnabled && !settings.shouldSkipTranslation(sourceLanguage,
+                settings.resolveTargetLanguage(sourceLanguage), Collections.singletonList(line))
+                && (!line.translationText.trim().isEmpty()
                 || (translationLoading && AiLyricsSettings.previewItemEnabled(items, AiLyricsSettings.PREVIEW_ITEM_TRANSLATION)))) {
             addSupplementPreviewRow(rows, line.translationText, ui("loading.translation"),
                     original.text, original.rubyText, original.syllables, original.kind,

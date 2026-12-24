@@ -47,10 +47,29 @@ def declaration(text, signature):
     return text[start:cursor]
 
 activity = SHARED / "BaseLyricsActivity.java"
-preview_loading = declaration(activity.read_text(), "private boolean isPreviewSupplementGenerating(int item)")
+preview_loading = declaration(activity.read_text(), "private boolean isPreviewSupplementGenerating(int item, LyricsLine line)")
+request = declaration(activity.read_text(), "protected void requestAiLyrics(boolean clearCache)")
+view = SHARED / "LyricsView.java"
+bridge = SHARED / "IvLyricsBridge.java"
+view_rows = "\n".join(declaration(view.read_text(), signature) for signature in (
+    "void setSupplementLoading(",
+    "private List<DrawGroup> buildLyricGroups(",
+    "private List<DrawGroup> buildVocalGroups(",
+    "private void addVocalPartSupplementGroups(",
+    "private boolean shouldUseVocalPartSupplements(",
+    "private boolean hasVocalPartSupplements(",
+    "private int displayableVocalPartCount(",
+    "private void addSupplementGroups(",
+    "private String supplementPlaceholderText(LyricsLine line)",
+    "private String supplementPlaceholderText(LyricsLine.VocalPart part)",
+    "private String supplementPlaceholderText(String sourceText)",
+))
 test_file = work / "SupplementLoadingRegression.java"
 test_file.write_text((ROOT / "tests/SupplementLoadingRegression.java.in").read_text()
-                     .replace("// INSERT_PREVIEW_LOADING_METHOD", preview_loading))
+                     .replace("// INSERT_PREVIEW_LOADING_METHOD", preview_loading)
+                     .replace("// INSERT_VIEW_ROW_METHODS", view_rows)
+                     .replace("// INSERT_REQUEST_METHOD", request)
+                     .replace("// INSERT_CARD_REQUEST_METHOD", declaration(bridge.read_text(), "void loadSupplements(long request)")))
 files = [SHARED / name for name in ("LyricsLine.java", "LyricsResult.java", "LyricsDiskCache.java", "AiLyricsRepository.java")]
 files += [handler, clock, ROOT / "tests/android/os/Looper.java",
           test_file]
@@ -60,7 +79,7 @@ result = subprocess.run([java_tool("java"), "-cp", test_classpath,
                          "kr.ivlis.ivlyricsandroid.SupplementLoadingRegression"],
                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=30)
 report = "Production AI lifecycle, synthetic settings/lyrics, controlled main-thread queue. No provider/device calls.\n"
-for file in files[:4] + [activity]:
+for file in files[:4] + [activity, view, bridge]:
     report += f"{file.name} SHA256 {hashlib.sha256(file.read_bytes()).hexdigest()}\n"
 report += result.stdout
 (work / "result.txt").write_text(report)

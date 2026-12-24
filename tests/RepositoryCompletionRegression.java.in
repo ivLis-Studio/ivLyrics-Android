@@ -3,6 +3,7 @@ package kr.ivlis.ivlyricsandroid;
 import android.os.Handler;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
+import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.lang.reflect.Field;
@@ -12,13 +13,20 @@ import java.lang.reflect.Proxy;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.net.URLConnection;
+import java.net.URLDecoder;
 import java.net.URLStreamHandler;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.AbstractExecutorService;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import org.json.JSONArray;
 import org.json.JSONObject;
 import sun.misc.Unsafe;
 
@@ -28,6 +36,10 @@ public final class RepositoryCompletionRegression {
     private static final AtomicInteger connections = new AtomicInteger();
     private static int assertions;
     private static volatile boolean rejectRequests;
+    // Mixed-language songs: providers answer every row R with "T:R" and record what they received.
+    private static volatile boolean echoRows;
+    private static final List<String> prompts = new ArrayList<>();
+    private static final List<List<String>> plainTexts = new ArrayList<>();
 
     static {
         try {
@@ -101,6 +113,7 @@ public final class RepositoryCompletionRegression {
         int completed, partial, errors;
         boolean pronunciationLoading = true, translationLoading = true, finished;
         LyricsResult result;
+        final List<List<String>> streamed = new ArrayList<>();
 
         AiLyricsRepository.Callback callback() {
             return (AiLyricsRepository.Callback) Proxy.newProxyInstance(getClass().getClassLoader(),
@@ -125,6 +138,7 @@ public final class RepositoryCompletionRegression {
                 case "onAiLyricsPartialLoaded":
                     partial++;
                     result = (LyricsResult) args[1];
+                    streamed.add(translations(result));
                     progress((boolean) args[2], (boolean) args[3], (boolean) args[4]);
                     break;
                 case "onAiLyricsError":
@@ -144,7 +158,7 @@ public final class RepositoryCompletionRegression {
     }
 
     private static final class Connection extends HttpURLConnection {
-        private final boolean rejected = rejectRequests;
+        private final boolean rejected = rejectRequests && url.getHost().equals("fixture.invalid");
         private final ByteArrayOutputStream request = new ByteArrayOutputStream();
 
         Connection(URL url) { super(url); connections.incrementAndGet(); }
@@ -158,6 +172,8 @@ public final class RepositoryCompletionRegression {
         }
         @Override public InputStream getInputStream() {
             String body = request.toString(StandardCharsets.UTF_8);
+            if (url.getHost().equals("translate.googleapis.com")) return bytes(translatePlainText(body));
+            if (echoRows) return echo(body);
             String text = body.contains("PRONUNCIATION task")
                     ? "L0001\tReading one\nL0002\tReading two\n"
                     : "L0001\tMeaning one\nL0002\tMeaning two\n";
@@ -167,6 +183,51 @@ public final class RepositoryCompletionRegression {
         private static InputStream bytes(String value) {
             return new ByteArrayInputStream(value.getBytes(StandardCharsets.UTF_8));
         }
+
+        private static String translatePlainText(String form) {
+            for (String field : form.split("&")) {
+                if (!field.startsWith("q=")) continue;
+                List<String> rows = List.of(URLDecoder.decode(field.substring(2), StandardCharsets.UTF_8).split("\n"));
+                plainTexts.add(rows);
+                return "[[[" + JSONObject.quote("T:" + String.join("\nT:", rows)) + "]]]";
+            }
+            throw new AssertionError("Missing text: " + form);
+        }
+
+        /** Streams the prompt's rows, the last one first. The main thread catches up after every row. */
+        private static InputStream echo(String body) {
+            JSONArray messages = new JSONObject(body).getJSONArray("messages");
+            String prompt = messages.getJSONObject(messages.length() - 1).getString("content");
+            prompts.add(prompt);
+            List<String> events = new ArrayList<>();
+            for (String row : promptRows(prompt)) {
+                String text = row.replace("\t", "\tT:") + "\n";
+                events.add(0, "data: {\"choices\":[{\"delta\":{\"content\":" + JSONObject.quote(text) + "}}]}\n\n");
+            }
+            events.add("data: [DONE]\n\n");
+            Iterator<String> remaining = events.iterator();
+            return new InputStream() {
+                private InputStream event = InputStream.nullInputStream();
+                @Override public int read() throws IOException {
+                    byte[] value = new byte[1];
+                    return read(value, 0, 1) < 0 ? -1 : value[0] & 255;
+                }
+                @Override public int read(byte[] target, int offset, int length) throws IOException {
+                    int count = event.read(target, offset, length);
+                    if (count >= 0) return count;
+                    Handler.drain();
+                    if (!remaining.hasNext()) return -1;
+                    event = bytes(remaining.next());
+                    return event.read(target, offset, length);
+                }
+            };
+        }
+    }
+
+    private static List<String> promptRows(String prompt) {
+        String start = "INPUT_ROWS (tab-separated ID and source text):\n";
+        int from = prompt.indexOf(start) + start.length();
+        return List.of(prompt.substring(from, prompt.indexOf("\n\n", from)).split("\n"));
     }
 
     private static void await(Observer observer) throws Exception {
@@ -295,10 +356,173 @@ public final class RepositoryCompletionRegression {
         }
     }
 
+    private static final String KEY = "(?s).*\\|text=[0-9a-f]{64}";
+    private static final String KEY_WITH_FOREIGN_WORDS = KEY + "\\|sameLanguage=1";
+
+    private static LyricsLine line(long start, String text) {
+        return new LyricsLine(start, start + 3000, text, List.of());
+    }
+
+    private static LyricsResult mixedSong() {
+        LyricsLine.VocalPart lead = new LyricsLine.VocalPart("lead", "lead", "", "vocal", "사랑해", List.of());
+        LyricsLine.VocalPart backing = new LyricsLine.VocalPart("back", "background", "", "vocal", "Hold me tight", List.of());
+        return new LyricsResult(List.of(line(1000, "창문을 열어"), line(4000, "Stay with me"),
+                line(7000, "오늘 밤 baby come closer, 내게 와 all night"), line(10000, "Oh yeah"),
+                new LyricsLine(13000, 16000, "사랑해", List.of(), "", "vocal", List.of(lead, backing)),
+                line(16000, "너와 나")), "fixture", "base", false);
+    }
+
+    /** Every line's translation, or those of its voices. */
+    private static List<String> translations(LyricsResult result) {
+        List<String> values = new ArrayList<>();
+        for (LyricsLine line : result.lines) {
+            if (line.vocalParts.isEmpty()) values.add(line.translationText);
+            for (LyricsLine.VocalPart part : line.vocalParts) values.add(part.translationText);
+        }
+        return values;
+    }
+
+    private static AiLyricsSettings.Snapshot settings(boolean pronunciation, String target, String... providers) throws Exception {
+        AiLyricsSettings.Snapshot settings = settings(pronunciation, true);
+        Map<String, Boolean> enabled = new HashMap<>();
+        for (String provider : providers) enabled.put(provider, true);
+        put(settings, "defaultRule", new AiLyricsSettings.LanguageRule("default", true, pronunciation, target));
+        put(settings, "aiProviderOrder", List.of(providers));
+        put(settings, "aiProviderEnabled", enabled);
+        put(settings, "googleTranslateEnabled", enabled.containsKey("google-translate"));
+        return settings;
+    }
+
+    /** Runs provider tasks on the calling thread, so every streamed state is deterministic. */
+    private static AiLyricsRepository inlineRepository() throws Exception {
+        ExecutorService inline = new AbstractExecutorService() {
+            @Override public void execute(Runnable task) { task.run(); }
+            @Override public void shutdown() { }
+            @Override public List<Runnable> shutdownNow() { return List.of(); }
+            @Override public boolean isShutdown() { return false; }
+            @Override public boolean isTerminated() { return false; }
+            @Override public boolean awaitTermination(long timeout, TimeUnit unit) { return true; }
+        };
+        AiLyricsRepository repository = new AiLyricsRepository();
+        put(repository, "executor", inline);
+        return repository;
+    }
+
+    private static Observer load(AiLyricsRepository repository, LyricsResult source,
+            AiLyricsSettings.Snapshot settings, String language) throws Exception {
+        prompts.clear();
+        plainTexts.clear();
+        LocalAiProvider.received.clear();
+        Observer observer = new Observer();
+        repository.loadSupplements(track(), source, settings, language, false, observer.callback());
+        await(observer);
+        check(observer.errors == 0 && AiLyricsRepository.hasSameBaseLyrics(source, observer.result), "Supplements load");
+        return observer;
+    }
+
+    private static void foreignWordsInKoreanSongs() throws Exception {
+        echoRows = true;
+        List<String> whole = List.of("", "T:Stay with me", "T:오늘 밤 baby come closer, 내게 와 all night", "", "", "T:Hold me tight", "");
+        List<String> phrases = List.of("", "T:Stay with me", "오늘 밤 T:baby come closer, 내게 와 T:all night", "", "", "T:Hold me tight", "");
+        List<String> phraseRows = List.of("Stay with me", "baby come closer", "all night", "Hold me tight");
+
+        // A prompted provider gets the whole lines. The song's language comes from detection here.
+        AiLyricsRepository repository = inlineRepository();
+        Observer prompted = load(repository, mixedSong(), settings(true, "ko", "chatgpt"), "");
+        check(prompts.size() == 2 && promptRows(prompts.get(0)).size() == 7 && !prompts.get(0).contains("MIXED-LANGUAGE"),
+                "Pronunciation covers every row and a translation follows: " + prompts.size() + " requests");
+        check(promptRows(prompts.get(1)).equals(List.of("L0001\tStay with me",
+                "L0002\t오늘 밤 baby come closer, 내게 와 all night", "L0003\tHold me tight")), "Only rows with foreign words are translated");
+        check(prompts.get(1).contains("Translate these 3 indexed rows") && prompts.get(1).contains("Output EXACTLY 3 rows")
+                && prompts.get(1).contains("MIXED-LANGUAGE LYRICS:\n- These lines come from a song that is mostly in Korean."),
+                "The prompt explains the mixed lines");
+        check(translations(prompted.result).equals(whole), "Whole lines return to their places: " + translations(prompted.result));
+        List<List<String>> streamed = prompted.streamed.subList(prompted.streamed.size() - 3, prompted.streamed.size());
+        check(streamed.equals(List.of(List.of("", "", "", "", "", "T:Hold me tight", ""),
+                List.of("", "", whole.get(2), "", "", "T:Hold me tight", ""), whole)), "Streamed rows land on their lines: " + streamed);
+        for (String key : cache(repository).keySet()) {
+            check(key.matches(key.contains("|task=pronunciation") ? KEY : KEY_WITH_FOREIGN_WORDS), "Cache key: " + key);
+        }
+        check(cache(repository).size() == 3, "The combined result and both tasks are cached");
+        check(translations(load(repository, mixedSong(), settings(true, "ko", "chatgpt"), "ko").result).equals(whole)
+                && prompts.isEmpty(), "The cached result needs no request");
+
+        // Results stored by earlier versions carry no translation and must not be reused.
+        AiLyricsRepository updated = inlineRepository();
+        for (Map.Entry<String, LyricsResult> entry : cache(repository).entrySet()) {
+            cache(updated).put(entry.getKey().replace("|sameLanguage=1", ""),
+                    entry.getKey().contains("|task=pronunciation") ? entry.getValue() : mixedSong());
+        }
+        check(translations(load(updated, mixedSong(), settings(true, "ko", "chatgpt"), "ko").result).equals(whole)
+                && prompts.size() == 1 && prompts.get(0).contains("TRANSLATION task"), "Only the translation is requested again");
+
+        // Plain-text translators get the foreign phrases, which go back into their lines.
+        Observer plain = load(inlineRepository(), mixedSong(), settings(false, "ko", "google-translate"), "ko");
+        check(plainTexts.equals(List.of(phraseRows)) && prompts.isEmpty(), "Google gets the phrases: " + plainTexts);
+        check(translations(plain.result).equals(phrases), "Phrases return to their lines: " + translations(plain.result));
+
+        // Streamed phrases show a line only when all of them are there.
+        LocalAiProvider.engine = (rows, listener) -> {
+            for (int row : new int[]{2, 3, 1, 0}) {
+                listener.onLine(row, "T:" + rows.get(row));
+                Handler.drain();
+            }
+            return rows.stream().map(row -> "T:" + row).toList();
+        };
+        Observer local = load(inlineRepository(), mixedSong(), settings(false, "ko", "local-ai"), "ko");
+        check(LocalAiProvider.received.equals(List.of(phraseRows)), "Local AI gets the phrases: " + LocalAiProvider.received);
+        check(local.streamed.equals(List.of(List.of("", "", "", "", "", "T:Hold me tight", ""),
+                List.of("", "", phrases.get(2), "", "", "T:Hold me tight", ""), phrases)), "Streamed phrases: " + local.streamed);
+        check(translations(local.result).equals(phrases), "Local AI phrases return to their lines");
+
+        // Each kind of provider plans its own rows, whichever fails first.
+        LocalAiProvider.engine = (rows, listener) -> {
+            listener.onLine(0, "stale");
+            Handler.drain();
+            throw new IOException("fixture engine failure");
+        };
+        Observer toPrompted = load(inlineRepository(), mixedSong(), settings(false, "ko", "local-ai", "chatgpt"), "ko");
+        check(LocalAiProvider.received.equals(List.of(phraseRows)) && promptRows(prompts.get(0)).size() == 3
+                && translations(toPrompted.result).equals(whole), "Plain text falls back to a prompt");
+        check(toPrompted.streamed.get(0).get(1).equals("stale") && toPrompted.streamed.get(1).get(1).isEmpty(),
+                "Rows of the failed provider disappear: " + toPrompted.streamed);
+        rejectRequests = true;
+        AiLyricsSettings.Snapshot promptedFirst = settings(false, "ko", "chatgpt", "google-translate");
+        Observer toPlain = load(inlineRepository(), mixedSong(), promptedFirst, "ko");
+        rejectRequests = false;
+        check(plainTexts.equals(List.of(phraseRows)) && translations(toPlain.result).equals(phrases), "A prompt falls back to plain text");
+
+        // Without foreign words nothing changes: no translation, plain keys.
+        LyricsResult korean = new LyricsResult(List.of(line(1000, "창문을 열어"), line(4000, "Oh yeah 너와"), line(7000, "la la la")),
+                "fixture", "base", false);
+        AiLyricsRepository skipped = inlineRepository();
+        int requests = connections.get();
+        Observer untranslated = load(skipped, korean, settings(false, "ko", "google-translate", "chatgpt"), "ko");
+        check(connections.get() == requests && untranslated.completed == 1 && untranslated.partial == 0, "A Korean song asks for nothing");
+        check(untranslated.result.detail.contains("translation skipped"), "A Korean song stays marked as skipped");
+        load(skipped, korean, settings(true, "ko", "chatgpt"), "ko");
+        check(prompts.size() == 1 && prompts.get(0).contains("PRONUNCIATION task"), "Its pronunciation is still made");
+        check(cache(skipped).size() == 3, "Both combined results and the pronunciation are cached");
+        for (String key : cache(skipped).keySet()) check(key.matches(KEY), "Unchanged cache key: " + key);
+
+        // An English reader still gets the whole song, and other languages keep skipping their own songs.
+        AiLyricsRepository english = inlineRepository();
+        load(english, mixedSong(), settings(false, "en", "chatgpt"), "ko");
+        check(promptRows(prompts.get(0)).size() == 7 && !prompts.get(0).contains("MIXED-LANGUAGE"), "Every row is translated into English");
+        load(english, mixedSong(), settings(false, "en", "google-translate"), "ko");
+        check(plainTexts.stream().mapToInt(List::size).sum() == 7, "Google also gets every row");
+        requests = connections.get();
+        load(english, new LyricsResult(List.of(line(1000, "Stay with me"), line(4000, "Te quiero")), "fixture", "base", false),
+                settings(false, "en", "google-translate"), "en");
+        check(connections.get() == requests, "An English song for an English reader stays skipped");
+        for (String key : cache(english).keySet()) check(key.matches(KEY), "Unchanged cache key: " + key);
+        echoRows = false;
+    }
+
     public static void main(String[] args) throws Exception {
         URL.setURLStreamHandlerFactory(protocol -> new URLStreamHandler() {
             @Override protected URLConnection openConnection(URL url) {
-                if (!url.getHost().equals("fixture.invalid")) {
+                if (!url.getHost().equals("fixture.invalid") && !(echoRows && url.getHost().equals("translate.googleapis.com"))) {
                     throw new AssertionError("Network request escaped synthetic provider: " + url);
                 }
                 return new Connection(url);
@@ -309,6 +533,7 @@ public final class RepositoryCompletionRegression {
         generationAndCombinedCache(true, true);
         complexBasesAndTaskCaches();
         errorsAndDisabledSourceRule();
+        foreignWordsInKoreanSongs();
         System.out.println("Repository completion regression passed: " + assertions + " assertions");
     }
 }

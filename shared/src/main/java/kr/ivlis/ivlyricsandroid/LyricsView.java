@@ -182,6 +182,8 @@ public final class LyricsView extends View {
     private boolean japaneseFuriganaEnabled;
     private boolean pronunciationLoading;
     private boolean translationLoading;
+    // Pronunciation-first can replace the text of a line, so the host names the requested rows.
+    private AiLyricsRepository.TranslationRows translationRows = AiLyricsRepository.TranslationRows.ALL;
     private List<CulturalAnnotation> culturalAnnotations = Collections.emptyList();
     private final Map<Integer, LineRenderInput> lineRenderInputs = new HashMap<>();
     private String culturalAnnotationFontFamily = AiLyricsSettings.CULTURAL_FONT_PRETENDARD;
@@ -617,12 +619,14 @@ public final class LyricsView extends View {
         postInvalidateOnAnimation();
     }
 
-    void setSupplementLoading(boolean pronunciation, boolean translation) {
-        if (pronunciationLoading == pronunciation && translationLoading == translation) {
+    /** While they load, supplements reserve empty rows, translations only for the requested rows. */
+    void setSupplementLoading(boolean pronunciation, boolean translation, AiLyricsRepository.TranslationRows rows) {
+        if (pronunciationLoading == pronunciation && translationLoading == translation && translationRows == rows) {
             return;
         }
         pronunciationLoading = pronunciation;
         translationLoading = translation;
+        translationRows = rows;
         invalidateFrameGroupCache();
         postInvalidateOnAnimation();
     }
@@ -2058,7 +2062,8 @@ public final class LyricsView extends View {
                             renderIndex,
                             partAnimationActive,
                             completedColorOpacity,
-                            distance
+                            distance,
+                            translationLoading && translationRows.contains(lineIndex, line.vocalParts.indexOf(part))
                     );
                 }
                 renderIndex++;
@@ -2074,7 +2079,8 @@ public final class LyricsView extends View {
             int partIndex,
             boolean animationActive,
             float completedColorOpacity,
-            float distance
+            float distance,
+            boolean awaitsTranslation
     ) {
         if (part == null) {
             return;
@@ -2144,7 +2150,7 @@ public final class LyricsView extends View {
                     AiLyricsSettings.TYPO_LYRICS_TRANSLATION,
                     supplementPlaceholderText(part)
             ));
-        } else if (translationLoading) {
+        } else if (awaitsTranslation) {
             groups.add(buildSupplementPlaceholderGroup(
                     supplementPlaceholderText(part),
                     lineIndex,
@@ -2264,7 +2270,7 @@ public final class LyricsView extends View {
                     AiLyricsSettings.TYPO_LYRICS_TRANSLATION,
                     supplementPlaceholderText(line)
             ));
-        } else if (translationLoading) {
+        } else if (translationLoading && translationRows.contains(lineIndex, -1)) {
             groups.add(buildSupplementPlaceholderGroup(
                     supplementPlaceholderText(line),
                     lineIndex,

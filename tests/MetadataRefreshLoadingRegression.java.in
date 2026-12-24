@@ -15,6 +15,7 @@ public final class MetadataRefreshLoadingRegression {
     private boolean aiLyricsGenerating = true;
     private boolean lyricsSupplementPronunciationLoading = true;
     private boolean lyricsSupplementTranslationLoading;
+    private final AiLyricsRepository.TranslationRows lyricsTranslationRows = AiLyricsRepository.TranslationRows.ALL;
     private boolean lyricsSupplementFuriganaLoading = true;
     private boolean lyricsCulturalAnnotationsLoading, metadataTranslationLoading;
     private String pronunciationLoadingProviderName = "fixture AI", translationLoadingProviderName = "";
@@ -32,9 +33,11 @@ public final class MetadataRefreshLoadingRegression {
     }
     private static final class LyricsViewSink {
         boolean pronunciation = true, translation;
-        void setSupplementLoading(boolean pronunciation, boolean translation) {
+        AiLyricsRepository.TranslationRows rows;
+        void setSupplementLoading(boolean pronunciation, boolean translation, AiLyricsRepository.TranslationRows rows) {
             this.pronunciation = pronunciation;
             this.translation = translation;
+            this.rows = rows;
         }
     }
     private static void check(boolean condition, String message) {
@@ -117,6 +120,8 @@ public final class MetadataRefreshLoadingRegression {
                 "final pronunciation and translation reach displayed result");
         check(!lyricsView.pronunciation && !landscapeLyricsView.pronunciation && !pictureInPictureLyricsView.pronunciation,
                 "production loading update clears each lyric surface");
+        check(lyricsView.rows == lyricsTranslationRows && landscapeLyricsView.rows == lyricsTranslationRows
+                && pictureInPictureLyricsView.rows == lyricsTranslationRows, "each lyric surface learns which rows load");
         check(pronunciationLoadingProviderName.isEmpty() && previewInvalidations == 1,
                 "production terminal update clears provider attribution and invalidates preview cache");
         check(lyricsSupplementFuriganaLoading && loadingIndicatorVisible,
