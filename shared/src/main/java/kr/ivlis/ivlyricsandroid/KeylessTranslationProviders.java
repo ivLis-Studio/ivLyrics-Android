@@ -31,9 +31,16 @@ final class KeylessTranslationProviders {
     static final String GOOGLE_LABEL = "Google Translate";
 
     private static final int REQUEST_TIMEOUT_MS = 15_000;
-    private static final int MAX_CHUNK_LINES = 40;
+    // Bing refuses more than 1,000 characters. It also answers with an empty body after about 10 seconds,
+    // and 40 lines of Japanese or Chinese come close to that.
+    private static final Service BING = new Service(KeylessTranslationProviders::translateBingText, 25, 1_000, false);
+    // Google detects one language per request and returns lines in another one unchanged, such as the
+    // English lines of a Korean song.
+    private static final Service GOOGLE = new Service(KeylessTranslationProviders::translateGoogleText, 40, 3_500, true);
     private static final Pattern BLANK = Pattern.compile("[\\s\\p{Z}]*");
     private static final Pattern LYRIC_TEXT = Pattern.compile("[\\p{L}\\p{N}]");
+    private static final Pattern LATIN = Pattern.compile("\\p{IsLatin}");
+    private static final Pattern OTHER_SCRIPT = Pattern.compile("(?!\\p{IsLatin})\\p{L}");
     private static final Pattern SECTION = Pattern.compile("[\\s\\p{Z}]*\\[[^\\]\\r\\n]+][\\s\\p{Z}]*");
     private static final Pattern BACKING_VOCAL = Pattern.compile(
             "([\\s\\p{Z}]*[(（][\\s\\p{Z}]*)([^()（）\\r\\n]+?)([\\s\\p{Z}]*[)）][\\s\\p{Z}]*)"
@@ -76,7 +83,7 @@ final class KeylessTranslationProviders {
         if (bingEnabled) {
             try {
                 return new Result(
-                        translateBatched(texts, targetLanguage, 2_800, KeylessTranslationProviders::translateBingText),
+                        translateBatched(texts, targetLanguage, BING),
                         BING_ID,
                         BING_LABEL
                 );
@@ -87,7 +94,7 @@ final class KeylessTranslationProviders {
         if (googleEnabled) {
             try {
                 return new Result(
-                        translateBatched(texts, targetLanguage, 3_500, KeylessTranslationProviders::translateGoogleText),
+                        translateBatched(texts, targetLanguage, GOOGLE),
                         GOOGLE_ID,
                         GOOGLE_LABEL
                 );
@@ -108,14 +115,14 @@ final class KeylessTranslationProviders {
     ) throws Exception {
         if (BING_ID.equals(providerId)) {
             return new Result(
-                    translateBatched(texts, targetLanguage, 2_800, KeylessTranslationProviders::translateBingText),
+                    translateBatched(texts, targetLanguage, BING),
                     BING_ID,
                     BING_LABEL
             );
         }
         if (GOOGLE_ID.equals(providerId)) {
             return new Result(
-                    translateBatched(texts, targetLanguage, 3_500, KeylessTranslationProviders::translateGoogleText),
+                    translateBatched(texts, targetLanguage, GOOGLE),
                     GOOGLE_ID,
                     GOOGLE_LABEL
             );
@@ -130,14 +137,14 @@ final class KeylessTranslationProviders {
     ) throws Exception {
         if (BING_ID.equals(providerId)) {
             return new Result(
-                    translateBatched(texts, targetLanguage, 2_800, KeylessTranslationProviders::translateBingText, false),
+                    translateBatched(texts, targetLanguage, BING, false),
                     BING_ID,
                     BING_LABEL
             );
         }
         if (GOOGLE_ID.equals(providerId)) {
             return new Result(
-                    translateBatched(texts, targetLanguage, 3_500, KeylessTranslationProviders::translateGoogleText, false),
+                    translateBatched(texts, targetLanguage, GOOGLE, false),
                     GOOGLE_ID,
                     GOOGLE_LABEL
             );
@@ -151,20 +158,21 @@ final class KeylessTranslationProviders {
         }
     }
 
+    /** A translator, the most it gets in one request and whether Latin lines need requests of their own. */
+    private record Service(TextTranslator translator, int maxLines, int maxCharacters, boolean separateScripts) {}
+
     private static List<String> translateBatched(
             List<String> source,
             String targetLanguage,
-            int maxCharacters,
-            TextTranslator translator
+            Service service
     ) throws Exception {
-        return translateBatched(source, targetLanguage, maxCharacters, translator, true);
+        return translateBatched(source, targetLanguage, service, true);
     }
 
     private static List<String> translateBatched(
             List<String> source,
             String targetLanguage,
-            int maxCharacters,
-            TextTranslator translator,
+            Service service,
             boolean preserveLyricsStructure
     ) throws Exception {
         if (source == null || source.isEmpty()) return Collections.emptyList();
@@ -200,19 +208,23 @@ final class KeylessTranslationProviders {
                 }
             }
         }
+        int latinCount = preserveLyricsStructure && service.separateScripts() ? moveLatinFirst(pending, destinations) : 0;
         int start = 0;
         while (start < pending.size()) {
             int end = start;
             int characterCount = 0;
-            while (end < pending.size() && end - start < MAX_CHUNK_LINES) {
+            int groupEnd = start < latinCount ? latinCount : pending.size();
+            while (end < groupEnd && end - start < service.maxLines()) {
                 int nextLength = pending.get(end).length() + (end > start ? 1 : 0);
-                if (end > start && characterCount + nextLength > maxCharacters) {
+                if (end > start && characterCount + nextLength > service.maxCharacters()) {
                     break;
                 }
                 characterCount += nextLength;
                 end++;
             }
-            List<String> translated = translateAligned(pending.subList(start, end), targetLanguage, translator);
+            List<String> translated = characterCount > service.maxCharacters()
+                    ? Collections.singletonList(translateLongLine(pending.get(start), targetLanguage, service))
+                    : translateAligned(pending.subList(start, end), targetLanguage, service.translator());
             for (int index = 0; index < translated.size(); index++) {
                 destinations.get(start + index).accept(translated.get(index));
             }
@@ -221,6 +233,39 @@ final class KeylessTranslationProviders {
         List<String> output = new ArrayList<>(rows.size());
         for (TranslationRow row : rows) output.add(row.render());
         return output;
+    }
+
+    /** Moves lines without another script to the front, each with its destination, and returns their number. */
+    private static int moveLatinFirst(List<String> lines, List<Consumer<String>> destinations) {
+        // A line of digits has no script, so on its own it must not cost a Korean song another request.
+        if (lines.stream().noneMatch(line -> LATIN.matcher(line).find() && !OTHER_SCRIPT.matcher(line).find())) return 0;
+        int count = 0;
+        for (int index = 0; index < lines.size(); index++) {
+            if (OTHER_SCRIPT.matcher(lines.get(index)).find()) continue;
+            lines.add(count, lines.remove(index));
+            destinations.add(count++, destinations.remove(index));
+        }
+        return count;
+    }
+
+    /** Sends a line above the limit in pieces, each cut after a space when one lies in its second half. */
+    private static String translateLongLine(String line, String targetLanguage, Service service) throws Exception {
+        List<String> translated = new ArrayList<>();
+        String remaining = line;
+        while (!remaining.isEmpty()) {
+            int end = Math.min(remaining.length(), service.maxCharacters());
+            if (end < remaining.length()) {
+                // Keep a UTF-16 surrogate pair together.
+                if (Character.isHighSurrogate(remaining.charAt(end - 1))) end--;
+                int space = Math.max(remaining.lastIndexOf(' ', end - 1), remaining.lastIndexOf('\t', end - 1));
+                if (space >= end / 2) end = space + 1;
+            }
+            String piece = remaining.substring(0, end).trim();
+            remaining = remaining.substring(end);
+            if (BLANK.matcher(piece).matches()) continue;
+            translated.addAll(translateAligned(Collections.singletonList(piece), targetLanguage, service.translator()));
+        }
+        return String.join(" ", translated);
     }
 
     private static List<String> translateAligned(
@@ -411,8 +456,8 @@ final class KeylessTranslationProviders {
     }
 
     private static void validateBingResponse(HttpResponse response) throws ProviderException {
-        // Bing can report an expired session inside an HTTP 200 object. Never refresh a
-        // session for a CAPTCHA or quota error, even if a 401 or 403 accompanies it.
+        // Bing can report an expired session or a refused text inside an HTTP 200 object. Never
+        // refresh a session for a CAPTCHA or quota error, even if a 401 or 403 accompanies it.
         int status = response.status;
         if (response.body.trim().startsWith("{")) {
             try {
@@ -422,7 +467,7 @@ final class KeylessTranslationProviders {
                             "Bing Translate requested a CAPTCHA", BING_LABEL);
                 }
                 int code = error.optInt("StatusCode", error.optInt("statusCode", 0));
-                if (code == 429 || (status >= 200 && status < 300 && (code == 401 || code == 403))) {
+                if (code == 429 || (status >= 200 && status < 300 && code >= 400)) {
                     status = code;
                 }
             } catch (JSONException malformed) {
