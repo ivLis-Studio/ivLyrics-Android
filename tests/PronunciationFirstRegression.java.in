@@ -61,13 +61,14 @@ public final class PronunciationFirstRegression {
         LyricsLine.VocalPart lead = new LyricsLine.VocalPart("lead", "lead", "", "vocal", "許される",
                 karaokeLine("", "").syllables);
         LyricsLine parted = new LyricsLine(1000, 2200, "許される", Collections.emptyList(), "", "vocal",
-                List.of(lead), "유루사레루", "", "");
+                List.of(lead), "유루사레루", "용서받다", "");
         List<PronunciationFirst.Group> groups = PronunciationFirst.unitGroups(parted);
         check(groups.size() == 1 && groups.get(0).key.equals("part:0") && groups.get(0).pronunciation.equals("유루사레루"),
                 "single voice part uses the line reading");
         LyricsLine partSwapped = PronunciationFirst.swapLine(parted, 0, null);
         check(partSwapped.vocalParts.get(0).text.equals("유루사레루") && partSwapped.pronunciationText.isEmpty(),
                 "voice part shows the reading and the line does not repeat the original");
+        check(partSwapped.vocalParts.get(0).translationText.equals("용서받다"), "its translation shows below the part too");
 
         // AI items, prompt and response parsing.
         List<PronunciationFirst.Item> items = PronunciationFirst.timingItems(karaoke);

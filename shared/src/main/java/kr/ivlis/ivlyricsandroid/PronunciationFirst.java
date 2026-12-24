@@ -108,9 +108,12 @@ final class PronunciationFirst {
                 int partIndex = Integer.parseInt(group.key.substring(5));
                 if (parts == line.vocalParts) parts = new ArrayList<>(line.vocalParts);
                 LyricsLine.VocalPart part = line.vocalParts.get(partIndex);
+                // A voice that carries the line's reading shows the line's translation as well.
+                String translation = part.pronunciationText.trim().isEmpty() && part.translationText.trim().isEmpty()
+                        ? line.translationText : part.translationText;
                 parts.set(partIndex, new LyricsLine.VocalPart(
                         part.id, part.role, part.speaker, part.speakerColor, part.speakerFallback, part.kind,
-                        group.pronunciation, swappedSyllables, part.text, part.translationText, ""
+                        group.pronunciation, swappedSyllables, part.text, translation, ""
                 ));
             }
             changed = true;
