@@ -107,7 +107,8 @@ public final class LocalAiHostCheck {
             long stop = before + 3_000_000L;
             LocalAiDownloader downloader = new LocalAiDownloader(null);
             try {
-                downloader.download(LocalAiModels.LIGHT.url(), target, LocalAiModels.LIGHT.sizeBytes, (loaded, total) -> {
+                downloader.download(LocalAiModels.LIGHT.url(), target, LocalAiModels.LIGHT.sizeBytes,
+                        LocalAiModels.LIGHT.sha256, (loaded, total) -> {
                     if (loaded >= stop) downloader.cancel();
                 });
                 check(false, "the download was meant to be cancelled");

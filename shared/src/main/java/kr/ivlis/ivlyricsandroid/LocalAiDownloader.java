@@ -1,19 +1,23 @@
 package kr.ivlis.ivlyricsandroid;
 
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.util.concurrent.CancellationException;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
  * Downloads one model file into "{target}.part", resuming with an HTTP Range request when a partial
- * file exists, and renames it only after its size equals the expected byte count.
+ * file exists, and renames it only after its size and its SHA-256 are the published ones: native code reads
+ * the file afterwards and trusts what it says about itself.
  */
 final class LocalAiDownloader {
     interface Progress {
@@ -59,7 +63,7 @@ final class LocalAiDownloader {
         }
     }
 
-    void download(String url, File target, long expectedBytes, Progress progress) throws IOException {
+    void download(String url, File target, long expectedBytes, String sha256, Progress progress) throws IOException {
         if (target.isFile() && target.length() == expectedBytes) {
             return;
         }
@@ -83,12 +87,38 @@ final class LocalAiDownloader {
             }
             throw new IOException("The downloaded file has " + size + " bytes instead of " + expectedBytes + ".");
         }
+        if (!sha256.equals(sha256(partial))) {
+            deleteOrThrow(partial);
+            throw new IOException("The downloaded file is not the published model.");
+        }
         if (target.exists()) {
             deleteOrThrow(target);
         }
         if (!partial.renameTo(target)) {
             throw new IOException("Could not move the downloaded model into place.");
         }
+    }
+
+    private String sha256(File file) throws IOException {
+        MessageDigest digest;
+        try {
+            digest = MessageDigest.getInstance("SHA-256");
+        } catch (NoSuchAlgorithmException impossible) {
+            throw new IOException(impossible);
+        }
+        try (InputStream input = new FileInputStream(file)) {
+            byte[] buffer = new byte[256 * 1024];
+            int count;
+            while ((count = input.read(buffer)) != -1) {
+                throwIfCancelled();
+                digest.update(buffer, 0, count);
+            }
+        }
+        StringBuilder text = new StringBuilder(64);
+        for (byte value : digest.digest()) {
+            text.append(Character.forDigit((value >> 4) & 15, 16)).append(Character.forDigit(value & 15, 16));
+        }
+        return text.toString();
     }
 
     private void transfer(URL start, File partial, long existing, long expectedBytes, Progress progress)

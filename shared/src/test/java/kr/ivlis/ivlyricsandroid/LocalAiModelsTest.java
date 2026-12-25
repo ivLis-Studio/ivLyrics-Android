@@ -6,18 +6,21 @@ import java.util.Arrays;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertSame;
+import static org.junit.Assert.assertTrue;
 
 public class LocalAiModelsTest {
     @Test public void tiersUseTheProductFilesAndMobileStartsOnLight() {
         assertSame(LocalAiModels.LIGHT, LocalAiModels.DEFAULT_TIER);
         assertEquals(Arrays.asList(LocalAiModels.LIGHT, LocalAiModels.MEDIUM, LocalAiModels.HIGH), LocalAiModels.TIERS);
-        String base = "https://huggingface.co/tencent/Hy-MT2-1.8B-GGUF/resolve/main/";
+        // A fixed commit of the repository, so that a later one cannot change what is downloaded.
+        String base = "https://huggingface.co/tencent/Hy-MT2-1.8B-GGUF/resolve/6c541cd9ceb0f6ae60efb2c29fb597a498203db1/";
         assertEquals(base + "Hy-MT2-1.8B-Q4_K_M.gguf", LocalAiModels.LIGHT.url());
         assertEquals(base + "Hy-MT2-1.8B-Q6_K.gguf", LocalAiModels.MEDIUM.url());
         assertEquals(base + "Hy-MT2-1.8B-Q8_0.gguf", LocalAiModels.HIGH.url());
         assertEquals(1_133_080_448L, LocalAiModels.LIGHT.sizeBytes);
         assertEquals(1_474_785_120L, LocalAiModels.MEDIUM.sizeBytes);
         assertEquals(1_908_528_192L, LocalAiModels.HIGH.sizeBytes);
+        for (LocalAiModels.Tier tier : LocalAiModels.TIERS) assertTrue(tier.id, tier.sha256.matches("[0-9a-f]{64}"));
         assertEquals(Arrays.asList("1.13GB", "1.47GB", "1.91GB"), Arrays.asList(
                 LocalAiModels.formatGigabytes(LocalAiModels.LIGHT.sizeBytes),
                 LocalAiModels.formatGigabytes(LocalAiModels.MEDIUM.sizeBytes),

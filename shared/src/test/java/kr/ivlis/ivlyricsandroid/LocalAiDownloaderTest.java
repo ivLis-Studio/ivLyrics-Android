@@ -87,7 +87,7 @@ public class LocalAiDownloaderTest {
 
     @Test public void downloadsThroughARedirectAndVerifiesTheSize() throws Exception {
         List<Long> progress = new ArrayList<>();
-        new LocalAiDownloader(this::open).download(URL, target(), model.length, (loaded, total) -> {
+        new LocalAiDownloader(this::open).download(URL, target(), model.length, sha256(model), (loaded, total) -> {
             progress.add(loaded);
             assertEquals(model.length, total);
         });
@@ -100,7 +100,7 @@ public class LocalAiDownloaderTest {
     @Test public void aPartialFileResumesWithARangeRequestThroughTheRedirect() throws Exception {
         assertTrue(target().getParentFile().mkdirs());
         Files.write(LocalAiDownloader.partialFile(target()).toPath(), Arrays.copyOf(model, 100_000));
-        new LocalAiDownloader(this::open).download(URL, target(), model.length, null);
+        new LocalAiDownloader(this::open).download(URL, target(), model.length, sha256(model), null);
         assertEquals(Arrays.asList("/resolve/model.gguf bytes=100000-", "/cdn/model.gguf bytes=100000-"), requests);
         assertArrayEquals(model, Files.readAllBytes(target().toPath()));
     }
@@ -109,14 +109,14 @@ public class LocalAiDownloaderTest {
         ignoreRange = true;
         assertTrue(target().getParentFile().mkdirs());
         Files.write(LocalAiDownloader.partialFile(target()).toPath(), Arrays.copyOf(model, 50_000));
-        new LocalAiDownloader(this::open).download(URL, target(), model.length, null);
+        new LocalAiDownloader(this::open).download(URL, target(), model.length, sha256(model), null);
         assertArrayEquals(model, Files.readAllBytes(target().toPath()));
     }
 
     @Test public void cancellingKeepsThePartialFileForTheNextDownload() throws Exception {
         LocalAiDownloader downloader = new LocalAiDownloader(this::open);
         try {
-            downloader.download(URL, target(), model.length, (loaded, total) -> {
+            downloader.download(URL, target(), model.length, sha256(model), (loaded, total) -> {
                 if (loaded > 0) downloader.cancel();
             });
             fail("The download was cancelled");
@@ -126,24 +126,42 @@ public class LocalAiDownloaderTest {
             assertArrayEquals(Arrays.copyOf(model, kept.length), kept);
             assertFalse(target().exists());
         }
-        new LocalAiDownloader(this::open).download(URL, target(), model.length, null);
+        new LocalAiDownloader(this::open).download(URL, target(), model.length, sha256(model), null);
         assertArrayEquals(model, Files.readAllBytes(target().toPath()));
     }
 
     @Test public void aFileOfTheWrongSizeIsNeverMarkedReady() throws Exception {
         try {
-            new LocalAiDownloader(this::open).download(URL, target(), model.length + 1, null);
+            new LocalAiDownloader(this::open).download(URL, target(), model.length + 1, sha256(model), null);
             fail("The server's file is smaller than expected");
         } catch (IOException expected) {
             assertFalse(target().exists());
         }
     }
 
+    @Test public void anotherFileOfTheSameSizeIsDiscarded() throws Exception {
+        String published = sha256(model);
+        model[model.length / 2] ^= 1;
+        try {
+            new LocalAiDownloader(this::open).download(URL, target(), model.length, published, null);
+            fail("One bit differs from the published file");
+        } catch (IOException expected) {
+            assertFalse(target().exists());
+            assertFalse("the next download starts afresh", LocalAiDownloader.partialFile(target()).exists());
+        }
+    }
+
+    private static String sha256(byte[] content) throws Exception {
+        StringBuilder text = new StringBuilder();
+        for (byte value : java.security.MessageDigest.getInstance("SHA-256").digest(content)) text.append(String.format("%02x", value));
+        return text.toString();
+    }
+
     @Test public void aCompletePartialFileIsUsedWithoutAnotherRequest() throws Exception {
         assertTrue(target().getParentFile().mkdirs());
         Files.write(LocalAiDownloader.partialFile(target()).toPath(), model);
         new LocalAiDownloader(url -> { throw new AssertionError("no request expected"); })
-                .download(URL, target(), model.length, null);
+                .download(URL, target(), model.length, sha256(model), null);
         assertArrayEquals(model, Files.readAllBytes(target().toPath()));
     }
 }

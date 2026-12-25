@@ -141,8 +141,9 @@ cache keys are unchanged.
   translation ahead of lyrics, newest lyrics request first (an identical request joins it), idle
   release and release after a native failure. Both are plain Java and covered by JVM tests.
 - Model files (Light/Medium/High; mobile defaults to Light) are downloaded only from the provider
-  card, resumable with HTTP Range and checked by size, into the active context's no-backup directory.
-  Inside Spotify that is Spotify's own storage.
+  page, from a fixed commit of the publisher's repository. The download is resumable with HTTP Range and
+  must have the size and the SHA-256 in `LocalAiModels` before it moves into the active context's no-backup
+  directory. Inside Spotify that is Spotify's own storage.
 - The engine ships as deflated assets under `localai/arm64-v8a` (`*.so.bin`, since APKs store `*.so`
   uncompressed), not `lib/`, so neither APK's installable ABIs change. `shared/tools/prepare_local_ai.py`
   (Gradle task `prepareLocalAiNative`) verifies the SHA-256

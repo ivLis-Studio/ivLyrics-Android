@@ -476,7 +476,7 @@ final class LocalAiRuntime {
     private void runDownload(LocalAiModels.Tier target, LocalAiDownloader downloader) {
         Throwable failure = null;
         try {
-            downloader.download(target.url(), modelFile(target), target.sizeBytes, (loaded, total) -> {
+            downloader.download(target.url(), modelFile(target), target.sizeBytes, target.sha256, (loaded, total) -> {
                 synchronized (lock) {
                     downloadedBytes = loaded;
                 }
