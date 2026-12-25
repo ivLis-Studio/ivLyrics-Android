@@ -88,14 +88,13 @@ final class LrcRedWordSync {
         synchronized (lock) {
             long now = System.currentTimeMillis();
             Job existing = jobs.get(key);
-            if (existing != null && (!existing.finished || now < existing.retryAtMs)) {
+            if (existing != null && !existing.finished) {
                 // A reopened page receives the result of the generation already under way.
                 existing.callback = callback;
-                if (!existing.finished && existing.generating) {
-                    post(() -> callback.onLyricsWordSyncStarted(key));
-                }
+                if (existing.generating) post(() -> callback.onLyricsWordSyncStarted(key));
                 return;
             }
+            if (existing != null && now < existing.retryAtMs) return;
             if (LrcRedLyricsProvider.isCoolingDown() || pending >= MAX_PENDING) return;
             String recordIsrc = checkFresh ? "" : recordings.getOrDefault(key, "");
             job = new Job(key, track, result, recordIsrc, checkFresh, callback);
@@ -177,6 +176,10 @@ final class LrcRedWordSync {
             job.retryAtMs = System.currentTimeMillis() + (upgraded != null ? SUCCESS_RETRY_MS : FAILURE_RETRY_MS);
             pending--;
             callback = job.callback;
+            // Finished jobs stay only for their retry time; the track holds the cover bitmap.
+            job.track = null;
+            job.base = null;
+            job.callback = null;
         }
         // A failure is reported only for a generation the page was told about.
         if (callback != null && (announced || upgraded != null)) {
@@ -192,8 +195,8 @@ final class LrcRedWordSync {
 
     private static final class Job {
         final String key;
-        final TrackSnapshot track;
-        final LyricsResult base;
+        TrackSnapshot track;
+        LyricsResult base;
         final String recordIsrc;
         final boolean checkFresh;
         volatile LyricsRepository.Callback callback;

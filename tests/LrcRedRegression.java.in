@@ -267,6 +267,17 @@ public final class LrcRedRegression {
             Handler.drain();
             check(requests.equals(List.of("GET " + record + ".json", "GET " + record + ".ttml"))
                     && logs.stream().anyMatch(log -> log.contains("no line timing")), "fresh plain TTML never triggers /sync");
+            worker.request(track, "cached", lineTimed, callback, true);
+            executor.submit(() -> {}).get(5, TimeUnit.SECONDS);
+            check(requests.size() == 2, "a failed track is not retried at once");
+            Field jobsField = LrcRedWordSync.class.getDeclaredField("jobs");
+            jobsField.setAccessible(true);
+            Object finished = ((Map<?, ?>) jobsField.get(worker)).get("cached");
+            for (String name : List.of("track", "base", "callback")) {
+                Field field = finished.getClass().getDeclaredField(name);
+                field.setAccessible(true);
+                check(field.get(finished) == null, "a finished job no longer holds its " + name);
+            }
         } finally {
             worker.close();
         }
