@@ -6,11 +6,14 @@ import android.content.pm.PackageInfo;
 import android.net.Uri;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 
 import org.json.JSONObject;
 import org.json.JSONArray;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Collections;
 
 import java.io.BufferedReader;
@@ -29,6 +32,8 @@ final class YouTubeBackgroundRepository {
     private static final String YOUTUBE_ENDPOINT = "https://ivlis.kr/ivLyrics/openvideo/youtube";
     private static final String SPOTIFY_ORIGIN = "https://xpui.app.spotify.com";
     private static final String SPOTIFY_REFERER = "https://xpui.app.spotify.com/";
+    private static final long MISS_RETRY_MS = 60_000L;
+    private static final int MAX_REMEMBERED_MISSES = 16;
 
     private final Context appContext;
     private final SharedPreferences cachePrefs;
@@ -36,6 +41,16 @@ final class YouTubeBackgroundRepository {
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final String clientVersion;
+    /**
+     * Requests that found no video, with their time. The page asks again whenever lyrics, metadata or
+     * settings change, and the server searches several sites anew for every such request.
+     */
+    private final Map<String, Long> misses = Collections.synchronizedMap(new LinkedHashMap<String, Long>() {
+        @Override
+        protected boolean removeEldestEntry(Map.Entry<String, Long> eldest) {
+            return size() > MAX_REMEMBERED_MISSES;
+        }
+    });
 
     YouTubeBackgroundRepository(Context context) {
         appContext = context.getApplicationContext();
@@ -67,6 +82,7 @@ final class YouTubeBackgroundRepository {
         }
         String spotifyTrackId = firstNonEmpty(lyricsResult.spotifyTrackId, track.trackId);
         executor.execute(() -> {
+            String requestUrl = "";
             try {
                 VideoInfo cached = readCache(isrc);
                 if (cached != null) {
@@ -93,7 +109,12 @@ final class YouTubeBackgroundRepository {
                     builder.appendQueryParameter("album", track.album);
                 }
 
-                String requestUrl = builder.build().toString();
+                requestUrl = builder.build().toString();
+                Long missedAt = misses.get(requestUrl);
+                if (missedAt != null && SystemClock.elapsedRealtime() - missedAt < MISS_RETRY_MS) {
+                    notifyError(callback, safeRequestKey, "youtube background: video not found");
+                    return;
+                }
                 notifyLog(callback, safeRequestKey, "youtube background request: isrc=" + isrc
                         + (spotifyTrackId.isEmpty() ? "" : " / trackId=" + spotifyTrackId));
                 JSONObject response = new JSONObject(get(requestUrl));
@@ -110,6 +131,7 @@ final class YouTubeBackgroundRepository {
                 writeCache(info);
                 notifyLoaded(callback, safeRequestKey, info, false);
             } catch (Exception error) {
+                if (error instanceof NotFoundException) misses.put(requestUrl, SystemClock.elapsedRealtime());
                 notifyError(callback, safeRequestKey, "youtube background failed: " + error.getMessage());
             }
         });
@@ -165,10 +187,12 @@ final class YouTubeBackgroundRepository {
     }
 
     void clearCache() {
+        misses.clear();
         cachePrefs.edit().clear().apply();
     }
 
     void clearCacheForIsrc(String isrc) {
+        misses.clear();
         String key = TrackSnapshot.normalizeIsrc(isrc);
         if (!key.isEmpty()) {
             cachePrefs.edit().remove(key).apply();
@@ -223,9 +247,16 @@ final class YouTubeBackgroundRepository {
         String body = readAll(stream);
         connection.disconnect();
         if (code < 200 || code >= 300) {
-            throw new IOException("HTTP " + code + (body.isEmpty() ? "" : ": " + body));
+            String message = "HTTP " + code + (body.isEmpty() ? "" : ": " + body);
+            throw code == 404 ? new NotFoundException(message) : new IOException(message);
         }
         return body;
+    }
+
+    private static final class NotFoundException extends IOException {
+        NotFoundException(String message) {
+            super(message);
+        }
     }
 
     private static String readAll(InputStream stream) throws IOException {

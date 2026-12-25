@@ -1,0 +1,84 @@
+package kr.ivlis.ivlyricsandroid;
+
+import android.content.Context;
+import android.os.SystemClock;
+import java.io.*;
+import java.net.*;
+import java.nio.charset.StandardCharsets;
+import java.util.*;
+import java.util.concurrent.*;
+
+/** The production repository against a server that counts its requests. */
+public final class VideoLookupRegression {
+    private static final List<String> requests = new CopyOnWriteArrayList<>();
+    private static volatile int status = 404;
+    private static int checks;
+    private static void check(boolean value, String message) { checks++; if (!value) throw new AssertionError(message); }
+
+    private static final class Connection extends HttpURLConnection {
+        Connection(URL url) { super(url); requests.add(url.toString()); }
+        public void connect() { }
+        public void disconnect() { }
+        public boolean usingProxy() { return false; }
+        public int getResponseCode() { return status; }
+        public InputStream getErrorStream() { return getInputStream(); }
+        public InputStream getInputStream() {
+            return new ByteArrayInputStream((status == 200
+                    ? "{\"success\":true,\"data\":{\"youtubeVideoId\":\"Abc_123-XyZ\"}}"
+                    : "{\"success\":false,\"error\":\"No YouTube results found\"}").getBytes(StandardCharsets.UTF_8));
+        }
+    }
+    private static TrackSnapshot song(String trackId) {
+        return new TrackSnapshot("Song", "Artist", "Album", "com.spotify.music", trackId, "USAAA2600001", 180000, 0, 1, 1f, false, null, "");
+    }
+    /** Returns the video the page receives, or an empty string when it is told that there is none. */
+    private static String load(YouTubeBackgroundRepository repository, TrackSnapshot track) throws Exception {
+        CompletableFuture<String> answer = new CompletableFuture<>();
+        repository.load("page", track, LyricsResult.empty(""), new YouTubeBackgroundRepository.Callback() {
+            public void onYouTubeBackgroundLoaded(String key, YouTubeBackgroundRepository.VideoInfo info, boolean fromCache) { answer.complete(info.youtubeVideoId); }
+            public void onYouTubeBackgroundError(String key, String message) { answer.complete(""); }
+            public void onYouTubeBackgroundLog(String key, String message) { }
+        });
+        return answer.get(5, TimeUnit.SECONDS);
+    }
+
+    public static void main(String[] args) throws Exception {
+        URL.setURLStreamHandlerFactory(protocol -> protocol.equals("https") ? new URLStreamHandler() {
+            protected URLConnection openConnection(URL url) { return new Connection(url); }
+        } : null);
+        YouTubeBackgroundRepository repository = new YouTubeBackgroundRepository(new Context());
+        TrackSnapshot song = song("");
+        try {
+            // Lyrics, metadata and settings changes each make the page ask again.
+            for (int request = 0; request < 3; request++) {
+                check(load(repository, song).isEmpty(), "the page is told that there is no video");
+                SystemClock.now += 2_000L;
+            }
+            check(requests.size() == 1, "a miss is requested once: " + requests.size());
+            check(load(repository, song("spotify:track:0123456789012345678901")).isEmpty() && requests.size() == 2, "a request with the track ID is another one");
+            SystemClock.now += 60_000L;
+            status = 200;
+            check(load(repository, song).equals("Abc_123-XyZ") && requests.size() == 3, "a minute later the video is looked for again");
+            check(load(repository, song).equals("Abc_123-XyZ") && requests.size() == 3, "a found video is stored");
+
+            for (boolean all : List.of(true, false)) {
+                status = 404;
+                repository.clearCache();
+                requests.clear();
+                load(repository, song);
+                if (all) repository.clearCache(); else repository.clearCacheForIsrc("USAAA2600001");
+                status = 200;
+                check(load(repository, song).equals("Abc_123-XyZ") && requests.size() == 2, "clearing the cache asks again at once");
+            }
+            for (int error : new int[]{500, 503, 429}) {
+                status = error;
+                repository.clearCache();
+                requests.clear();
+                load(repository, song);
+                load(repository, song);
+                check(requests.size() == 2, "a server error is not taken for a missing video: " + error);
+            }
+        } finally { repository.shutdown(); }
+        System.out.println("PASS " + checks + " checks: missing videos, retries, cache clearing and server errors");
+    }
+}
