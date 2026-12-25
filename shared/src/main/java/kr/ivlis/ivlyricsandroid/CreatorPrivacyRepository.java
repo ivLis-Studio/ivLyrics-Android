@@ -259,7 +259,8 @@ final class CreatorPrivacyRepository {
             try {
                 return decryptAuthToken(encrypted).trim();
             } catch (IOException error) {
-                clearSession();
+                // A busy system keystore fails only for a moment and must not end the login.
+                if (error.getCause() == null || SecureStringStore.isPermanent(error.getCause())) clearSession();
                 return "";
             }
         }

@@ -1,0 +1,147 @@
+package kr.ivlis.ivlyricsandroid;
+
+import android.content.Context;
+import android.content.SharedPreferences;
+import android.security.keystore.KeyGenParameterSpec;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.lang.reflect.*;
+import java.security.*;
+import java.security.cert.Certificate;
+import java.security.spec.AlgorithmParameterSpec;
+import java.util.*;
+import javax.crypto.*;
+
+/** Real settings, encryption and login storage. The Android keystore and preferences are synthetic. */
+public final class SavedKeysRegression {
+    static final String SECRETS = "ai_lyrics_secure_values_v1";
+    static final String CREATOR = "sync_creator_account";
+    static int checks;
+    static void check(boolean value, String message) { checks++; if (!value) throw new AssertionError(message); }
+    static Object call(Object target, String name, Class<?> type, Object argument) throws Exception {
+        Method method = target.getClass().getDeclaredMethod(name, type); method.setAccessible(true);
+        return method.invoke(target, argument);
+    }
+    static AiLyricsSettings savedSettings(Context context) {
+        AiLyricsSettings settings = new AiLyricsSettings(context);
+        settings.setProviderProfile("gemini", "gemini-key", "", "model", 16000, .3f);
+        settings.setProviderProfile("claude", "claude-key", "", "model", 16000, .3f);
+        settings.setPollinationsAccessToken("pollinations-token");
+        settings.setSpotifyApiCredentials("client", "secret");
+        return settings;
+    }
+    static boolean complete(AiLyricsSettings.Snapshot snapshot) {
+        return snapshot.providerProfiles.get("gemini").apiKeys.equals("gemini-key")
+                && snapshot.providerProfiles.get("claude").apiKeys.equals("claude-key")
+                && snapshot.pollinationsAccessToken.equals("pollinations-token")
+                && snapshot.spotifyClientSecret.equals("secret");
+    }
+
+    /** Android documents a busy keystore as a passing error. It must not cost the user every saved key. */
+    static void busyKeystore() throws Exception {
+        Context context = new Context();
+        check(complete(savedSettings(context).snapshot()), "keys are saved");
+        Keystore.failure = new ProviderException("The keystore backend has no operation slots available. Retry later.");
+        AiLyricsSettings restarted = new AiLyricsSettings(context);
+        check(restarted.snapshot().spotifyClientSecret.isEmpty(), "a busy keystore cannot decrypt a key");
+        Keystore.failure = null;
+        check(complete(new AiLyricsSettings(context).snapshot()), "keys return with the keystore");
+        check(!complete(restarted.snapshot()), "the keystore is left alone for a few seconds");
+        Field retry = AiLyricsSettings.class.getDeclaredField("secretsRetryAtNanos"); retry.setAccessible(true);
+        retry.setLong(restarted, System.nanoTime() - 1L);
+        AiLyricsSettings.Snapshot recovered = restarted.snapshot();
+        check(complete(recovered), "the same session reads the keys again");
+        check(restarted.snapshot() == recovered && retry.getLong(restarted) == 0L, "a complete snapshot is kept");
+    }
+
+    /** Damaged data and a lost keystore key stay unreadable, and a new key can be saved over them. */
+    static void unreadableKeys() throws Exception {
+        Context context = new Context();
+        savedSettings(context);
+        context.getSharedPreferences(SECRETS, 0).edit().putString(AiLyricsSettings.KEY_SPOTIFY_CLIENT_SECRET, "AAAA").apply();
+        AiLyricsSettings settings = new AiLyricsSettings(context);
+        AiLyricsSettings.Snapshot damaged = settings.snapshot();
+        check(damaged.spotifyClientSecret.isEmpty() && damaged.providerProfiles.get("gemini").apiKeys.equals("gemini-key"),
+                "one damaged value does not affect the others");
+        check(settings.snapshot() == damaged, "damaged data is not read again and again");
+        Keystore.keys.clear();
+        settings = new AiLyricsSettings(context);
+        check(settings.snapshot().providerProfiles.get("gemini").apiKeys.isEmpty(), "a lost keystore key makes its values unreadable");
+        settings.setProviderProfile("gemini", "new-key", "", "model", 16000, .3f);
+        check(new AiLyricsSettings(context).snapshot().providerProfiles.get("gemini").apiKeys.equals("new-key"), "a new key replaces them");
+    }
+
+    static void creatorLogin() throws Exception {
+        Context context = new Context();
+        CreatorPrivacyRepository creator = new CreatorPrivacyRepository(context);
+        SharedPreferences account = context.getSharedPreferences(CREATOR, 0);
+        account.edit().putString("auth_token_encrypted", (String) call(creator, "encryptAuthToken", String.class, "session"))
+                .putString("auth_user_hash", "user").apply();
+        check(creator.hasAuthenticatedSession(), "the login is saved");
+        Keystore.failure = new ProviderException("The keystore backend has no operation slots available. Retry later.");
+        check(!creator.hasAuthenticatedSession(), "a busy keystore cannot read the login");
+        Keystore.failure = null;
+        check(creator.hasAuthenticatedSession() && creator.requireCloudAuthToken().equals("session"),
+                "the user is still logged in afterwards");
+        Keystore.keys.clear();
+        check(!creator.hasAuthenticatedSession() && creator.authenticatedUserHash().isEmpty(), "a lost keystore key ends the login");
+        account.edit().putString("auth_token_encrypted", "damaged").putString("auth_user_hash", "user").apply();
+        check(!creator.hasAuthenticatedSession() && creator.authenticatedUserHash().isEmpty(), "damaged data ends the login");
+    }
+
+    public static void main(String[] args) throws Exception {
+        Security.addProvider(new Keystore());
+        busyKeystore();
+        unreadableKeys();
+        creatorLogin();
+        System.out.println("PASS " + checks + " checks: busy keystore, unreadable values and creator login");
+    }
+
+    /** An AndroidKeyStore provider with keys in memory. */
+    static final class Keystore extends Provider {
+        static final Map<String, SecretKey> keys = new HashMap<>();
+        static RuntimeException failure;
+        Keystore() {
+            super("AndroidKeyStore", "1", "test fixture");
+            putService(new Service(this, "KeyStore", "AndroidKeyStore", Entries.class.getName(), null, null) {
+                @Override public Object newInstance(Object parameter) { return new Entries(); }
+            });
+            putService(new Service(this, "KeyGenerator", "AES", Generator.class.getName(), null, null) {
+                @Override public Object newInstance(Object parameter) { return new Generator(); }
+            });
+        }
+    }
+    static final class Generator extends KeyGeneratorSpi {
+        private String alias;
+        protected void engineInit(SecureRandom random) { }
+        protected void engineInit(int size, SecureRandom random) { }
+        protected void engineInit(AlgorithmParameterSpec spec, SecureRandom random) { alias = ((KeyGenParameterSpec) spec).getKeystoreAlias(); }
+        protected SecretKey engineGenerateKey() {
+            byte[] key = new byte[32]; new SecureRandom().nextBytes(key);
+            SecretKey generated = new javax.crypto.spec.SecretKeySpec(key, "AES");
+            Keystore.keys.put(alias, generated);
+            return generated;
+        }
+    }
+    static final class Entries extends KeyStoreSpi {
+        public Key engineGetKey(String alias, char[] password) {
+            if (Keystore.failure != null) throw Keystore.failure;
+            return Keystore.keys.get(alias);
+        }
+        public void engineLoad(InputStream stream, char[] password) { }
+        public Certificate[] engineGetCertificateChain(String alias) { return null; }
+        public Certificate engineGetCertificate(String alias) { return null; }
+        public Date engineGetCreationDate(String alias) { return null; }
+        public void engineSetKeyEntry(String alias, Key key, char[] password, Certificate[] chain) { }
+        public void engineSetKeyEntry(String alias, byte[] key, Certificate[] chain) { }
+        public void engineSetCertificateEntry(String alias, Certificate certificate) { }
+        public void engineDeleteEntry(String alias) { }
+        public Enumeration<String> engineAliases() { return Collections.enumeration(Keystore.keys.keySet()); }
+        public boolean engineContainsAlias(String alias) { return Keystore.keys.containsKey(alias); }
+        public int engineSize() { return Keystore.keys.size(); }
+        public boolean engineIsKeyEntry(String alias) { return true; }
+        public boolean engineIsCertificateEntry(String alias) { return false; }
+        public String engineGetCertificateAlias(Certificate certificate) { return null; }
+        public void engineStore(OutputStream stream, char[] password) { }
+    }
+}

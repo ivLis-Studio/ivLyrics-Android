@@ -111,6 +111,7 @@ jobs:
           python3 tests/run_metadata_refresh_loading_regression.py
           python3 tests/run_ai_models_regression.py
           python3 tests/run_openai_connections_regression.py
+          python3 tests/run_saved_keys_regression.py
           python3 tests/run_openai_request_params_regression.py
           python3 -m unittest discover -s .github/scripts -p 'test_*.py'
 

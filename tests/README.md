@@ -34,6 +34,7 @@ python3 tests/run_inline_hooks_regression.py
 python3 tests/run_inline_lifecycle_regression.py
 python3 tests/run_supplement_loading_regression.py
 python3 tests/run_repository_completion_regression.py
+python3 tests/run_saved_keys_regression.py
 python3 tests/run_furigana_loading_regression.py
 python3 tests/run_furigana_webview_regression.py
 python3 tests/run_pronunciation_lab_regression.py
@@ -254,6 +255,9 @@ cached pronunciation with live translation, provider errors and disabled source
 rules. Overlapping vocal parts, blank/interlude rows, syllable timing, existing
 furigana and provider identity must survive generation and cache restoration, so
 the activity's base-result check accepts terminal callbacks.
+The saved-keys regression runs the production settings, encryption and creator login storage against
+a synthetic Android keystore. A busy keystore must not lose a saved API key, token, Spotify secret or
+login, while damaged data and a lost keystore key stay unreadable until a new value is saved.
 The furigana-loading regression checks that in-flight requests survive cache resets
 and finish through success, error or the existing timeout. It also covers repeated
 cold/warm loads, ignored superseded requests, track changes and a distinct furigana

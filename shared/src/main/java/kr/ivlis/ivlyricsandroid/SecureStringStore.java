@@ -6,10 +6,12 @@ import android.security.keystore.KeyGenParameterSpec;
 import android.security.keystore.KeyProperties;
 import android.util.Base64;
 
+import java.nio.BufferUnderflowException;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.security.KeyStore;
 
+import javax.crypto.AEADBadTagException;
 import javax.crypto.Cipher;
 import javax.crypto.KeyGenerator;
 import javax.crypto.SecretKey;
@@ -22,6 +24,7 @@ final class SecureStringStore {
     private static final String TRANSFORMATION = "AES/GCM/NoPadding";
 
     private final SharedPreferences preferences;
+    private int failedReads;
 
     SecureStringStore(Context context) {
         preferences = context.getApplicationContext().getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
@@ -45,10 +48,24 @@ final class SecureStringStore {
             Cipher cipher = Cipher.getInstance(TRANSFORMATION);
             cipher.init(Cipher.DECRYPT_MODE, getOrCreateKey(), new GCMParameterSpec(128, iv));
             return new String(cipher.doFinal(ciphertext), StandardCharsets.UTF_8);
-        } catch (Exception ignored) {
-            preferences.edit().remove(key).apply();
+        } catch (Exception error) {
+            // The value stays: a busy system keystore fails only for a moment, and the user would have to
+            // enter the key again.
+            if (!isPermanent(error)) failedReads++;
             return defaultValue;
         }
+    }
+
+    /** Reads so far that found a value but could not decrypt it at that moment. */
+    synchronized int failedReads() {
+        return failedReads;
+    }
+
+    /** Damaged data and data of a lost key can never be decrypted. Any other error may pass. */
+    static boolean isPermanent(Throwable error) {
+        return error instanceof AEADBadTagException
+                || error instanceof IllegalArgumentException
+                || error instanceof BufferUnderflowException;
     }
 
     synchronized void putString(String key, String value) {

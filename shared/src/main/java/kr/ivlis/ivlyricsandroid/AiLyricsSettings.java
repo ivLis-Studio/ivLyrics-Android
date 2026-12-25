@@ -167,6 +167,7 @@ final class AiLyricsSettings implements SharedPreferences.OnSharedPreferenceChan
     private static final String DEFAULT_PIP_LYRICS_TEXT_ALIGNMENT = LYRICS_ALIGN_CENTER;
     private static final int DEFAULT_PIP_LYRICS_SIZE_PERCENT = 150;
     private static final String DEFAULT_SOLID_BACKGROUND_COLOR = "#1e3a8a";
+    private static final long SECRETS_RETRY_NANOS = 5_000_000_000L;
     private static final Set<String> CLOUD_SETTING_KEYS = Collections.unmodifiableSet(new LinkedHashSet<>(Arrays.asList(
             KEY_TRANSLATION_ENABLED, KEY_PRONUNCIATION_ENABLED, KEY_BING_TRANSLATE_ENABLED,
             KEY_GOOGLE_TRANSLATE_ENABLED, KEY_AI_PROVIDER_ORDER, KEY_AI_PROVIDER_ENABLED,
@@ -338,6 +339,8 @@ final class AiLyricsSettings implements SharedPreferences.OnSharedPreferenceChan
     private final SharedPreferences prefs;
     private final SecureStringStore secureStore;
     private volatile Snapshot cachedSnapshot;
+    /** When to read the stored keys again after the system keystore failed, or 0. */
+    private long secretsRetryAtNanos;
     private RuleConfig cachedRuleConfig;
     private String cachedRulesSource;
     private String cachedRulesTarget;
@@ -409,9 +412,11 @@ final class AiLyricsSettings implements SharedPreferences.OnSharedPreferenceChan
     }
 
     synchronized Snapshot snapshot() {
-        if (cachedSnapshot != null) {
+        if (cachedSnapshot != null
+                && (secretsRetryAtNanos == 0L || System.nanoTime() - secretsRetryAtNanos < 0L)) {
             return cachedSnapshot;
         }
+        int failedReads = secureStore.failedReads();
         String providerId = prefs.getString(KEY_PROVIDER, DEFAULT_PROVIDER);
         Provider provider = providerById(providerId);
         Map<String, ProviderProfile> providerProfiles = loadProviderProfiles();
@@ -489,6 +494,7 @@ final class AiLyricsSettings implements SharedPreferences.OnSharedPreferenceChan
                 syncedPronunciationEnabled()
         );
         cachedSnapshot = snapshot;
+        secretsRetryAtNanos = secureStore.failedReads() == failedReads ? 0L : System.nanoTime() + SECRETS_RETRY_NANOS;
         return snapshot;
     }
 
