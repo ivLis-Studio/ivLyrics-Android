@@ -45,7 +45,6 @@ public final class LyricsView extends View {
     private static final float MAIN_TEXT_SP = 25f;
     private static final float SUPPLEMENT_TEXT_SP = 14f;
     private static final int SUPPLEMENT_PLACEHOLDER_COLOR = Color.TRANSPARENT;
-    private static final float EMPTY_TEXT_SP = 22f;
     private static final float LINE_HEIGHT_MULTIPLIER = 1.34f;
     private static final float FURIGANA_TEXT_RATIO = 0.42f;
     private static final float FURIGANA_EXTRA_HEIGHT_RATIO = 0.34f;

@@ -646,10 +646,6 @@ final class LyricsRepository {
         return true;
     }
 
-    void clearSpotifyTokenCache() {
-        invalidateSpotifyToken();
-    }
-
     void searchManualLrclib(
             TrackSnapshot track,
             String title,

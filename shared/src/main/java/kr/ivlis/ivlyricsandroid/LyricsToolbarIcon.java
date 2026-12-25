@@ -10,7 +10,6 @@ import android.graphics.drawable.Drawable;
 
 /** Small vector icons with stable geometry independent of the selected lyric font. */
 final class LyricsToolbarIcon extends Drawable {
-    static final int CHEVRON_DOWN = 0;
     static final int MORE = 1;
 
     private final int type;

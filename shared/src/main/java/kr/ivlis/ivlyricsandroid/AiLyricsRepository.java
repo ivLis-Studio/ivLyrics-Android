@@ -4234,60 +4234,6 @@ final class AiLyricsRepository {
                 + "OUTPUT (2 lines):";
     }
 
-    private String buildTmiPrompt(String title, String artist, String lang) {
-        AiLyricsSettings.Language langInfo = AiLyricsSettings.languageInfo(lang);
-        return "You are a music knowledge expert. Generate interesting facts and trivia about the song \""
-                + (title == null ? "" : title.trim())
-                + "\" by \""
-                + (artist == null ? "" : artist.trim())
-                + "\".\n\n"
-                + "LANGUAGE REQUIREMENT - FOLLOW STRICTLY:\n"
-                + "- Write ALL human-readable content in " + langInfo.name + " (" + langInfo.nativeName + ")\n"
-                + "- This includes track.description and every string inside track.trivia\n"
-                + "- Do NOT write explanatory sentences in English unless the target language itself is English\n"
-                + "- Even if the song title, artist name, album, or source pages are English, your explanation sentences must still be in " + langInfo.nativeName + "\n"
-                + "- The only text that may remain non-" + langInfo.nativeName + " is:\n"
-                + "  1. JSON keys\n"
-                + "  2. URLs\n"
-                + "  3. Proper nouns, official song titles, artist names, album names, and short quoted lyric fragments\n"
-                + "  4. reliability.confidence enum values: \"very_high\", \"high\", \"medium\", \"low\", \"none\"\n\n"
-                + "Before returning, silently verify:\n"
-                + "- track.description is fully written in " + langInfo.nativeName + "\n"
-                + "- every item in track.trivia is fully written in " + langInfo.nativeName + "\n"
-                + "- if any sentence is mostly English, rewrite it into natural " + langInfo.nativeName + " before returning\n\n"
-                + "Return ONLY valid JSON. Do not add any text before or after the JSON.\n\n"
-                + "**Output JSON Structure**:\n"
-                + "{\n"
-                + "  \"track\": {\n"
-                + "    \"description\": \"2-3 sentence description in " + langInfo.nativeName + "\",\n"
-                + "    \"trivia\": [\n"
-                + "      \"Fact 1 in " + langInfo.nativeName + "\",\n"
-                + "      \"Fact 2 in " + langInfo.nativeName + "\",\n"
-                + "      \"Fact 3 in " + langInfo.nativeName + "\"\n"
-                + "    ],\n"
-                + "    \"sources\": {\n"
-                + "      \"verified\": [],\n"
-                + "      \"related\": [],\n"
-                + "      \"other\": []\n"
-                + "    },\n"
-                + "    \"reliability\": {\n"
-                + "      \"confidence\": \"medium\",\n"
-                + "      \"has_verified_sources\": false,\n"
-                + "      \"verified_source_count\": 0,\n"
-                + "      \"related_source_count\": 0,\n"
-                + "      \"total_source_count\": 0\n"
-                + "    }\n"
-                + "  }\n"
-                + "}\n\n"
-                + "**Rules**:\n"
-                + "1. description: write 2-3 natural sentences in " + langInfo.nativeName + "\n"
-                + "2. trivia: include 3-5 concise facts, each written in " + langInfo.nativeName + "\n"
-                + "3. Prefer natural " + langInfo.nativeName + " wording, not mixed-language fragments\n"
-                + "4. Be accurate - if you're not sure about a fact, mark confidence as \"low\"\n"
-                + "5. Do NOT use markdown code blocks\n"
-                + "6. Do NOT add any explanation outside the JSON";
-    }
-
     private String researchLyricsFingerprint(LyricsResult lyrics) {
         if (lyrics == null || lyrics.lines == null || lyrics.lines.isEmpty()) return "";
         StringBuilder output = new StringBuilder();
@@ -4298,35 +4244,6 @@ final class AiLyricsRepository {
             if (output.length() >= 12_000) break;
         }
         return sha256(output.toString());
-    }
-
-    private TmiInfo parseTmiInfo(String raw, String targetLang) throws JSONException {
-        JSONObject root = parseJsonObjectResponse(raw);
-        JSONObject track = root.optJSONObject("track");
-        if (track == null) {
-            track = root;
-        }
-        JSONObject sources = track.optJSONObject("sources");
-        JSONObject reliability = track.optJSONObject("reliability");
-        List<TmiSource> verifiedSources = parseTmiSources(sources == null ? null : sources.optJSONArray("verified"));
-        List<TmiSource> relatedSources = parseTmiSources(sources == null ? null : sources.optJSONArray("related"));
-        List<TmiSource> otherSources = parseTmiSources(sources == null ? null : sources.optJSONArray("other"));
-        int totalSources = reliability == null
-                ? verifiedSources.size() + relatedSources.size() + otherSources.size()
-                : reliability.optInt("total_source_count", verifiedSources.size() + relatedSources.size() + otherSources.size());
-        return new TmiInfo(
-                track.optString("description", ""),
-                parseStringArray(track.optJSONArray("trivia")),
-                verifiedSources,
-                relatedSources,
-                otherSources,
-                reliability == null ? "" : reliability.optString("confidence", ""),
-                reliability != null && reliability.optBoolean("has_verified_sources", !verifiedSources.isEmpty()),
-                reliability == null ? verifiedSources.size() : reliability.optInt("verified_source_count", verifiedSources.size()),
-                reliability == null ? relatedSources.size() : reliability.optInt("related_source_count", relatedSources.size()),
-                totalSources,
-                targetLang
-        );
     }
 
     private String buildCulturalAnnotationPrompt(
@@ -4442,44 +4359,6 @@ final class AiLyricsRepository {
             }
         }
         return new JSONObject(cleaned);
-    }
-
-    private List<String> parseStringArray(JSONArray array) {
-        if (array == null) {
-            return Collections.emptyList();
-        }
-        List<String> values = new ArrayList<>();
-        for (int index = 0; index < array.length(); index++) {
-            String value = array.optString(index, "").trim();
-            if (!value.isEmpty()) {
-                values.add(value);
-            }
-        }
-        return values;
-    }
-
-    private List<TmiSource> parseTmiSources(JSONArray array) {
-        if (array == null) {
-            return Collections.emptyList();
-        }
-        List<TmiSource> values = new ArrayList<>();
-        for (int index = 0; index < array.length(); index++) {
-            Object raw = array.opt(index);
-            TmiSource source = null;
-            if (raw instanceof JSONObject) {
-                JSONObject object = (JSONObject) raw;
-                source = new TmiSource(
-                        object.optString("title", ""),
-                        firstNonEmpty(object.optString("uri", ""), object.optString("url", ""))
-                );
-            } else if (raw instanceof String) {
-                source = new TmiSource("", (String) raw);
-            }
-            if (source != null && !source.url.isEmpty()) {
-                values.add(source);
-            }
-        }
-        return values;
     }
 
     private MetadataTranslation parseMetadataTranslation(

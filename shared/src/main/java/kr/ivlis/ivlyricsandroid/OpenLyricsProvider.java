@@ -1020,35 +1020,6 @@ final class OpenLyricsProvider {
         return -1;
     }
 
-    private static boolean metadataIdentitiesOverlap(String expected, String actual) {
-        if (expected.isEmpty() || actual.isEmpty()) return false;
-        if (expected.equals(actual)) return true;
-        return Math.min(expected.length(), actual.length()) >= 4
-                && (expected.contains(actual) || actual.contains(expected));
-    }
-
-    private static boolean isTitleArtistSeparatorHeader(String text) {
-        String normalized = Normalizer.normalize(text == null ? "" : text, Normalizer.Form.NFKC).trim();
-        if (normalized.isEmpty() || normalized.length() > 220
-                || normalized.indexOf(':') >= 0 || normalized.indexOf('：') >= 0) {
-            return false;
-        }
-        for (int offset = 0; offset < normalized.length(); ) {
-            int point = normalized.codePointAt(offset);
-            int width = Character.charCount(point);
-            if ("-‐‑‒–—".indexOf(point) >= 0
-                    && offset > 0 && offset + width < normalized.length()
-                    && Character.isWhitespace(normalized.codePointBefore(offset))
-                    && Character.isWhitespace(normalized.codePointAt(offset + width))
-                    && !normalized.substring(0, offset).trim().isEmpty()
-                    && !normalized.substring(offset + width).trim().isEmpty()) {
-                return true;
-            }
-            offset += width;
-        }
-        return false;
-    }
-
     static boolean isTitleArtistHeader(String text, String title, String artist) {
         String expectedTitle = metadataIdentity(title);
         if (expectedTitle.isEmpty()) return false;
@@ -1084,15 +1055,6 @@ final class OpenLyricsProvider {
                 .toLowerCase(Locale.ROOT)
                 .replaceAll("[\\s._-]+", "");
         return CREDIT_LABELS.contains(label);
-    }
-
-    private static boolean isDefiniteCreditMetadata(String text) {
-        String normalized = Normalizer.normalize(text == null ? "" : text, Normalizer.Form.NFKC).trim();
-        if (!isCreditMetadata(normalized)) return false;
-        int separator = normalized.indexOf(':');
-        if (separator < 0) separator = normalized.indexOf('：');
-        String value = separator < 0 ? "" : normalized.substring(separator + 1).trim();
-        return isContributorNameList(value);
     }
 
     private static boolean isContributorNameList(String text) {

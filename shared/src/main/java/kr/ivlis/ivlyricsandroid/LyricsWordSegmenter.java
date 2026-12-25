@@ -85,10 +85,6 @@ final class LyricsWordSegmenter {
         }
     }
 
-    static void setJapaneseTokenizer(TokenizerAdapter tokenizer) {
-        japaneseTokenizer = tokenizer;
-    }
-
     static List<Range> displayRanges(String text, String localeCode) {
         if (text == null || text.isEmpty()) {
             return Collections.emptyList();
@@ -410,10 +406,6 @@ final class LyricsWordSegmenter {
             }
         }
         return result;
-    }
-
-    private static int graphemeCount(String text, Locale locale) {
-        return graphemes(text, locale).size();
     }
 
     private static void appendGapRanges(List<Range> output, String text, int start, int end) {

@@ -32,7 +32,6 @@ import java.util.regex.Pattern;
 
 final class LyricsPlusLyricsProvider {
     static final String PROVIDER_ID = "lyricsplus";
-    static final String AUTHOR = "default";
     static final String PROJECT_URL = "https://github.com/ibratabian17/lyricsplus";
 
     private static final String[] ENCODED_API_BASES = new String[]{
@@ -759,11 +758,6 @@ final class LyricsPlusLyricsProvider {
         StringBuilder builder = new StringBuilder();
         for (LyricsLine.Syllable syllable : syllables) builder.append(syllable.text);
         return normalizeDisplayText(builder.toString());
-    }
-
-    private static boolean hasTimedLines(List<LyricsLine> lines) {
-        for (LyricsLine line : lines) if (line.isTimed()) return true;
-        return false;
     }
 
     private static int countVocalParts(List<LyricsLine> lines) {

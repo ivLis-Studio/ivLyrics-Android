@@ -1584,14 +1584,6 @@ final class MainLyricPreviewView extends View {
         return (float) Math.sin((now % periodMs) / (double) periodMs * Math.PI * 2.0);
     }
 
-    private float easeOutSine(float value) {
-        return (float) Math.sin(clamp(value) * Math.PI * 0.5);
-    }
-
-    private float easeSoftRelease(float value) {
-        return 0.5f + 0.5f * (float) Math.cos(clamp(value) * Math.PI);
-    }
-
     private float sp(float value) {
         return TypedValue.applyDimension(
                 TypedValue.COMPLEX_UNIT_SP,

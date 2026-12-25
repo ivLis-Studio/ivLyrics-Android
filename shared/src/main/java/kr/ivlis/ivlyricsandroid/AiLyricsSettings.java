@@ -522,10 +522,6 @@ final class AiLyricsSettings implements SharedPreferences.OnSharedPreferenceChan
         return normalizedUiLanguage(prefs.getString(KEY_UI_LANG, autoTargetLanguage()));
     }
 
-    void setPronunciationLang(String lang) {
-        setOutputLang(lang);
-    }
-
     void setPronunciationNotation(String notation) {
         prefs.edit()
                 .putString(KEY_PRONUNCIATION_NOTATION, normalizePronunciationNotation(notation))
@@ -655,18 +651,6 @@ final class AiLyricsSettings implements SharedPreferences.OnSharedPreferenceChan
         prefs.edit().putString(KEY_LYRICS_TEXT_ALIGNMENT, normalizeLyricsTextAlignment(alignment)).apply();
     }
 
-    void setTranslationEnabled(boolean enabled) {
-        Snapshot snapshot = snapshot();
-        LanguageRule rule = snapshot.defaultRule;
-        setLanguageRule(DEFAULT_SOURCE_LANG, enabled, rule.pronunciationEnabled, rule.targetLang);
-    }
-
-    void setPronunciationEnabled(boolean enabled) {
-        Snapshot snapshot = snapshot();
-        LanguageRule rule = snapshot.defaultRule;
-        setLanguageRule(DEFAULT_SOURCE_LANG, rule.translationEnabled, enabled, rule.targetLang);
-    }
-
     void setProvider(String providerId) {
         Provider provider = providerById(providerId);
         prefs.edit().putString(KEY_PROVIDER, provider.id).apply();
@@ -736,14 +720,6 @@ final class AiLyricsSettings implements SharedPreferences.OnSharedPreferenceChan
         order.remove(from);
         order.add(to, providerId);
         setAiProviderOrder(order);
-    }
-
-    void setTargetLang(String lang) {
-        setOutputLang(lang);
-    }
-
-    void setTranslationLang(String lang) {
-        setOutputLang(lang);
     }
 
     void setOutputLang(String lang) {
@@ -831,11 +807,6 @@ final class AiLyricsSettings implements SharedPreferences.OnSharedPreferenceChan
         }
     }
 
-    void setApiKeys(String apiKeys) {
-        Snapshot current = snapshot();
-        setProviderProfile(current.provider.id, apiKeys, current.baseUrl, current.model, current.maxTokens, current.temperature);
-    }
-
     void setPollinationsAccessToken(String accessToken) {
         secureStore.putString(KEY_POLLINATIONS_ACCESS_TOKEN, accessToken == null ? "" : accessToken.trim());
         cachedSnapshot = null;
@@ -844,26 +815,6 @@ final class AiLyricsSettings implements SharedPreferences.OnSharedPreferenceChan
     void clearPollinationsAccessToken() {
         secureStore.remove(KEY_POLLINATIONS_ACCESS_TOKEN);
         cachedSnapshot = null;
-    }
-
-    void setModel(String model) {
-        Snapshot current = snapshot();
-        setProviderProfile(current.provider.id, current.apiKeys, current.baseUrl, model, current.maxTokens, current.temperature);
-    }
-
-    void setBaseUrl(String baseUrl) {
-        Snapshot current = snapshot();
-        setProviderProfile(current.provider.id, current.apiKeys, baseUrl, current.model, current.maxTokens, current.temperature);
-    }
-
-    void setMaxTokens(int maxTokens) {
-        Snapshot current = snapshot();
-        setProviderProfile(current.provider.id, current.apiKeys, current.baseUrl, current.model, maxTokens, current.temperature);
-    }
-
-    void setTemperature(float temperature) {
-        Snapshot current = snapshot();
-        setProviderProfile(current.provider.id, current.apiKeys, current.baseUrl, current.model, current.maxTokens, temperature);
     }
 
     void setProviderProfile(
@@ -1977,13 +1928,6 @@ final class AiLyricsSettings implements SharedPreferences.OnSharedPreferenceChan
         return AppI18n.supports(auto) ? AppI18n.normalize(auto) : "en";
     }
 
-    private static String normalizedPronunciationLanguage(String lang) {
-        String normalized = normalizeLanguageCode(lang);
-        return LANGUAGE_BY_CODE.containsKey(normalized.toLowerCase(Locale.ROOT))
-                ? normalized
-                : autoTargetLanguage();
-    }
-
     private static String resolveOutputLanguage(String outputLang, String uiLang) {
         String normalized = normalizeOutputLanguage(outputLang);
         if (OUTPUT_LANG_SAME_UI.equalsIgnoreCase(normalized)) {
@@ -1991,10 +1935,6 @@ final class AiLyricsSettings implements SharedPreferences.OnSharedPreferenceChan
             return LANGUAGE_BY_CODE.containsKey(ui.toLowerCase(Locale.ROOT)) ? ui : autoTargetLanguage();
         }
         return normalizeLanguageCode(normalized);
-    }
-
-    static String defaultOutputLanguage() {
-        return autoTargetLanguage();
     }
 
     private static float clampFloat(float value, float min, float max) {
@@ -2076,15 +2016,6 @@ final class AiLyricsSettings implements SharedPreferences.OnSharedPreferenceChan
             }
         }
         return rules;
-    }
-
-    static List<String> supportedLanguageLabels() {
-        List<String> values = new ArrayList<>();
-        values.add("auto");
-        for (Language language : SUPPORTED_LANGUAGES) {
-            values.add(language.code + " " + language.nativeName);
-        }
-        return values;
     }
 
     private static String firstNonEmpty(String... values) {

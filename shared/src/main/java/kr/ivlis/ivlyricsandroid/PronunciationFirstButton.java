@@ -11,7 +11,6 @@ import android.graphics.Rect;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
-import android.view.View;
 import android.view.accessibility.AccessibilityManager;
 import android.widget.FrameLayout;
 import android.widget.ImageButton;
@@ -92,10 +91,6 @@ final class PronunciationFirstButton extends FrameLayout {
         } else if (!wasAvailable) {
             revealTemporarily();
         }
-    }
-
-    boolean isOn() {
-        return enabled;
     }
 
     void revealTemporarily() {
