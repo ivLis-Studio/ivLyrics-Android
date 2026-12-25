@@ -73,6 +73,7 @@ public final class YouTubeBackgroundView extends FrameLayout {
         }
     };
 
+    /** Null until the video background is turned on: most pages never show a video. */
     private WebView webView;
     private View dimView;
     /** The video's blur (Android 12 and later), kept for a WebView made after its renderer died. */
@@ -112,8 +113,6 @@ public final class YouTubeBackgroundView extends FrameLayout {
         setClickable(false);
         setClipChildren(true);
         setClipToPadding(true);
-
-        addWebView(context);
 
         dimView = new View(context);
         dimView.setBackgroundColor(Color.argb(176, 0, 0, 0));
@@ -181,7 +180,7 @@ public final class YouTubeBackgroundView extends FrameLayout {
         ));
     }
 
-    /** A WebView for the next video: the current one, or a new one after the renderer died. */
+    /** A WebView for the next video: the current one, or a new one at first and after the renderer died. */
     private boolean ensureWebView() {
         if (webView == null && !destroyed) {
             addWebView(getContext());
@@ -290,6 +289,7 @@ public final class YouTubeBackgroundView extends FrameLayout {
         if (!enabled) {
             clearVideo();
         } else {
+            ensureWebView();
             setVisibility(VISIBLE);
             if (currentInfo == null) {
                 setAlpha(0f);

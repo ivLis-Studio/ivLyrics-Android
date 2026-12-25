@@ -215,9 +215,18 @@ public final class WebViewRendererRegression {
         Build.VERSION.SDK_INT = 31;
         List<WebView> scripted = new ArrayList<>();
         WebViewSupport.install((view, script, origins) -> scripted.add(view));
+        int created = WebView.instances.size();
         YouTubeBackgroundView background = new YouTubeBackgroundView(new Context());
-        WebView first = (WebView) get(background, "webView");
         View dim = (View) get(background, "dimView");
+        background.setVideoAspect("fit");
+        background.setVideoInsets(0, 0, 0, 0);
+        background.clearVideo();
+        background.setVideoBackgroundEnabled(false);
+        check(WebView.instances.size() == created && background.getChildCount() == 1, "a page without a video background makes no WebView");
+        background.setVideoAspect("fill");
+        background.setVideoBackgroundEnabled(true);
+        check(WebView.instances.size() == created + 1, "turning the video background on makes one, ready for its first video");
+        WebView first = (WebView) get(background, "webView");
         check(background.getChildCount() == 2 && background.getChildAt(0) == first && background.getChildAt(1) == dim,
                 "the video lies beneath the dimming layer");
         check(first.renderEffect == null && scripted.size() == 1 && scripted.get(0) == first
@@ -225,7 +234,6 @@ public final class WebViewRendererRegression {
                 && first.settings.mixedContent == WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
                 && first.chromeClient != null && first.bridges.containsKey("AndroidYouTubeBackground"),
                 "the WebView is set up as before");
-        background.setVideoBackgroundEnabled(true);
         YouTubeBackgroundRepository.VideoInfo info = video("Abc_123-XyZ");
         background.loadVideo(info);
         long generation = (Long) get(background, "videoLoadGeneration");
