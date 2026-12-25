@@ -1,0 +1,59 @@
+package kr.ivlis.ivlyricsandroid;
+
+import android.content.Context;
+import java.io.*;
+import java.net.*;
+import java.nio.charset.StandardCharsets;
+import java.util.*;
+import java.util.concurrent.*;
+
+/** The production repository against a server that knows one monthly supporter. */
+public final class CreatorSupportRegression {
+    private static final String SUPPORTER = "100000000000000001", FORMER = "100000000000000002", PLAIN = "100000000000000003";
+    private static final List<String> requests = new CopyOnWriteArrayList<>();
+    private static int checks;
+    private static void check(boolean value, String message) { checks++; if (!value) throw new AssertionError(message); }
+
+    private static LyricsResult.SyncContributor contributor(String id, boolean colour, boolean isPrivate) {
+        return new LyricsResult.SyncContributor("Name", id, true, false, isPrivate,
+                colour ? new LyricsResult.SyncContributor.CreatorDecoration("solid", "#112233", "", "", 90) : null, "word", 10);
+    }
+    private static Map<String, CreatorSupportRepository.Presentation> load(CreatorSupportRepository repository,
+            LyricsResult.SyncContributor... contributors) throws Exception {
+        CompletableFuture<Map<String, CreatorSupportRepository.Presentation>> loaded = new CompletableFuture<>();
+        requests.clear();
+        repository.load(List.of(contributors), loaded::complete);
+        return loaded.get(5, TimeUnit.SECONDS);
+    }
+
+    public static void main(String[] args) throws Exception {
+        URL.setURLStreamHandlerFactory(protocol -> protocol.equals("https") ? new URLStreamHandler() {
+            protected URLConnection openConnection(URL url) {
+                String id = url.getPath().substring(url.getPath().lastIndexOf('/') + 1);
+                requests.add(id);
+                return new HttpURLConnection(url) {
+                    public void connect() { }
+                    public void disconnect() { }
+                    public boolean usingProxy() { return false; }
+                    public int getResponseCode() { return 200; }
+                    public InputStream getInputStream() {
+                        String roles = id.equals(SUPPORTER) ? "{\"id\":\"1530978173590966282\"}" : "";
+                        return new ByteArrayInputStream(("{\"data\":{\"roles\":[" + roles + "]}}").getBytes(StandardCharsets.UTF_8));
+                    }
+                };
+            }
+        } : null);
+        CreatorSupportRepository repository = new CreatorSupportRepository(new Context());
+        try {
+            check(load(repository, contributor(PLAIN, false, false), contributor(SUPPORTER, false, false)).isEmpty() && requests.isEmpty(),
+                    "contributors without a name colour are not looked up: " + requests);
+            var shown = load(repository, contributor(SUPPORTER, true, false), contributor(FORMER, true, false), contributor(PLAIN, false, false));
+            check(requests.equals(List.of(SUPPORTER, FORMER)), "a chosen name colour needs the tier: " + requests);
+            check(shown.keySet().equals(Set.of(SUPPORTER)) && shown.get(SUPPORTER).solidColor.equals("#112233"),
+                    "only a current supporter's colour is shown");
+            check(load(repository, contributor(SUPPORTER, true, false)).size() == 1 && requests.isEmpty(), "a known tier is not requested again");
+            check(load(repository, contributor(SUPPORTER, true, true)).isEmpty() && requests.isEmpty(), "a private contributor is never looked up");
+        } finally { repository.shutdown(); }
+        System.out.println("PASS " + checks + " checks: support tier requests and name colours");
+    }
+}

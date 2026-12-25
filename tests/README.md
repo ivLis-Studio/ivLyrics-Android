@@ -19,6 +19,7 @@ python3 tests/run_provider_overlap_regression.py
 python3 tests/run_provider_network_regression.py
 python3 tests/run_open_db_regression.py
 python3 tests/run_video_lookup_regression.py
+python3 tests/run_creator_support_regression.py
 python3 tests/run_lrclib_playback_regression.py
 python3 tests/run_sync_v6_regression.py
 python3 tests/run_lrcred_regression.py
@@ -96,6 +97,9 @@ must store the same index as reading every file, including removals, a replaced 
 The video-lookup regression counts background video requests against a synthetic server. A song without
 a video is looked up once a minute however often the page asks, while clearing the cache, a changed
 request or a server error asks again at once.
+
+The creator-support regression counts support tier requests for the contributors of a community sync.
+Only contributors who chose a name colour are looked up, and a current supporter's colour is shown.
 
 Local-file regressions run the production decoder/store and Activity picker/result methods against
 synthetic Android storage for both the standalone and Spotify host identities. They cover picker

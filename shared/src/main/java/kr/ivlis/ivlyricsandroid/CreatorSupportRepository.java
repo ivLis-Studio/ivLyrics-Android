@@ -85,7 +85,7 @@ final class CreatorSupportRepository {
     }
 
     void load(List<LyricsResult.SyncContributor> contributors, Callback callback) {
-        Set<String> userHashes = visibleDiscordIds(contributors);
+        Set<String> userHashes = decoratedDiscordIds(contributors);
         if (userHashes.isEmpty()) {
             callback.onLoaded(Collections.emptyMap());
             return;
@@ -230,7 +230,7 @@ final class CreatorSupportRepository {
         return builder.toString();
     }
 
-    private static Set<String> visibleDiscordIds(List<LyricsResult.SyncContributor> contributors) {
+    private static Set<String> decoratedDiscordIds(List<LyricsResult.SyncContributor> contributors) {
         if (contributors == null || contributors.isEmpty()) {
             return Collections.emptySet();
         }
@@ -238,7 +238,8 @@ final class CreatorSupportRepository {
         int count = Math.min(MAX_CONTRIBUTORS, contributors.size());
         for (int index = 0; index < count; index++) {
             LyricsResult.SyncContributor contributor = contributors.get(index);
-            if (contributor == null || contributor.anonymous || contributor.isPrivate) {
+            // The support tier only decides whether a chosen name colour is shown.
+            if (contributor == null || contributor.anonymous || contributor.isPrivate || contributor.decoration == null) {
                 continue;
             }
             String userHash = contributor.userHash == null ? "" : contributor.userHash.trim();

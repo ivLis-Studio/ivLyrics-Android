@@ -86,6 +86,7 @@ jobs:
           python3 tests/run_lyrics_metadata_cache_regression.py
           python3 tests/run_lyrics_disk_cache_regression.py
           python3 tests/run_sync_metadata_reporting_regression.py
+          python3 tests/run_creator_support_regression.py
           python3 tests/run_lrclib_playback_regression.py
           python3 tests/run_sync_v6_regression.py
           python3 tests/run_lrcred_regression.py
