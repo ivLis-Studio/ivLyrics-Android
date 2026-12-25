@@ -6,7 +6,8 @@ WebView whose client does not handle onRenderProcessGone makes Android kill the 
 the production motion lyrics stage, video background and in-app browser page (declarations taken
 verbatim from BaseLyricsActivity) against minimal Android stubs: each handles the death, releases
 the dead WebView and replaces it as documented, and stale messages of a dead page are dropped.
-No device, network or Spotify.
+A lyrics page makes no WebView of its own: the video background makes one when it is turned on and
+the browser when it first opens a page. No device, network or Spotify.
 """
 from pathlib import Path
 import hashlib
@@ -484,12 +485,16 @@ for name, content in stubs.items():
 activity = (SHARED / "BaseLyricsActivity.java").read_text()
 browser = "\n".join(declaration(activity, signature) for signature in (
     "private void addInAppBrowserWebView()",
+    "private void openInAppBrowser(String url)",
+    "private void destroyInAppBrowserWebView()",
     "private void replaceDeadInAppBrowserWebView()",
     "private static final class AccessibleWebView extends WebView {",
     "private void detachFromParent(View view)",
 ))
-# A dead browser page is replaced where it was created; nothing else creates or drops it.
+# Opening a page and replacing a dead one make the browser's WebView; building the lyrics page does not.
 assert activity.count("addInAppBrowserWebView();") == 2 and activity.count("replaceDeadInAppBrowserWebView();") == 1
+built = declaration(activity, "private FrameLayout buildInAppBrowserPage()")
+assert "addInAppBrowserWebView" not in built and "destroyInAppBrowserWebView();" in built
 video = (SHARED / "YouTubeBackgroundView.java").read_text()
 settings = declaration(video, "void setBackgroundSettings(AiLyricsSettings.BackgroundSettings settings)")
 # The blur is computed as before; it is only kept for a WebView made later.

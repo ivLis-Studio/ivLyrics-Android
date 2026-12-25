@@ -283,8 +283,14 @@ public final class WebViewRendererRegression {
         final List<WebView> swipes = new ArrayList<>();
         AccessibleWebView inAppBrowserWebView;
         boolean creatorPrivacyLoginInProgress, finishing, destroyed;
-        int loadingHidden, closed;
+        int loadingHidden, closed, opened;
+        FrameLayout inAppBrowserPage = new FrameLayout(this);
+        String inAppBrowserInitialUrl = "", external = "";
 
+        void appendLog(String message) { }
+        void openExternalBrowserUrl(String url) { external = url; }
+        void applyInAppBrowserChromeTheme() { }
+        void stopInAppBrowserSkeletonAnimation() { }
         int inAppBrowserBackgroundColor() { return 0xFF101114; }
         void attachInAppBrowserContentSwipe(AccessibleWebView view) { swipes.add(view); }
         boolean consumeCreatorPrivacyLoginRedirect(String url) { return false; }
@@ -294,19 +300,27 @@ public final class WebViewRendererRegression {
         void injectInAppBrowserProfileCss(WebView view, String url) { }
         boolean isFinishing() { return finishing; }
         boolean isDestroyed() { return destroyed; }
-        void showInAppBrowser(boolean show) { if (!show) closed++; }
+        void showInAppBrowser(boolean show) { if (show) opened++; else closed++; }
 
         // INSERT_BROWSER_DECLARATIONS
     }
 
     private static void inAppBrowser() throws Exception {
         BrowserHost host = new BrowserHost();
-        host.addInAppBrowserWebView();
+        int created = WebView.instances.size();
         View loading = new View(host);
         View handle = new View(host);
         host.inAppBrowserSheet.addView(loading, new FrameLayout.LayoutParams(-1, -1));
         host.inAppBrowserSheet.addView(handle, new FrameLayout.LayoutParams(-1, -1));
+        host.openInAppBrowser("https://example.com/");
+        check(WebView.instances.size() == created && host.opened == 0 && host.external.equals("https://example.com/"),
+                "an untrusted address makes no WebView here");
+        host.openInAppBrowser("https://lyrics.ivl.is/user/fixture");
         WebView first = host.inAppBrowserWebView;
+        check(WebView.instances.size() == created + 1 && host.opened == 1 && first.url.equals("https://lyrics.ivl.is/user/fixture"),
+                "the first page opened makes the browser's WebView and loads there");
+        host.openInAppBrowser("https://lyrics.ivl.is/user/other");
+        check(WebView.instances.size() == created + 1 && first.url.equals("https://lyrics.ivl.is/user/other"), "the next page uses it again");
         check(host.inAppBrowserSheet.getChildAt(0) == first && first.settings.javascript && !first.settings.fileAccess
                 && !first.settings.contentAccess && first.settings.safeBrowsing
                 && first.settings.mixedContent == WebSettings.MIXED_CONTENT_NEVER_ALLOW && host.swipes.contains(first)
@@ -322,9 +336,18 @@ public final class WebViewRendererRegression {
                 "the new page is set up the same way");
         check(host.closed == 1 && host.loadingHidden == 1, "an open browser closes and its loading view goes");
         check(first.gone(false) && host.inAppBrowserWebView == second && host.closed == 1, "a page already replaced changes nothing");
+        host.destroyInAppBrowserWebView();
+        check(second.destroyed && host.inAppBrowserWebView == null, "a rebuilt page releases the WebView");
+        host.inAppBrowserSheet.removeView(second);
+        host.openInAppBrowser("https://lyrics.ivl.is/user/fixture");
+        second = host.inAppBrowserWebView;
+        check(host.inAppBrowserSheet.getChildAt(0) == second && !second.destroyed, "and makes one again when it opens");
         host.finishing = true;
         check(second.gone(true) && host.inAppBrowserWebView == null && second.destroyed && second.getParent() == null
                 && host.closed == 1, "a finishing Activity releases the page and makes no other");
+        host.destroyed = true;
+        host.openInAppBrowser("https://lyrics.ivl.is/user/fixture");
+        check(host.inAppBrowserWebView == null, "a destroyed Activity makes none");
     }
 
     public static void main(String[] args) throws Exception {

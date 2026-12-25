@@ -4819,7 +4819,9 @@ public class BaseLyricsActivity extends Activity implements
         });
         page.requestApplyInsets();
 
-        addInAppBrowserWebView();
+        // The WebView comes with the first page opened here. One left from replaced content goes with it.
+        detachFromParent(inAppBrowserWebView);
+        destroyInAppBrowserWebView();
 
         inAppBrowserLoadingView = buildInAppBrowserLoadingView();
         inAppBrowserLoadingView.setVisibility(View.GONE);
@@ -18489,7 +18491,7 @@ public class BaseLyricsActivity extends Activity implements
 
     private void openInAppBrowser(String url) {
         String safeUrl = url == null ? "" : url.trim();
-        if (safeUrl.isEmpty() || inAppBrowserPage == null || inAppBrowserWebView == null) {
+        if (safeUrl.isEmpty() || inAppBrowserPage == null || isDestroyed()) {
             return;
         }
         if (!InAppBrowserUrlPolicy.isAllowedInitialUrl(safeUrl, creatorPrivacyLoginInProgress)) {
@@ -18500,6 +18502,7 @@ public class BaseLyricsActivity extends Activity implements
             return;
         }
         inAppBrowserInitialUrl = safeUrl;
+        if (inAppBrowserWebView == null) addInAppBrowserWebView();
         applyInAppBrowserChromeTheme();
         showInAppBrowserLoading(true);
         inAppBrowserWebView.stopLoading();

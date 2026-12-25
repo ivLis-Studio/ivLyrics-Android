@@ -337,7 +337,8 @@ regression runs the production motion lyrics stage, video background and in-app 
 minimal Android stubs: each handles the death and releases the dead WebView. Motion lyrics loads a
 new page at once while shown (once per showing) or at the next opening, the video background at the
 next video load, and the browser replaces its page and closes; messages of a dead page are dropped.
-It also checks that a page makes the video background's WebView only once that background is on.
+It also checks that a page makes the video background's WebView only once that background is on,
+and the browser's only when a page first opens there.
 The notification-refresh regression runs the production notification listener against a stub base
 and a counting session manager: Spotify's notifications re-read the media sessions as before (once,
 then the 80/240/560 ms burst), any other app's notifications not at all. The native-surface-idle
