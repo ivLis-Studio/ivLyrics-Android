@@ -9,6 +9,7 @@ import org.w3c.dom.NodeList;
 import org.xml.sax.InputSource;
 
 import java.io.ByteArrayOutputStream;
+import java.io.IOException;
 import java.io.InputStream;
 import java.io.StringReader;
 import java.net.HttpURLConnection;
@@ -34,6 +35,7 @@ final class UnisonLyricsProvider {
     private static final String API_BASE = "https://unison.boidu.dev";
     private static final String ATTRIBUTION = "Lyrics from Unison (https://unison.boidu.dev).";
     private static final int REQUEST_TIMEOUT_MS = 10_000;
+    private static final int MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
     private static final Pattern ROOT_TT_PATTERN = Pattern.compile("<tt\\b[^>]*>", Pattern.CASE_INSENSITIVE);
     private static final Pattern DECLARED_PREFIX_PATTERN = Pattern.compile("xmlns:([A-Za-z][\\w.-]*)\\s*=");
     private static final Pattern ELEMENT_PREFIX_PATTERN = Pattern.compile("</?([A-Za-z][\\w.-]*):");
@@ -212,6 +214,7 @@ final class UnisonLyricsProvider {
             byte[] buffer = new byte[8192];
             int read;
             while ((read = input.read(buffer)) >= 0) {
+                if (output.size() + read > MAX_RESPONSE_BYTES) throw new IOException("Unison response too large");
                 output.write(buffer, 0, read);
             }
             return output.toString(StandardCharsets.UTF_8.name());

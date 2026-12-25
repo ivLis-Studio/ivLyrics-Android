@@ -5,6 +5,7 @@ import org.json.JSONObject;
 import org.json.JSONTokener;
 
 import java.io.ByteArrayOutputStream;
+import java.io.IOException;
 import java.io.InputStream;
 import java.io.UnsupportedEncodingException;
 import java.net.HttpURLConnection;
@@ -46,6 +47,7 @@ final class OpenLyricsProvider {
     private static final String STRUCTURED_PROVIDER_ID = decode("a3Vnb3U=");
     private static final String ATTRIBUTION = "Lyrics via Open Lyrics.";
     private static final int REQUEST_TIMEOUT_MS = 25_000;
+    private static final int MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
     private static final double JAPANESE_LINE_SPLIT_TRIGGER_WIDTH = 22.0;
     private static final double JAPANESE_LINE_SPLIT_HARD_WIDTH = 26.0;
     private static final double JAPANESE_LINE_SPLIT_MIN_WIDTH = 6.0;
@@ -1473,7 +1475,10 @@ final class OpenLyricsProvider {
         try (InputStream input = stream; ByteArrayOutputStream output = new ByteArrayOutputStream()) {
             byte[] buffer = new byte[8_192];
             int read;
-            while ((read = input.read(buffer)) >= 0) output.write(buffer, 0, read);
+            while ((read = input.read(buffer)) >= 0) {
+                if (output.size() + read > MAX_RESPONSE_BYTES) throw new IOException("Open Lyrics response too large");
+                output.write(buffer, 0, read);
+            }
             return output.toString(StandardCharsets.UTF_8.name());
         }
     }

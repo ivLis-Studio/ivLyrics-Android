@@ -5,9 +5,12 @@ import android.os.Handler;
 import android.os.Looper;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
+import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.lang.reflect.Field;
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
 import java.net.HttpURLConnection;
 import java.net.URL;
@@ -62,6 +65,32 @@ public final class LrcRedRegression {
                     case "equals" -> proxy == args[0];
                     default -> null;
                 });
+    }
+
+    /** A broken or hostile server must not fill the memory of the app, or of Spotify in the module. */
+    static void checkResponseLimits() throws Exception {
+        Map<Class<?>, String> readers = Map.of(UnisonLyricsProvider.class, "readBody", LrcRedLyricsProvider.class, "readBody",
+                OpenLyricsProvider.class, "readUtf8");
+        for (Map.Entry<Class<?>, String> reader : readers.entrySet()) {
+            String name = reader.getKey().getSimpleName();
+            Method read = reader.getKey().getDeclaredMethod(reader.getValue(), InputStream.class);
+            read.setAccessible(true);
+            long[] sent = {0};
+            InputStream endless = new InputStream() {
+                public int read() { throw new AssertionError("unbuffered read"); }
+                public int read(byte[] target, int offset, int length) {
+                    if (sent[0] >= 64L << 20) return -1;
+                    Arrays.fill(target, offset, offset + length, (byte) ' ');
+                    sent[0] += length;
+                    return length;
+                }
+            };
+            try { read.invoke(null, endless); throw new AssertionError(name + " accepted " + sent[0] + " bytes"); }
+            catch (InvocationTargetException expected) { check(expected.getCause() instanceof IOException, name + " reports an oversized response"); }
+            check(sent[0] <= (2 << 20) + 8_192, name + " stops reading at 2 MB: " + sent[0]);
+            String largest = "가".repeat((2 << 20) / 3);
+            check(read.invoke(null, new ByteArrayInputStream(largest.getBytes(StandardCharsets.UTF_8))).equals(largest), name + " reads up to 2 MB");
+        }
     }
 
     static LyricsProviderSettings settings(Map<String, Object> data) throws Exception {
@@ -286,6 +315,7 @@ public final class LrcRedRegression {
     public static void main(String[] args) throws Exception {
         String isrc = "JPAAA2600001";
         checkTtml();
+        checkResponseLimits();
         // Words carry the following whitespace; fragments join without inserted spaces.
         List<LyricsLine> spaced = LrcRedLyricsProvider.parseWordSyncResponse(payload(isrc, "word", "Bodies moving",
                 "[[{\"text\":\"Bod\",\"begin\":1,\"end\":1.2},{\"text\":\"ies\",\"begin\":1.2,\"end\":1.5}],[{\"text\":\"moving\",\"begin\":1.5,\"end\":2}]]"), isrc);

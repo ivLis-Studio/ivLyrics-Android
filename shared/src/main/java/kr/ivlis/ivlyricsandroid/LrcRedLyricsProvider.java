@@ -4,6 +4,7 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.ByteArrayOutputStream;
+import java.io.IOException;
 import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.SocketTimeoutException;
@@ -33,6 +34,7 @@ final class LrcRedLyricsProvider {
     private static final String API_BASE = "https://lrc.red";
     private static final String CLIENT_ID = "ivLyrics-Android (+https://github.com/ivLis-Studio/ivLyrics-Android; mailto:me@ivl.is)";
     private static final int REQUEST_TIMEOUT_MS = 15_000;
+    private static final int MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
     static final int WORD_SYNC_TIMEOUT_MS = 75_000;
     private static final long DEFAULT_COOLDOWN_MS = 10L * 60L * 1000L;
     private static final AtomicLong unavailableUntilMs = new AtomicLong();
@@ -481,7 +483,10 @@ final class LrcRedLyricsProvider {
         try (InputStream input = stream; ByteArrayOutputStream output = new ByteArrayOutputStream()) {
             byte[] buffer = new byte[8192];
             int read;
-            while ((read = input.read(buffer)) >= 0) output.write(buffer, 0, read);
+            while ((read = input.read(buffer)) >= 0) {
+                if (output.size() + read > MAX_RESPONSE_BYTES) throw new IOException("lrc.red response too large");
+                output.write(buffer, 0, read);
+            }
             return output.toString(StandardCharsets.UTF_8.name());
         }
     }
