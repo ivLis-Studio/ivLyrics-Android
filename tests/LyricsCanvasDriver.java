@@ -20,9 +20,10 @@ import java.util.HexFormat;
 import java.util.List;
 
 /**
- * Plays songs through the complete production LyricsView, frame by frame, on recording Android
- * stubs. The runner compiles this file against two versions of the view and compares what each
- * display frame shows: the hash of every canvas call, argument and paint of the last drawn frame.
+ * Plays songs through the complete production LyricsView, and long titles through SlidingTextView,
+ * frame by frame, on recording Android stubs. The runner compiles this file against two versions of
+ * the views and compares what each display frame shows: the hash of every canvas call, argument and
+ * paint of the last drawn frame.
  */
 public final class LyricsCanvasDriver {
     private static final long FRAME_NANOS = 16_666_667L;
@@ -166,6 +167,42 @@ public final class LyricsCanvasDriver {
         System.out.println("draws " + name + ' ' + view.draws + ' ' + frames);
     }
 
+    /** A title too long for its room slides to its end and back; the page changes around it. */
+    private void playTitle(String name, int frames, long frameNanos, String title, boolean eventful) throws Exception {
+        SystemClock.now = 100_000L;
+        ValueAnimator.enabled = true;
+        SlidingTextView view = new SlidingTextView(new Context());
+        view.setEdgeFadeEnabled(false);
+        view.attach();
+        view.setText(title);
+        view.getPaint().setTextSize(77f);
+        view.size(932, 104);
+        Canvas canvas = new Canvas();
+        long nanos = SystemClock.now * 1_000_000L;
+        String shown = "";
+        for (int frame = 0; frame < frames; frame++) {
+            nanos += frameNanos;
+            SystemClock.now = nanos / 1_000_000L + 2L;
+            if (eventful) {
+                if (frame == 300) view.setText(title + " (Remastered)");
+                if (frame == 340) view.setTextColor(0xDCFFFFFF);
+                if (frame == 700) view.size(760, 104);
+                if (frame == 900) view.setEdgeFadeEnabled(true);
+                if (frame == 1100) view.setEdgeFadeEnabled(false);
+                if (frame == 1400) { ValueAnimator.enabled = false; view.invalidate(); }
+                if (frame == 1500) { ValueAnimator.enabled = true; view.invalidate(); }
+                if (frame == 1800) view.setText("Short");
+                if (frame == 1900) view.setText(title);
+            }
+            view.runQueue();
+            canvas.target = new StringBuilder(1024);
+            if (view.frame(canvas, nanos / 1_000_000L)) shown = canvas.target.toString();
+            log.println(name + ' ' + frame + ' ' + SystemClock.now + ' '
+                    + HexFormat.of().formatHex(digest.digest(shown.getBytes(StandardCharsets.UTF_8)), 0, 8));
+        }
+        System.out.println("draws " + name + ' ' + view.draws + ' ' + frames);
+    }
+
     private static double paused(double position) { return -position - 1d; }
 
     /** Seeks both ways, pauses, a manual scroll with a fling, a drag another window cancels, a page resize and a cover. */
@@ -245,6 +282,10 @@ public final class LyricsCanvasDriver {
             if (frame == 120) view.setResult(LyricsResult.empty("No lyrics for this song"));
             return position;
         });
+        String title = "사랑해 영원히 (feat. Someone With A Long Name) [Original Television Soundtrack]";
+        playTitle("title", 3600, FRAME_NANOS, title, true);
+        playTitle("title-120hz", 2400, 8_333_333L, title + title, false);
+        playTitle("title-short", 120, FRAME_NANOS, "별", false);
         // The frozen view loses markers of rows it wraps ahead (see annotationMarkers), so these arrive after that.
         play("annotated", 1500, 5_000d, karaoke, (view, frame, position) -> {
             if (frame == 40) view.setCulturalAnnotations(annotations(), AiLyricsSettings.CULTURAL_FONT_PRETENDARD, 14, 300, 60);

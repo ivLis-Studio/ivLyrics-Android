@@ -3,8 +3,9 @@
 
 Both versions run on recording Android stubs (tests/canvas) and play the same songs: karaoke and line
 timing, every script, effect and speaker, duets, supplements that stream in, interludes, furigana,
-annotations, seeks, pauses, a manual scroll, resizes and changed settings. Every canvas call with its
-exact arguments and paint is compared for every display frame. No device rasterization or frame rate.
+annotations, seeks, pauses, a manual scroll, resizes and changed settings. Titles too long for the page
+slide through SlidingTextView the same way. Every canvas call with its exact arguments and paint is
+compared for every display frame. No device rasterization or frame rate.
 Annotated lines must also keep their markers after a resize, which the frozen version lost.
 """
 from pathlib import Path
@@ -13,7 +14,7 @@ import subprocess
 from regression_runtime import ROOT, SHARED, REPORTS, android_jar, classpath, compiled_classes, java_tool, json_jar
 
 BASELINE = "61e6dc862174b8de9650ea758f55651077aa0505"
-VIEWS = ("LyricsView", "PlaybackRenderWindow")
+VIEWS = ("LyricsView", "PlaybackRenderWindow", "SlidingTextView")
 TESTS = Path(__file__).resolve().parent
 
 work = REPORTS / "lyrics-canvas"

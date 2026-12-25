@@ -20,6 +20,8 @@ final class SlidingTextView extends TextView {
     private static final long MAX_MOVE_MS = 5600L;
     private static final float SPEED_DP_PER_SECOND = 46f;
     private static final float EDGE_FADE_DP = 22f;
+    // Longer than a display frame, so the wait at an end never swallows a frame that moves.
+    private static final long HOLD_WAKE_LEAD_MS = 32L;
 
     private final Paint fadePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private long animationStartMs = SystemClock.uptimeMillis();
@@ -89,13 +91,21 @@ final class SlidingTextView extends TextView {
         float fadeWidth = edgeFadeWidth(availableWidth);
         float startX = availableLeft + fadeWidth;
         float endX = availableRight - fadeWidth - textWidth;
-        float x = startX + (endX - startX) * slideFraction(textWidth, availableWidth);
+        long moveMs = slideMoveMs(textWidth, availableWidth);
+        long elapsed = (SystemClock.uptimeMillis() - animationStartMs) % (2L * (EDGE_HOLD_MS + moveMs));
+        float x = startX + (endX - startX) * slideFraction(elapsed, moveMs);
         canvas.drawText(text, x, baseline(), paint);
         if (edgeFadeEnabled) {
             applyEdgeFadeMask(canvas, availableLeft, availableWidth);
         }
         canvas.restoreToCount(save);
-        postInvalidateOnAnimation();
+        // Nothing moves until the title leaves the end it rests at.
+        long restMs = EDGE_HOLD_MS - elapsed % (EDGE_HOLD_MS + moveMs) - HOLD_WAKE_LEAD_MS;
+        if (restMs > 0L) {
+            postInvalidateDelayed(restMs);
+        } else {
+            postInvalidateOnAnimation();
+        }
     }
 
     private void drawStaticText(Canvas canvas, String text, float textWidth, float left, float right) {
@@ -112,14 +122,15 @@ final class SlidingTextView extends TextView {
         canvas.drawText(text, x, baseline(), paint);
     }
 
-    private float slideFraction(float textWidth, float availableWidth) {
+    private long slideMoveMs(float textWidth, float availableWidth) {
         float travel = Math.max(1f, textWidth - availableWidth + edgeFadeWidth(availableWidth) * 2f);
-        long moveMs = Math.max(
+        return Math.max(
                 MIN_MOVE_MS,
                 Math.min(MAX_MOVE_MS, Math.round(travel / dp(SPEED_DP_PER_SECOND) * 1000f))
         );
-        long cycleMs = EDGE_HOLD_MS + moveMs + EDGE_HOLD_MS + moveMs;
-        long elapsed = (SystemClock.uptimeMillis() - animationStartMs) % cycleMs;
+    }
+
+    private float slideFraction(long elapsed, long moveMs) {
         if (elapsed < EDGE_HOLD_MS) {
             return 0f;
         }

@@ -1,6 +1,7 @@
 package android.text;
 
 public class TextUtils {
+    public enum TruncateAt { START, MIDDLE, END, MARQUEE }
     public static String join(CharSequence delimiter, Iterable<?> values) {
         StringBuilder out = new StringBuilder();
         boolean first = true;
