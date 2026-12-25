@@ -25,6 +25,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.BitSet;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -32,6 +33,9 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.PriorityBlockingQueue;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 import java.util.function.BiConsumer;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -72,7 +76,13 @@ final class AiLyricsRepository {
     private static final int OPENAI_OMIT_SAMPLING = 1;
     private static final int OPENAI_MAX_COMPLETION_TOKENS = 1 << 1;
 
-    private final ExecutorService executor = Executors.newFixedThreadPool(3);
+    private final ExecutorService executor = new ThreadPoolExecutor(
+            3, 3, 0L, TimeUnit.MILLISECONDS, new PriorityBlockingQueue<>(16, SongTask.NEWEST_SONG_FIRST));
+    // Guarded by songTaskLock.
+    private final Object songTaskLock = new Object();
+    private String newestSongKey = "";
+    private long newestSong;
+    private long songTasks;
     /** Parallel requests of the unit pronunciation and its timing; never waits on {@link #executor}. */
     private final ExecutorService slotExecutor = Executors.newFixedThreadPool(PronunciationRequests.PARALLEL_REQUESTS);
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
@@ -1173,7 +1183,7 @@ final class AiLyricsRepository {
                 callback
         );
         if (session.pronunciationLoading()) {
-            executor.execute(() -> loadSupplementTask(
+            executeForSong(trackKey, () -> loadSupplementTask(
                     trackKey,
                     settings,
                     session,
@@ -1191,7 +1201,7 @@ final class AiLyricsRepository {
             ));
         }
         if (session.translationLoading()) {
-            executor.execute(() -> loadSupplementTask(
+            executeForSong(trackKey, () -> loadSupplementTask(
                     trackKey,
                     settings,
                     session,
@@ -1503,7 +1513,7 @@ final class AiLyricsRepository {
                 + (sourceLang.equalsIgnoreCase(detectedSourceLang) ? "" : " / detected=" + detectedSourceLang)
                 + " / target=" + targetLang);
 
-        executor.execute(() -> {
+        executeForSong(trackKey, () -> {
             LogSink log = message -> emitLog(trackKey, callback, message);
             Exception lastError = null;
             MetadataTranslation translation = null;
@@ -1650,7 +1660,7 @@ final class AiLyricsRepository {
                 + " / model=" + settings.model
                 + " / target=" + targetLang);
 
-        executor.execute(() -> {
+        executeForSong(trackKey, () -> {
             LogSink log = message -> emitLog(trackKey, callback, message);
             try {
                 TmiInfo info = withOpenAIConnections(settings,
@@ -1738,7 +1748,7 @@ final class AiLyricsRepository {
         emitLog(trackKey, callback, "ai cultural annotations: provider=" + settings.provider.label
                 + " / source=" + sourceLang
                 + " / target=" + targetLang);
-        executor.execute(() -> {
+        executeForSong(trackKey, () -> {
             try {
                 String prompt = buildCulturalAnnotationPrompt(baseResult.lines, sourceLang, targetLang);
                 List<CulturalAnnotation> annotations = withOpenAIConnections(settings, null, connection ->
@@ -1824,7 +1834,7 @@ final class AiLyricsRepository {
         }
         emitLog(trackKey, callback, "pronunciation timing: provider=" + settings.provider.label + " / items=" + items.size());
         mainHandler.post(() -> callback.onTimedPronunciationStarted(trackKey, cacheKey));
-        executor.execute(() -> {
+        executeForSong(trackKey, () -> {
             try {
                 String context = PronunciationFirst.lyricsText(result);
                 Map<String, List<String>> aligned = new HashMap<>();
@@ -2253,6 +2263,45 @@ final class AiLyricsRepository {
     void shutdown() {
         executor.shutdownNow();
         slotExecutor.shutdownNow();
+    }
+
+    private void executeForSong(String trackKey, Runnable work) {
+        long song;
+        long order;
+        synchronized (songTaskLock) {
+            if (!trackKey.equals(newestSongKey)) {
+                newestSongKey = trackKey;
+                newestSong++;
+            }
+            song = newestSong;
+            order = ++songTasks;
+        }
+        executor.execute(new SongTask(song, order, work));
+    }
+
+    /**
+     * AI work of one song. A skipped song's requests still run and are cached, but the song now playing
+     * goes first instead of waiting for all of them. Work without a song has the user waiting for it.
+     */
+    private static final class SongTask implements Runnable {
+        static final Comparator<Runnable> NEWEST_SONG_FIRST = Comparator
+                .comparingLong((Runnable task) -> task instanceof SongTask ? -((SongTask) task).song : Long.MIN_VALUE)
+                .thenComparingLong(task -> task instanceof SongTask ? ((SongTask) task).order : 0L);
+
+        private final long song;
+        private final long order;
+        private final Runnable work;
+
+        SongTask(long song, long order, Runnable work) {
+            this.song = song;
+            this.order = order;
+            this.work = work;
+        }
+
+        @Override
+        public void run() {
+            work.run();
+        }
     }
 
     private void loadSupplementTask(

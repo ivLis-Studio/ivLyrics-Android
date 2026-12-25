@@ -271,6 +271,8 @@ cached pronunciation with live translation, provider errors and disabled source
 rules. Overlapping vocal parts, blank/interlude rows, syllable timing, existing
 furigana and provider identity must survive generation and cache restoration, so
 the activity's base-result check accepts terminal callbacks.
+It also holds the answers of four skipped songs: the newest song's requests must start first, and every
+song still completes with the same number of requests.
 The saved-keys regression runs the production settings, encryption and creator login storage against
 a synthetic Android keystore. A busy keystore must not lose a saved API key, token, Spotify secret or
 login, while damaged data and a lost keystore key stay unreadable until a new value is saved. A key

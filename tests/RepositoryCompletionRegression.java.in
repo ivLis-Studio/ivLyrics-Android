@@ -20,11 +20,14 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Iterator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.AbstractExecutorService;
 import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.json.JSONArray;
@@ -39,6 +42,9 @@ public final class RepositoryCompletionRegression {
     private static volatile boolean rejectRequests;
     // Mixed-language songs: providers answer every row R with "T:R" and record what they received.
     private static volatile boolean echoRows;
+    // Requests wait for a permit and are recorded in the order they start.
+    private static volatile Semaphore heldAnswers;
+    private static final List<String> started = Collections.synchronizedList(new ArrayList<>());
     private static final List<String> prompts = new ArrayList<>();
     private static final List<List<String>> plainTexts = new ArrayList<>();
 
@@ -166,7 +172,16 @@ public final class RepositoryCompletionRegression {
         @Override public void connect() { }
         @Override public boolean usingProxy() { return false; }
         @Override public void disconnect() { }
-        @Override public int getResponseCode() { return rejected ? 401 : 200; }
+        @Override public int getResponseCode() {
+            Semaphore answers = heldAnswers;
+            if (answers != null) {
+                String body = request.toString(StandardCharsets.UTF_8);
+                int song = body.indexOf("Song ");
+                started.add(body.substring(song + 5, song + 6) + (body.contains("PRONUNCIATION task") ? " pronunciation" : " translation"));
+                answers.acquireUninterruptibly();
+            }
+            return rejected ? 401 : 200;
+        }
         @Override public OutputStream getOutputStream() { return request; }
         @Override public InputStream getErrorStream() {
             return bytes("{\"error\":{\"message\":\"synthetic rejection\"}}");
@@ -542,6 +557,50 @@ public final class RepositoryCompletionRegression {
                 });
     }
 
+    private static void awaitStarted(int count) throws Exception {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        while (started.size() < count && System.nanoTime() < deadline) Thread.sleep(2);
+        check(started.size() == count, count + " requests started: " + started);
+    }
+
+    /** Skipping through songs leaves their requests behind; the song now playing must not wait for all of them. */
+    private static void newestSongFirst() throws Exception {
+        AiLyricsRepository repository = new AiLyricsRepository();
+        heldAnswers = new Semaphore(0);
+        started.clear();
+        try {
+            Map<String, Observer> observers = new LinkedHashMap<>();
+            for (String song : List.of("A", "B", "C", "D")) {
+                TrackSnapshot track = new TrackSnapshot(song, "Artist", "Album", "com.spotify.music",
+                        "spotify:track:" + song.repeat(22), "", 10000, 1000, 1000, 1, true, null, "");
+                LyricsResult lyrics = new LyricsResult(List.of(line(1000, "Song " + song + " one"), line(4000, "Song " + song + " two")),
+                        "fixture", "base", false);
+                Observer observer = new Observer();
+                observers.put(song, observer);
+                repository.loadSupplements(track, lyrics, settings(true, true), "en", false, observer.callback());
+            }
+            awaitStarted(3);
+            check(new HashSet<>(started).equals(java.util.Set.of("A pronunciation", "A translation", "B pronunciation")), "Three requests run at once: " + started);
+            for (int answered = 1; answered <= 5; answered++) {
+                heldAnswers.release();
+                awaitStarted(3 + answered);
+            }
+            check(started.subList(3, 8).equals(List.of("D pronunciation", "D translation", "C pronunciation", "C translation", "B translation")),
+                    "The newest song goes first, each song keeps its order: " + started);
+            heldAnswers.release(8);
+            for (Map.Entry<String, Observer> observer : observers.entrySet()) {
+                await(observer.getValue());
+                check(observer.getValue().completed > 0 && observer.getValue().errors == 0, "Song " + observer.getKey() + " is still completed");
+            }
+            check(started.size() == 8, "No request is added or lost: " + started);
+        } finally {
+            heldAnswers.release(100);
+            heldAnswers = null;
+            repository.shutdown();
+            Handler.drain();
+        }
+    }
+
     /** A wrong split of the pronunciation has to disappear with the rest of the song's cache. */
     @SuppressWarnings("unchecked")
     private static void clearedPronunciationTiming() throws Exception {
@@ -584,6 +643,7 @@ public final class RepositoryCompletionRegression {
         errorsAndDisabledSourceRule();
         foreignWordsInKoreanSongs();
         clearedPronunciationTiming();
+        newestSongFirst();
         System.out.println("Repository completion regression passed: " + assertions + " assertions");
     }
 }
