@@ -13,6 +13,7 @@ import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
 import android.view.Gravity;
 import android.view.View;
+import android.view.accessibility.AccessibilityManager;
 import android.widget.FrameLayout;
 import android.widget.ImageButton;
 import android.widget.ImageView;
@@ -35,8 +36,12 @@ final class SpotifyKaraokeToolbar extends FrameLayout {
     private boolean controlVisible;
     private String reason = "WAITING";
     private String lastError = "";
-    private final Runnable hideWhenIdle = () -> animate().alpha(0f).setDuration(180L)
-            .withEndAction(() -> setVisibility(INVISIBLE)).start();
+    private final Runnable hideWhenIdle = () -> {
+        // A screen reader takes the touches that bring the control back, so it stays for its users.
+        AccessibilityManager manager = (AccessibilityManager) getContext().getSystemService(Context.ACCESSIBILITY_SERVICE);
+        if (manager != null && manager.isTouchExplorationEnabled()) return;
+        animate().alpha(0f).setDuration(180L).withEndAction(() -> setVisibility(INVISIBLE)).start();
+    };
 
     SpotifyKaraokeToolbar(Context context, SpotifyKaraokeController controller, Function<String, String> text) {
         super(context);

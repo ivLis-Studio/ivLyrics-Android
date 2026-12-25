@@ -511,7 +511,10 @@ public class BaseLyricsActivity extends Activity implements
     private final AccessibilityManager.AccessibilityStateChangeListener onboardingAccessibilityListener =
             enabled -> updateOnboardingGreetingActivity();
     private final AccessibilityManager.TouchExplorationStateChangeListener onboardingTouchExplorationListener =
-            enabled -> updateOnboardingGreetingActivity();
+            enabled -> {
+                updateOnboardingGreetingActivity();
+                applyLandscapeControlsAutoHideSetting();
+            };
     private final ContentObserver onboardingMotionObserver = new ContentObserver(handler) {
         @Override public void onChange(boolean selfChange) { onMotionPreferencesChanged(); }
     };
@@ -4434,7 +4437,9 @@ public class BaseLyricsActivity extends Activity implements
     private boolean landscapeControlsAutoHideEnabled() {
         return isLandscapeLayout()
                 && aiLyricsSettings != null
-                && aiLyricsSettings.snapshot().landscapeAutoHideControls;
+                && aiLyricsSettings.snapshot().landscapeAutoHideControls
+                // A screen reader takes the touches that bring hidden controls back.
+                && (onboardingAccessibilityManager == null || !onboardingAccessibilityManager.isTouchExplorationEnabled());
     }
 
     private void applyLandscapeControlsAutoHideSetting() {

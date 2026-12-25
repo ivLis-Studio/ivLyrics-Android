@@ -32,6 +32,7 @@ python3 tests/run_frame_layout_pool_regression.py
 python3 tests/run_render_idle_regression.py
 python3 tests/run_playback_scheduler_regression.py
 python3 tests/run_page_lifecycle_regression.py
+python3 tests/run_idle_controls_regression.py
 python3 tests/run_card_presence_regression.py
 python3 tests/run_karaoke_controller_regression.py
 python3 tests/run_inline_gate_regression.py
@@ -92,6 +93,11 @@ before or after the stop), expanded, or hidden while the screen is off. A page t
 keeps no frame, timer, playback listener or foreground mark. The version of 2.0.34 kept all of
 them after a closed picture-in-picture window. It also covers a split screen before Android 10,
 where the page beside the app in use is paused and must still follow playback.
+
+The idle-controls regression steps the clock over the controls that hide a few seconds after the last
+touch: the pronunciation-first button, Spotify's vocal control and the landscape player controls.
+They must stay while touch exploration is on, since a screen reader takes the touches that would
+bring them back, and hide and return as before without it. It runs no TalkBack.
 
 The provider-network regression uses production mirror orchestration and the lyrics repository with
 synthetic HTTP, bitmap decoding and Android dispatch. It covers staggered mirror fallback, healthy

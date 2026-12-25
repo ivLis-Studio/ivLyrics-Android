@@ -1,0 +1,160 @@
+import java.util.ArrayList;
+import java.util.List;
+
+public final class IdleControlsRegression {
+    static final int VISIBLE = 0, INVISIBLE = 4;
+    static int checks;
+    static void check(boolean condition, String what) { if (!condition) throw new AssertionError(what); checks++; }
+
+    /** The main thread's queue on a clock the test moves. */
+    static class Handler {
+        static long now;
+        static final List<Object[]> queue = new ArrayList<>();
+        void postDelayed(Runnable action, long delay) { queue.add(new Object[]{action, now + delay}); }
+        void removeCallbacks(Runnable action) { queue.removeIf(entry -> entry[0] == action); }
+        static void run(long millis) {
+            long end = now + millis;
+            while (true) {
+                Object[] next = null;
+                for (Object[] entry : queue) {
+                    if ((Long) entry[1] <= end && (next == null || (Long) entry[1] < (Long) next[1])) next = entry;
+                }
+                if (next == null) break;
+                queue.remove(next);
+                now = Math.max(now, (Long) next[1]);
+                ((Runnable) next[0]).run();
+            }
+            now = end;
+        }
+    }
+
+    static class TalkBack { static boolean on; }
+    static class AccessibilityManager {
+        interface TouchExplorationStateChangeListener { void onTouchExplorationStateChanged(boolean enabled); }
+        boolean isTouchExplorationEnabled() { return TalkBack.on; }
+    }
+    static class Context {
+        static final String ACCESSIBILITY_SERVICE = "accessibility";
+        Object getSystemService(String name) { return ACCESSIBILITY_SERVICE.equals(name) ? new AccessibilityManager() : null; }
+    }
+    static class MotionEvent {
+        static final int ACTION_DOWN = 0, ACTION_UP = 1, ACTION_CANCEL = 3;
+        final int action;
+        MotionEvent(int action) { this.action = action; }
+        int getActionMasked() { return action; }
+    }
+
+    static class Animation {
+        final Control view;
+        final Runnable finish = this::finish;
+        float target;
+        long duration;
+        Runnable end;
+        Animation(Control view) { this.view = view; }
+        Animation alpha(float value) { target = value; return this; }
+        Animation setDuration(long value) { duration = value; return this; }
+        Animation withEndAction(Runnable value) { end = value; return this; }
+        void finish() { view.alpha = target; if (end != null) end.run(); }
+        void start() { view.postDelayed(finish, duration); }
+        void cancel() { view.removeCallbacks(finish); }
+    }
+    static class Control {
+        final Handler handler = new Handler();
+        final Animation animation = new Animation(this);
+        boolean available = true, controlVisible = true;
+        int visibility = INVISIBLE;
+        float alpha;
+        Context getContext() { return new Context(); }
+        Animation animate() { return animation; }
+        void setAlpha(float value) { alpha = value; }
+        void setVisibility(int value) { visibility = value; }
+        void postDelayed(Runnable action, long delay) { handler.postDelayed(action, delay); }
+        void removeCallbacks(Runnable action) { handler.removeCallbacks(action); }
+        void revealTemporarily() { }
+        boolean shown() { return visibility == VISIBLE && alpha == 1f; }
+    }
+
+    static class Snapshot { boolean landscapeAutoHideControls = true; }
+    static class AiLyricsSettings { final Snapshot saved = new Snapshot(); Snapshot snapshot() { return saved; } }
+    static class Page {
+        final Handler handler = new Handler();
+        final AiLyricsSettings aiLyricsSettings = new AiLyricsSettings();
+        final AccessibilityManager onboardingAccessibilityManager = new AccessibilityManager();
+        boolean landscape = true, landscapeControlsVisible, consumeLandscapeRevealGesture;
+        boolean isLandscapeLayout() { return landscape; }
+        boolean isSettingsPanelVisible() { return false; }
+        boolean isTouchInsideLandscapeHiddenControls(MotionEvent event) { return false; }
+        void setLandscapeControlsVisible(boolean visible, boolean animate) { landscapeControlsVisible = visible; }
+        void updateOnboardingGreetingActivity() { }
+        boolean touch(int action) { return false; }
+        void screenReader(boolean on) { }
+        void resume() { }
+        void tap() { touch(MotionEvent.ACTION_DOWN); Handler.run(50); touch(MotionEvent.ACTION_UP); }
+    }
+
+    // INSERT_CONTROLS
+
+    static void button(Control control, boolean stays) {
+        Handler.queue.clear();
+        TalkBack.on = false;
+        control.revealTemporarily();
+        Handler.run(2_900);
+        check(control.shown(), "shown before the idle time is over");
+        Handler.run(400);
+        check(control.visibility == INVISIBLE && control.alpha == 0f, "hidden when idle");
+        control.revealTemporarily();
+        check(control.shown(), "a touch brings it back");
+        Handler.run(2_000);
+        control.revealTemporarily();
+        Handler.run(2_000);
+        check(control.shown(), "a second touch starts the idle time again");
+        TalkBack.on = true;
+        Handler.run(60_000);
+        check(control.shown() == stays, "with touch exploration on");
+        if (!stays) return;
+        TalkBack.on = false;
+        control.revealTemporarily();
+        Handler.run(3_300);
+        check(control.visibility == INVISIBLE, "hides again without it");
+    }
+
+    static void landscape(Page page, boolean stays) {
+        Handler.queue.clear();
+        TalkBack.on = false;
+        page.resume();
+        Handler.run(2_700);
+        check(page.landscapeControlsVisible, "shown before the idle time is over");
+        Handler.run(200);
+        check(!page.landscapeControlsVisible, "hidden when idle");
+        page.tap();
+        check(page.landscapeControlsVisible, "a touch brings them back");
+        Handler.run(2_900);
+        check(!page.landscapeControlsVisible, "hidden after the touch");
+        TalkBack.on = true;
+        page.resume();
+        Handler.run(60_000);
+        check(page.landscapeControlsVisible == stays, "with touch exploration on");
+        if (!stays) return;
+        page.screenReader(false);
+        Handler.run(2_900);
+        check(!page.landscapeControlsVisible, "hide again without it");
+        page.screenReader(true);
+        check(page.landscapeControlsVisible, "return when it comes on");
+        Handler.run(60_000);
+        check(page.landscapeControlsVisible, "and stay");
+        page.aiLyricsSettings.saved.landscapeAutoHideControls = false;
+        page.screenReader(false);
+        Handler.run(60_000);
+        check(page.landscapeControlsVisible, "the setting still turns it off");
+    }
+
+    public static void main(String[] arguments) {
+        button(new PronunciationFrozen(), false);
+        button(new VocalFrozen(), false);
+        landscape(new LandscapeFrozen(), false);
+        button(new Pronunciation(), true);
+        button(new Vocal(), true);
+        landscape(new Landscape(), true);
+        System.out.println("PASS checks=" + checks);
+    }
+}

@@ -12,6 +12,7 @@ import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
 import android.view.View;
+import android.view.accessibility.AccessibilityManager;
 import android.widget.FrameLayout;
 import android.widget.ImageButton;
 import android.widget.ImageView;
@@ -34,8 +35,12 @@ final class PronunciationFirstButton extends FrameLayout {
     private boolean available;
     private String onDescription = "";
     private String offDescription = "";
-    private final Runnable hideWhenIdle = () -> animate().alpha(0f).setDuration(180L)
-            .withEndAction(() -> setVisibility(INVISIBLE)).start();
+    private final Runnable hideWhenIdle = () -> {
+        // A screen reader takes the touches that bring the control back, so it stays for its users.
+        AccessibilityManager manager = (AccessibilityManager) getContext().getSystemService(Context.ACCESSIBILITY_SERVICE);
+        if (manager != null && manager.isTouchExplorationEnabled()) return;
+        animate().alpha(0f).setDuration(180L).withEndAction(() -> setVisibility(INVISIBLE)).start();
+    };
 
     PronunciationFirstButton(Context context) {
         super(context);
