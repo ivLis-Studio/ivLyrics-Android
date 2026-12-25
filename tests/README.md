@@ -31,6 +31,7 @@ python3 tests/run_renderer_overlap_regression.py
 python3 tests/run_frame_layout_pool_regression.py
 python3 tests/run_render_idle_regression.py
 python3 tests/run_playback_scheduler_regression.py
+python3 tests/run_page_lifecycle_regression.py
 python3 tests/run_card_presence_regression.py
 python3 tests/run_karaoke_controller_regression.py
 python3 tests/run_inline_gate_regression.py
@@ -84,6 +85,12 @@ adb -s DEVICE_SERIAL install -r app/build/outputs/apk/debug/app-debug.apk
 adb -s DEVICE_SERIAL install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
 adb -s DEVICE_SERIAL shell am instrument -w -e class kr.ivlis.ivlyricsandroid.PlaybackFrameGatingTest kr.ivlis.ivlyricsandroid.test/androidx.test.runner.AndroidJUnitRunner
 ```
+
+The page-lifecycle regression runs the production lifecycle methods of the page with the same
+scheduler: opening, pausing and stopping, picture-in-picture with its window closed (reported
+before or after the stop), expanded, or hidden while the screen is off. A page that does not show
+keeps no frame, timer, playback listener or foreground mark. The version of 2.0.34 kept all of
+them after a closed picture-in-picture window.
 
 The provider-network regression uses production mirror orchestration and the lyrics repository with
 synthetic HTTP, bitmap decoding and Android dispatch. It covers staggered mirror fallback, healthy

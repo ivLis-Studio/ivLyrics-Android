@@ -988,6 +988,18 @@ public class BaseLyricsActivity extends Activity implements
     }
 
     @Override
+    protected void onStart() {
+        super.onStart();
+        // The screen going off stops picture-in-picture, and it can show again without a resume.
+        if (usesLivePlayback() && isPictureInPictureUiActive()) {
+            SpotifyShortcutOverlayController.setIvLyricsForeground(true);
+            NowPlayingService.register(this);
+            NowPlayingService.requestRefresh(this);
+            startPlaybackClock();
+        }
+    }
+
+    @Override
     protected void onResume() {
         super.onResume();
         if (motionModeVisible) {
@@ -1323,20 +1335,27 @@ public class BaseLyricsActivity extends Activity implements
         onboardingResumed = false;
         updateOnboardingGreetingActivity();
         if (IvLyricsBridge.isEmbedded(this)) IvLyricsBridge.setLyricsPageForeground(this, false);
-        boolean keepActiveForPictureInPicture = isPictureInPictureUiActive();
-        if (!keepActiveForPictureInPicture) {
-            if (!IvLyricsBridge.isEmbedded(this)) SpotifyShortcutOverlayController.setIvLyricsForeground(false);
-        }
         if (usesLivePlayback()) NowPlayingService.requestRefresh(this);
-        if (!keepActiveForPictureInPicture) {
-            NowPlayingService.unregister(this);
-            stopPlaybackClock();
-            handler.removeCallbacks(landscapeControlsAutoHideRunnable);
-            cancelLyricsMetaLongPress();
-            cancelArtworkLongPress();
-            dismissLyricsMetaMenuPopup();
-        }
+        // A page in picture-in-picture is paused but still shows: it follows playback until onStop.
+        if (!isPictureInPictureUiActive()) stopFollowingPlayback();
         super.onPause();
+    }
+
+    /** Closing picture-in-picture only stops the page; nothing it does for playback may outlive its window. */
+    @Override
+    protected void onStop() {
+        stopFollowingPlayback();
+        super.onStop();
+    }
+
+    private void stopFollowingPlayback() {
+        if (!IvLyricsBridge.isEmbedded(this)) SpotifyShortcutOverlayController.setIvLyricsForeground(false);
+        NowPlayingService.unregister(this);
+        stopPlaybackClock();
+        handler.removeCallbacks(landscapeControlsAutoHideRunnable);
+        cancelLyricsMetaLongPress();
+        cancelArtworkLongPress();
+        dismissLyricsMetaMenuPopup();
     }
 
     @Override

@@ -1,0 +1,189 @@
+import java.util.*;
+
+public final class PageLifecycleRegression {
+    static int checks;
+
+    static void check(boolean value, String message) {
+        checks++;
+        if (!value) throw new AssertionError(message);
+    }
+
+    static final class Choreographer {
+        interface FrameCallback { void doFrame(long nanos); }
+        static final Choreographer INSTANCE = new Choreographer();
+        final Set<FrameCallback> frames = new LinkedHashSet<>();
+        static Choreographer getInstance() { return INSTANCE; }
+        void postFrameCallback(FrameCallback callback) { check(frames.add(callback), "duplicate vsync"); }
+        void removeFrameCallback(FrameCallback callback) { frames.remove(callback); }
+        /** One second of a 60 Hz display. */
+        void second() {
+            for (int frame = 0; frame < 60; frame++) {
+                List<FrameCallback> due = new ArrayList<>(frames);
+                frames.clear();
+                for (FrameCallback callback : due) callback.doFrame(1L);
+            }
+        }
+    }
+    static final class Handler {
+        final Set<Runnable> timers = new LinkedHashSet<>();
+        void post(Runnable action) { timers.add(action); }
+        void postDelayed(Runnable action, long delay) { timers.add(action); }
+        void removeCallbacks(Runnable action) { timers.remove(action); }
+    }
+    static final class Configuration { }
+    static final class Intent { }
+    static final class Build {
+        static final class VERSION { static int SDK_INT = 33; }
+        static final class VERSION_CODES { static final int O = 26; }
+    }
+    static final class Track { boolean playing = true; }
+    static final class Settings { Object snapshot() { return null; } }
+    static final class Preview { boolean isShown() { return false; } boolean needsHostFrames() { return false; } }
+    static final class Vinyl { Preview lyricView() { return new Preview(); } }
+    static final class IvLyricsBridge {
+        static boolean isEmbedded(Object page) { return ((Page) page).embedded; }
+        static void setLyricsPageForeground(Object page, boolean foreground) { }
+    }
+    static final class NowPlayingService {
+        static final Set<Object> LISTENERS = new HashSet<>();
+        static void register(Object page) { LISTENERS.add(page); }
+        static void unregister(Object page) { LISTENERS.remove(page); }
+        static void requestRefresh(Object page) { }
+        static Track getLatestSnapshot() { return new Track(); }
+    }
+    static final class SpotifyShortcutOverlayController {
+        static boolean foreground;
+        static void setIvLyricsForeground(boolean value) { foreground = value; }
+    }
+
+    static class Activity {
+        boolean inPictureInPicture;
+        boolean isInPictureInPictureMode() { return inPictureInPicture; }
+        protected void onStart() { }
+        protected void onResume() { }
+        protected void onPause() { }
+        protected void onStop() { }
+        public void onPictureInPictureModeChanged(boolean active, Configuration configuration) { inPictureInPicture = active; }
+    }
+
+    /** What the lifecycle methods use of the rest of the page. */
+    static class Page extends Activity {
+        final Handler handler = new Handler();
+        final Runnable motionLyricsTick = () -> { }, landscapeControlsAutoHideRunnable = () -> { };
+        final Settings aiLyricsSettings = new Settings();
+        final Preview lyricPreviewView = null;
+        final Vinyl vinylPlayerModeView = null;
+        Runnable pendingLrclibEndpointSave;
+        Track currentTrack = new Track();
+        boolean embedded, motionModeVisible, vinylModeVisible, onboardingResumed, pictureInPictureUiActive;
+        boolean pictureInPictureActionsInitialized, lyricsPageVisibleBeforePictureInPicture;
+        int motionStageTurn, ticks;
+        long pendingSeekPositionMs = -1L, lastProgressUiUpdateMs;
+        void updatePlaybackUi(long nanos) { ticks++; }
+        void watchMotionStageDirection(boolean watch) { }
+        void updateOnboardingGreetingActivity() { }
+        boolean usesLivePlayback() { return true; }
+        void updatePermissionState() { }
+        void refreshBluetoothAudioDeviceOffsetState(boolean changed) { }
+        void onNowPlayingChanged(Track track) { }
+        Intent getIntent() { return null; }
+        void applyDebugLyricsLoadingState(Intent intent) { }
+        void updateSpotifySetupGate(boolean animate) { }
+        void updateOnboardingPermissionState() { }
+        void applySystemBarsForOrientation() { }
+        void applyKeepScreenOnSetting(Object settings) { }
+        void applyLandscapeControlsAutoHideSetting() { }
+        void consumeOpenLyricsPageRequest() { }
+        void setPictureInPictureUiVisible(boolean visible) { }
+        void maybeStartAutomaticUpdateCheck() { }
+        void cancelLyricsMetaLongPress() { }
+        void cancelArtworkLongPress() { }
+        void dismissLyricsMetaMenuPopup() { }
+        void updatePictureInPictureActionsIfNeeded(boolean playing) { }
+        boolean isLandscapeLayout() { return false; }
+        void showLyricsPage(boolean show) { }
+        void requestDefaultRemoteFocus(boolean force) { }
+
+        void open() { onStart(); onResume(); }
+        void enterPictureInPicture() {
+            pictureInPictureUiActive = true;
+            onPause();
+            onPictureInPictureModeChanged(true, null);
+        }
+        /** Frames, timers, the playback listener or the foreground mark the page still holds. */
+        String running() {
+            int before = ticks;
+            Choreographer.getInstance().second();
+            return (ticks - before) + " ticks, " + handler.timers.size() + " timers, "
+                    + (NowPlayingService.LISTENERS.contains(this) ? "listening" : "not listening") + ", "
+                    + (SpotifyShortcutOverlayController.foreground ? "foreground" : "background");
+        }
+    }
+    // INSERT_PAGES
+
+    static final String LIVE = "60 ticks, 0 timers, listening, foreground", IDLE = "0 ticks, 0 timers, not listening, background";
+
+    static void expect(Page page, String state, String message) {
+        String running = page.running();
+        check(running.equals(state), message + ": " + running);
+    }
+
+    static <T extends Page> T fresh(T page) {
+        Choreographer.getInstance().frames.clear();
+        NowPlayingService.LISTENERS.clear();
+        SpotifyShortcutOverlayController.foreground = false;
+        page.open();
+        return page;
+    }
+
+    /** Android reports the closed window before or after it stops the Activity. */
+    static void closePictureInPicture(Page page, boolean stopFirst) {
+        page.enterPictureInPicture();
+        expect(page, LIVE, "picture-in-picture follows playback");
+        if (stopFirst) page.onStop();
+        page.onPictureInPictureModeChanged(false, null);
+        if (!stopFirst) page.onStop();
+    }
+
+    public static void main(String[] arguments) {
+        for (boolean stopFirst : new boolean[]{true, false}) {
+            Page frozen = fresh(new Frozen());
+            closePictureInPicture(frozen, stopFirst);
+            expect(frozen, LIVE, "2.0.34 went on after its window closed");
+
+            Page page = fresh(new Current());
+            closePictureInPicture(page, stopFirst);
+            expect(page, IDLE, "a closed picture-in-picture window ends the page's work");
+            page.open();
+            expect(page, LIVE, "the page opens again");
+            page.onPause();
+            expect(page, IDLE, "and pauses as before");
+        }
+
+        Page page = fresh(new Current());
+        expect(page, LIVE, "an open page follows playback");
+        page.onPause();
+        expect(page, IDLE, "a paused page rests");
+        page.onStop();
+        expect(page, IDLE, "a stopped page rests");
+        page.onStart();
+        expect(page, IDLE, "a started page waits for its resume");
+        page.onResume();
+        expect(page, LIVE, "and follows playback again");
+
+        page.enterPictureInPicture();
+        page.onStop();
+        expect(page, IDLE, "picture-in-picture rests while the screen is off");
+        page.onStart();
+        expect(page, LIVE, "and goes on when it shows again without a resume");
+        page.onStop();
+        page.onStart();
+        page.onResume();
+        page.onPause();
+        expect(page, LIVE, "or with one");
+        page.onPictureInPictureModeChanged(false, null);
+        page.onResume();
+        expect(page, LIVE, "expanding picture-in-picture keeps the page live");
+        System.out.println("PAGE_LIFECYCLE_PASSED checks=" + checks);
+    }
+}
