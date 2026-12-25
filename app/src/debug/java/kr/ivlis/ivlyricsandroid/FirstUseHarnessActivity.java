@@ -1,6 +1,5 @@
 package kr.ivlis.ivlyricsandroid;
 
-import android.app.AlertDialog;
 import android.content.Context;
 import android.content.ContextWrapper;
 import android.content.Intent;
@@ -114,8 +113,10 @@ public final class FirstUseHarnessActivity extends BaseLyricsActivity {
     }
 
     public void dismissPrompt() {
-        AlertDialog dialog = (AlertDialog) value("firstLanguagePromptDialog");
-        if (dialog != null) dialog.dismiss();
+        for (String name : new String[]{"firstLanguagePromptDialog", "spotifyGuideSheet"}) {
+            SettingsSheet sheet = (SettingsSheet) value(name);
+            if (sheet != null) sheet.dismiss();
+        }
     }
     public View view(String name) { return (View) value(name); }
     public Object value(String name) {

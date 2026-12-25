@@ -29,11 +29,11 @@ final class LyricsProviderSettings {
     static final String TYPE_PLAIN = "plain";
 
     static final List<Provider> PROVIDERS = Collections.unmodifiableList(Arrays.asList(
-            new Provider(PROVIDER_OPEN_LYRICS, "Open Lyrics", "default", OpenLyricsProvider.PROJECT_URL, true, true, true, true),
-            new Provider(PROVIDER_LRC_RED, "lrc.red", "default", LrcRedLyricsProvider.PROJECT_URL, true, true, true, true),
-            new Provider(PROVIDER_LYRICS_PLUS, "LyricsPlus", "default", LyricsPlusLyricsProvider.PROJECT_URL, true, true, true, true),
-            new Provider(PROVIDER_LRCLIB, "LRCLIB", "default", "https://lrclib.net", true, false, true, true),
-            new Provider(PROVIDER_UNISON, "Unison", "default", "https://github.com/better-lyrics/unison", false, true, true, true)
+            new Provider(PROVIDER_OPEN_LYRICS, "Open Lyrics", OpenLyricsProvider.PROJECT_URL, true, true, true, true),
+            new Provider(PROVIDER_LRC_RED, "lrc.red", LrcRedLyricsProvider.PROJECT_URL, true, true, true, true),
+            new Provider(PROVIDER_LYRICS_PLUS, "LyricsPlus", LyricsPlusLyricsProvider.PROJECT_URL, true, true, true, true),
+            new Provider(PROVIDER_LRCLIB, "LRCLIB", "https://lrclib.net", true, false, true, true),
+            new Provider(PROVIDER_UNISON, "Unison", "https://github.com/better-lyrics/unison", false, true, true, true)
     ));
 
     private static final String PREFS_NAME = "lyrics_provider_settings";
@@ -182,6 +182,18 @@ final class LyricsProviderSettings {
         putBoolean(KEY_TYPE_FIRST, enabled);
     }
 
+    /** Puts one provider right before or after another; the others keep their order. */
+    void moveProvider(String providerId, String targetId, boolean after) {
+        List<String> order = new ArrayList<>(orderedProviderIds());
+        String source = normalizeProviderId(providerId);
+        String target = normalizeProviderId(targetId);
+        if (source.equals(target) || !order.contains(target) || !order.remove(source)) {
+            return;
+        }
+        order.add(order.indexOf(target) + (after ? 1 : 0), source);
+        writeOrder(order);
+    }
+
     void moveProvider(String providerId, int direction) {
         List<String> order = new ArrayList<>(orderedProviderIds());
         int index = order.indexOf(normalizeProviderId(providerId));
@@ -293,7 +305,6 @@ final class LyricsProviderSettings {
     static final class Provider {
         final String id;
         final String label;
-        final String author;
         final String projectUrl;
         final boolean defaultEnabled;
         final boolean nativeKaraoke;
@@ -303,7 +314,6 @@ final class LyricsProviderSettings {
         Provider(
                 String id,
                 String label,
-                String author,
                 String projectUrl,
                 boolean defaultEnabled,
                 boolean nativeKaraoke,
@@ -312,7 +322,6 @@ final class LyricsProviderSettings {
         ) {
             this.id = id;
             this.label = label;
-            this.author = author;
             this.projectUrl = projectUrl;
             this.defaultEnabled = defaultEnabled;
             this.nativeKaraoke = nativeKaraoke;

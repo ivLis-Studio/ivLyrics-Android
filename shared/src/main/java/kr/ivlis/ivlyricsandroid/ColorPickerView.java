@@ -22,6 +22,9 @@ final class ColorPickerView extends View {
     private final RectF hueRect = new RectF();
     private final float[] hsv = new float[]{220f, 0.65f, 0.65f};
     private OnColorChangedListener listener;
+    /** The area a touch began in keeps it, also when the finger slides past its edge. */
+    private boolean draggingShade;
+    private boolean draggingHue;
 
     ColorPickerView(Context context) {
         super(context);
@@ -74,27 +77,31 @@ final class ColorPickerView extends View {
 
     @Override
     public boolean onTouchEvent(MotionEvent event) {
-        if (event.getActionMasked() == MotionEvent.ACTION_UP) {
-            performClick();
-            return true;
-        }
-        if (event.getActionMasked() != MotionEvent.ACTION_DOWN
-                && event.getActionMasked() != MotionEvent.ACTION_MOVE) {
-            return true;
-        }
         updateRects();
         float x = event.getX();
         float y = event.getY();
-        if (svRect.contains(x, y)) {
+        switch (event.getActionMasked()) {
+            case MotionEvent.ACTION_DOWN:
+                draggingShade = svRect.contains(x, y);
+                draggingHue = !draggingShade && y >= hueRect.top - dp(12f) && y <= hueRect.bottom + dp(12f);
+                if (draggingShade || draggingHue) getParent().requestDisallowInterceptTouchEvent(true);
+                break;
+            case MotionEvent.ACTION_MOVE:
+                break;
+            case MotionEvent.ACTION_UP:
+                performClick();
+                // Falls through: the touch is over either way.
+            default:
+                draggingShade = draggingHue = false;
+                return true;
+        }
+        if (draggingShade) {
             hsv[1] = clamp((x - svRect.left) / Math.max(1f, svRect.width()));
             hsv[2] = 1f - clamp((y - svRect.top) / Math.max(1f, svRect.height()));
             notifyChanged();
-            return true;
-        }
-        if (y >= hueRect.top - dp(12f) && y <= hueRect.bottom + dp(12f)) {
+        } else if (draggingHue) {
             hsv[0] = clamp((x - hueRect.left) / Math.max(1f, hueRect.width())) * 360f;
             notifyChanged();
-            return true;
         }
         return true;
     }

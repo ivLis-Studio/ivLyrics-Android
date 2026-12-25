@@ -3,7 +3,6 @@ package kr.ivlis.ivlyricsandroid;
 import android.animation.ValueAnimator;
 import android.app.Activity;
 import android.accessibilityservice.AccessibilityServiceInfo;
-import android.app.AlertDialog;
 import android.app.PendingIntent;
 import android.app.PictureInPictureParams;
 import android.app.RemoteAction;
@@ -34,6 +33,9 @@ import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.Icon;
 import android.graphics.drawable.RippleDrawable;
+import android.icu.text.DisplayContext;
+import android.icu.text.LocaleDisplayNames;
+import android.icu.util.ULocale;
 import android.media.AudioDeviceCallback;
 import android.media.AudioDeviceInfo;
 import android.media.AudioManager;
@@ -57,7 +59,6 @@ import android.text.style.ReplacementSpan;
 import android.util.Rational;
 import android.view.Choreographer;
 import android.view.Gravity;
-import android.view.DragEvent;
 import android.view.HapticFeedbackConstants;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
@@ -68,7 +69,6 @@ import android.view.ViewGroup;
 import android.view.ViewOutlineProvider;
 import android.view.ViewParent;
 import android.view.accessibility.AccessibilityManager;
-import android.view.accessibility.AccessibilityNodeInfo;
 import android.view.animation.DecelerateInterpolator;
 import android.view.Window;
 import android.view.WindowInsets;
@@ -146,7 +146,17 @@ public class BaseLyricsActivity extends Activity implements
     private static final String SETTINGS_TAB_AI = "ai";
     private static final String SETTINGS_TAB_SYSTEM = "system";
     private static final String SETTINGS_TAB_CURRENT_TRACK = "current_track";
+    private static final String SETTINGS_TAB_VINYL = "vinyl";
     private static final String SETTINGS_ROUTE_HOME = "home";
+    /** Pages of one provider, opened from the two provider lists. */
+    private static final String SETTINGS_ROUTE_LYRICS_PROVIDER = "providers.item";
+    private static final String SETTINGS_ROUTE_AI_PROVIDER = "ai.item";
+    /** The menus in the order they are listed; also the order of search results. */
+    private static final String[] SETTINGS_MENUS = {SETTINGS_TAB_CURRENT_TRACK, SETTINGS_TAB_GENERAL,
+            SETTINGS_TAB_PROVIDERS, SETTINGS_TAB_AI, SETTINGS_TAB_APPEARANCE, SETTINGS_TAB_LYRICS,
+            SETTINGS_TAB_PLAYER, SETTINGS_TAB_VINYL, SETTINGS_TAB_SYSTEM};
+    /** How long the settings must stand still before a page is built ahead. */
+    private static final long SETTINGS_QUIET_MS = 320L;
     private static final String SETTINGS_UI_PREFS = "settings_ui";
     private static final String KEY_SETTINGS_THEME = "theme";
     /** Setup left for lyrics search: Spotify is optional in the standalone app. */
@@ -170,6 +180,7 @@ public class BaseLyricsActivity extends Activity implements
     private static final String KEY_RESEARCH_TOKEN_CONSENT_V1 = "token_consent_v1";
     private static final String KEY_LAST_AUTO_UPDATE_CHECK_MS = "last_auto_update_check_ms";
     private static final long AUTO_UPDATE_CHECK_INTERVAL_MS = 24L * 60L * 60L * 1000L;
+    private static final String SPOTIFY_DASHBOARD_URL = "https://developer.spotify.com/dashboard";
     private static final int ONBOARDING_STEP_COUNT = 3;
     /** Dense enough to read over the lyrics that scroll under it. */
     private static final int LOADING_PILL_COLOR = 0xD92A2C34;
@@ -190,7 +201,6 @@ public class BaseLyricsActivity extends Activity implements
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final Runnable emptyLyricsPreviewClearRunnable = this::clearExpiredEmptyLyricsPreview;
     private final List<String> logLines = new ArrayList<>();
-    private final Map<String, TextView> speakerColorValueViews = new LinkedHashMap<>();
     private final Map<String, View> speakerColorSwatches = new LinkedHashMap<>();
     private final Rect mainPageRevealClip = new Rect();
     // Set while the resting lyrics page hides this player page entirely (see coverMainPage).
@@ -266,7 +276,8 @@ public class BaseLyricsActivity extends Activity implements
     private TextView spotifyDetectionPermissionButton;
     private TextView logView;
     private TextView aiSettingsStatusView;
-    private TextView providerSummaryView;
+    private View aiLanguageLink;
+    private SettingsKit.ValueRow aiResearchRow;
     private TextView pollinationsAuthStatusView;
     private TextView pollinationsAuthCodeView;
     private TextView pollinationsAuthConnectButton;
@@ -289,13 +300,11 @@ public class BaseLyricsActivity extends Activity implements
     private PopupWindow lyricsMetaTipPopup;
     private PopupWindow lyricsMetaMenuPopup;
     private ScrollView lyricsMetaMenuScrollView;
-    private AlertDialog tmiDialog;
-    private AlertDialog researchTokenConsentDialog;
-    private AlertDialog firstLanguagePromptDialog;
-    private LinearLayout tmiDialogBody;
-    private TextView tmiDialogRegenerateButton;
+    private ResearchSheet researchSheet;
+    private SettingsSheet researchTokenConsentDialog;
+    private SettingsSheet firstLanguagePromptDialog;
+    /** What research has found so far for {@link #currentTmiRequestKey}, also while its sheet is closed. */
     private AiLyricsRepository.TmiInfo currentTmiInfo;
-    private float tmiTextScale = 1f;
     private boolean tmiRequestInFlight;
     private TransportButtonView playPauseButton;
     private View landscapeControlsContainer;
@@ -314,9 +323,9 @@ public class BaseLyricsActivity extends Activity implements
     private LinearLayout lyricsSyncSettingsContent;
     private LinearLayout videoSyncSettingsContent;
     private LinearLayout lyricsBackgroundSettingsContent;
-    private LinearLayout lyricsBackgroundModeButtonsContainer;
     private LinearLayout lyricsManualSearchContent;
     private LinearLayout lyricsManualSearchResultsContainer;
+    private SettingsKit.ValueRow trackLyricsProviderRow;
     private LinearLayout lyricsSupplementLoadingIndicator;
     private LinearLayout landscapeLyricsSupplementLoadingIndicator;
     private LinearLayout lyricsPageContent;
@@ -325,29 +334,31 @@ public class BaseLyricsActivity extends Activity implements
     private LinearLayout landscapeMetaContainer;
     private LinearLayout providerDetailsContainer;
     private View providerBaseUrlGroup, providerModelGroup, providerAdvancedGroup;
-    private boolean providerDetailsExpanded = true;
-    private boolean localAiDetailsExpanded;
     private LocalAiSettingsView localAiSettingsView;
     private EditText settingsSearchInput;
     private LinearLayout settingsSearchResults;
     private View lyricsBackgroundShade;
-    private LinearLayout providerButtonsContainer;
-    private LinearLayout lyricsProviderSettingsContainer;
+    private SettingsProviderList aiProviderList;
+    private SettingsProviderList lyricsProviderList;
+    private SettingsProviderList openAIConnectionList;
     private EditText lrclibPlaybackEndpointInput;
     private Runnable pendingLrclibEndpointSave;
     private View pollinationsAuthGroup;
-    private TextView uiLanguageSelectButton;
-    private TextView outputLanguageSelectButton;
-    private TextView sourceLanguageSelectButton;
+    private SettingsKit.ValueRow uiLanguageSelectButton;
+    private SettingsKit.ValueRow outputLanguageSelectButton;
+    private SettingsKit.ValueRow sourceLanguageSelectButton;
     private ScrollView settingsScrollView;
-    // Redesigned settings (home list → menus, search, theme, live preview).
+    // The settings screen (home list → menus, search, theme, live preview).
     private SettingsKit settingsKit;
-    private SettingsKit trackPopupKit;
+    /** The colours the track panel was built with: the settings page's, or the popup's over the lyrics. */
     private SettingsKit trackPanelKit;
+    /** The dark colours of the popup while the settings are light or have not been opened. */
+    private SettingsKit songMenuKit;
     private String settingsRoute = SETTINGS_ROUTE_HOME;
     private TextView currentTrackSettingsSummary;
     /** Settings are fading out; a rebuild that lands meanwhile must not bring them back. */
     private boolean settingsPanelClosing;
+    private long settingsPageSettledAt;
     private final Map<String, Integer> settingsScrollMemory = new HashMap<>();
     private final Map<String, LinearLayout> settingsMenuPages = new LinkedHashMap<>();
     private final Map<String, List<String>> settingsMenuSections = new LinkedHashMap<>();
@@ -357,31 +368,41 @@ public class BaseLyricsActivity extends Activity implements
     private String settingsBuildingMenu = "";
     private String settingsBuildingSection = "";
     private LinearLayout settingsShell;
+    private FrameLayout settingsPageHost;
+    private int settingsPageMargin;
+    private int settingsPageBottomInset;
+    private long settingsTouchedAtMs;
+    private final Runnable settingsPrebuild = this::prebuildNextSettingsPage;
     private LinearLayout settingsHomePage;
     private LinearLayout settingsHomeMenus;
+    private ImageView settingsHomeArtwork;
+    private TextView settingsHomeTrack;
+    private final Map<String, TextView> settingsHomeSummaries = new HashMap<>();
     private ImageButton settingsNavBackButton;
     private ImageButton settingsThemeButton;
     private ImageButton settingsSearchClearButton;
     private TextView settingsNavTitle;
     private View settingsNavDivider;
-    private LinearLayout settingsPreviewHost;
-    private Button settingsPreviewToggle;
+    private FrameLayout settingsPreviewHost;
+    private ImageButton settingsPreviewToggle;
+    private Button settingsPreviewClosed;
     private SettingsPreviewView settingsPreviewView;
+    private final List<SettingsPreviewView> settingsSectionPreviews = new ArrayList<>();
     private boolean settingsPreviewInline;
-    private SettingsKit.Choice pronunciationNotationChoice;
+    private SettingsKit.ValueRow pronunciationNotationRow;
     private SettingsKit.Choice lyricsAlignmentChoice;
     private SettingsKit.Choice karaokeDisplayGranularityChoice;
-    private SettingsKit.Choice karaokeMotionStyleChoice;
+    private SettingsKit.ValueRow karaokeMotionStyleRow;
     private SettingsKit.Choice pipOrientationChoice;
     private SettingsKit.Choice pipLyricsAlignmentChoice;
     private SettingsKit.Choice backgroundModeChoice;
     private SettingsKit.Choice videoFallbackChoice;
     private SettingsKit.Choice videoAspectChoice;
-    private SettingsKit.Choice titleTapChoice;
+    private SettingsKit.ValueRow titleTapRow;
     private SettingsKit.Choice vinylTonearmStyleChoice;
     private SettingsKit.Choice vinylTonearmFinishChoice;
-    private SettingsKit.Choice culturalAnnotationFontChoice;
-    private SettingsKit.Choice culturalAnnotationVinylFontChoice;
+    private SettingsKit.ValueRow culturalAnnotationFontRow;
+    private SettingsKit.ValueRow culturalAnnotationVinylFontRow;
     private SettingsKit.Choice culturalAnnotationColumnChoice;
     private SettingsKit.Choice typographyGroupChoice;
     private SettingsKit.Range temperatureRange;
@@ -389,24 +410,24 @@ public class BaseLyricsActivity extends Activity implements
     private final Map<String, SettingsKit.Range> typographySizeRanges = new HashMap<>();
     private final Map<String, SettingsKit.Choice> typographyWeightChoices = new HashMap<>();
     private final Map<String, TextView> typographyValueViews = new HashMap<>();
-    private final Map<String, Map<String, CheckBox>> lyricsProviderTypeChips = new HashMap<>();
+    /** Each item's row holds its header and the controls that open under it. */
+    private final Map<String, LinearLayout> typographyRows = new HashMap<>();
     private LinearLayout typographyMainList;
     private LinearLayout typographyLyricsList;
     private View culturalAnnotationStandardColumn;
     private View culturalAnnotationVinylColumn;
     private View backgroundSolidModeVisual;
-    private SettingsKit.FlowLayout lyricsLookupChain;
-    private SettingsKit.FlowLayout aiProviderOwnerLine;
-    private LinearLayout aiConnectionsContainer;
-    private String aiTranslationOwnerId = "";
-    private String aiPronunciationOwnerId = "";
+    private TextView lyricsLookupChain;
+    private TextView aiTranslationOwnerView;
+    private TextView aiPronunciationOwnerView;
+    private String settingsLyricsProviderId = "";
+    private String settingsAiProviderId = "";
+    private LinearLayout settingsLyricsProviderBody;
+    private LinearLayout settingsAiProviderBody;
     private Switch videoEdgeToEdgeSwitch;
     private Switch landscapeShowOriginalSwitch;
     private Switch landscapeShowArtworkSwitch;
     private Switch showLyricsNotFoundSwitch;
-    private TextView creatorPrivacyNoteText;
-    private View creatorPrivacyNoteRow;
-    private View creatorPrivacyStatusRow;
     private ScrollView logScrollView;
     private Switch languageTranslationSwitch;
     private Switch languagePronunciationSwitch;
@@ -457,10 +478,8 @@ public class BaseLyricsActivity extends Activity implements
     private SeekBar culturalAnnotationVinylFontSizeSeekBar;
     private SeekBar culturalAnnotationVinylFontWeightSeekBar;
     private SeekBar culturalAnnotationVinylOpacitySeekBar;
-    private View culturalAnnotationStyleGroup;
-    private TextView lyricsBackgroundBrightnessValueView;
-    private TextView lyricsBackgroundBlurValueView;
-    private TextView lyricsBackgroundVideoScaleValueView;
+    private LinearLayout lyricsBackgroundDetails;
+    private SettingsKit.Choice lyricsBackgroundModeChoice;
     private EditText apiKeysInput;
     private EditText modelInput;
     private TextView aiModelPickerButton;
@@ -497,10 +516,12 @@ public class BaseLyricsActivity extends Activity implements
     private TextView cloudSettingsApplyButton;
     private TextView cloudSettingsDeleteButton;
     private TextView onboardingStepLabel;
-    private TextView onboardingBackButton;
+    private ImageButton onboardingBackButton;
+    private TextView onboardingBrand;
     private TextView onboardingNextButton;
-    private TextView onboardingUiLanguageSelectButton;
+    private SettingsKit.ValueRow onboardingUiLanguageSelectButton;
     private TextView onboardingPermissionStatusView;
+    private TextView onboardingPermissionHint;
     private LinearLayout onboardingBody;
     private SettingsKit onboardingKit;
     private View[] onboardingProgress;
@@ -562,7 +583,7 @@ public class BaseLyricsActivity extends Activity implements
     private String currentLyricsKey = "";
     private LinearLayout lyricsSearchEntryCard;
     private boolean lyricsSearchEntryVisible;
-    private AlertDialog lyricsSearchDialog;
+    private SettingsSheet lyricsSearchDialog;
     private boolean embeddedInitialLyricsConsumed;
     // lrc.red word timing generated for the displayed lyrics. The line-timed base it replaced
     // stays the identity of supplement requests started before the timing arrived.
@@ -765,9 +786,9 @@ public class BaseLyricsActivity extends Activity implements
     private String onboardingClientIdDraft;
     private String onboardingClientSecretDraft;
     private String onboardingValidationStatus;
-    private boolean onboardingSpotifyHelpExpanded;
-    private int spotifyInstructionStep;
-    private String activeSettingsTab = SETTINGS_TAB_GENERAL;
+    private SettingsSheet spotifyGuideSheet;
+    /** The page that led to the one of the playing song; Back returns there. */
+    private String settingsTrackOpener = SETTINGS_ROUTE_HOME;
     private String pollinationsAuthVerificationUrl = "";
     private String pollinationsAuthUserCode = "";
     private boolean landscapeControlsVisible = true;
@@ -873,8 +894,6 @@ public class BaseLyricsActivity extends Activity implements
             onboardingStep = savedInstanceState.getInt("first_use.step", -1);
             onboardingClientIdDraft = savedInstanceState.getString("first_use.client_id");
             onboardingClientSecretDraft = savedInstanceState.getString("first_use.client_secret");
-            onboardingSpotifyHelpExpanded = savedInstanceState.getBoolean("first_use.help");
-            spotifyInstructionStep = savedInstanceState.getInt("first_use.guide_step");
         }
         onboardingGreetingRotation = new WelcomeGreetingRotation(
                 savedInstanceState == null ? "ko".equals(aiLyricsSettings.snapshot().uiLang)
@@ -948,6 +967,7 @@ public class BaseLyricsActivity extends Activity implements
             // The system keeps the orientation motion lyrics held, and the mode does not reopen.
             requestOrientationQuietly(state.getInt("motion_lyrics.orientation"));
         }
+        restoreSettingsPage(state);
         if (IvLyricsBridge.isEmbedded(this)) return;
         boolean lyricsPageOpen = state.getBoolean("lyrics_page.open");
         if (isPictureInPictureUiActive()) {
@@ -999,8 +1019,6 @@ public class BaseLyricsActivity extends Activity implements
         outState.putInt("first_use.step", onboardingStep);
         outState.putString("first_use.client_id", onboardingClientIdDraft);
         outState.putString("first_use.client_secret", onboardingClientSecretDraft);
-        outState.putBoolean("first_use.help", onboardingSpotifyHelpExpanded);
-        outState.putInt("first_use.guide_step", spotifyInstructionStep);
         outState.putBoolean("first_use.greeting_ko", onboardingGreetingRotation.isKorean());
         outState.putBoolean("first_use.language_interacted", onboardingGreetingRotation.hasLanguageInteraction());
         if (motionStageTurn != 0 || (motionModeVisible && !IvLyricsBridge.isEmbedded(this))) {
@@ -1008,7 +1026,29 @@ public class BaseLyricsActivity extends Activity implements
         }
         outState.putBoolean("lyrics_page.open", isPictureInPictureUiActive()
                 ? lyricsPageVisibleBeforePictureInPicture : lyricsPageVisible || lyricsPageOpenBeforeMotionMode);
+        saveSettingsPage(outState);
         super.onSaveInstanceState(outState);
+    }
+
+    private void saveSettingsPage(Bundle outState) {
+        if (!isSettingsPanelVisible() || settingsPanelClosing) return;
+        rememberSettingsScroll();
+        Integer scroll = settingsScrollMemory.get(settingsRoute);
+        outState.putString("settings.route", settingsRoute);
+        outState.putInt("settings.scroll", scroll == null ? 0 : scroll);
+        outState.putString("settings.lyrics_provider", settingsLyricsProviderId);
+        outState.putString("settings.ai_provider", settingsAiProviderId);
+    }
+
+    /** Brings open settings back on the same page, for example after the theme or the font size has changed. */
+    private void restoreSettingsPage(Bundle state) {
+        String route = state.getString("settings.route");
+        if (route == null || !isSetupFinished() || isPictureInPictureUiActive()) return;
+        settingsLyricsProviderId = state.getString("settings.lyrics_provider", "");
+        settingsAiProviderId = state.getString("settings.ai_provider", "");
+        settingsScrollMemory.put(route, state.getInt("settings.scroll"));
+        settingsRoute = route;
+        showSettingsPanel(true, false);
     }
 
     @Override
@@ -1016,6 +1056,8 @@ public class BaseLyricsActivity extends Activity implements
         super.onNewIntent(intent);
         setIntent(intent);
         handleLaunchIntent(intent);
+        // The shortcut asks for the lyrics. Settings that are open would stay in front of them.
+        if (pendingOpenLyricsPageFromIntent && isSettingsPanelVisible()) showSettingsPanel(false);
         consumeOpenLyricsPageRequest();
     }
 
@@ -1247,7 +1289,6 @@ public class BaseLyricsActivity extends Activity implements
         cancelLyricsMetaLongPress();
         dismissLyricsMetaMenuPopup();
         rebuildContentViewAfterConfigurationChange();
-        resizeFirstLanguagePrompt();
     }
 
     @Override
@@ -1450,6 +1491,7 @@ public class BaseLyricsActivity extends Activity implements
             firstLanguagePromptDialog.dismiss();
             firstLanguagePromptDialog = null;
         }
+        SettingsSheet.dismissAll(this);
         if (lyricsActivityHost != null) lyricsActivityHost.destroy();
         pictureInPictureUiActive = false;
         pictureInPictureActionsInitialized = false;
@@ -1459,7 +1501,7 @@ public class BaseLyricsActivity extends Activity implements
         dismissLyricsMetaTip();
         dismissLyricsMetaMenuPopup();
         dismissResearchTokenConsentDialog();
-        dismissTmiDialog();
+        dismissResearchSheet();
         cancelArtworkLongPress();
         if (pendingLyricsProviderReload != null) {
             handler.removeCallbacks(pendingLyricsProviderReload);
@@ -1515,9 +1557,9 @@ public class BaseLyricsActivity extends Activity implements
             dismissResearchTokenConsentDialog();
             return;
         }
-        if (tmiDialog != null && tmiDialog.isShowing()) {
+        if (researchSheet != null) {
             lastBackPressElapsedMs = 0L;
-            dismissTmiDialog();
+            dismissResearchSheet();
             return;
         }
         if (motionModeVisible) {
@@ -1549,6 +1591,11 @@ public class BaseLyricsActivity extends Activity implements
             if (!handleSettingsBack()) {
                 showSettingsPanel(false);
             }
+            lastBackPressElapsedMs = 0L;
+            return;
+        }
+        if (isDebugPanelVisible()) {
+            toggleDebugPanel();
             lastBackPressElapsedMs = 0L;
             return;
         }
@@ -1718,6 +1765,7 @@ public class BaseLyricsActivity extends Activity implements
     }
 
     private void requestDefaultRemoteFocus(boolean force) {
+        isolateCoveredPages();
         handler.post(() -> {
             View current = getCurrentFocus();
             if (!force && current != null && current.isShown()) {
@@ -1730,15 +1778,33 @@ public class BaseLyricsActivity extends Activity implements
         });
     }
 
+    /** Settings, first use and the log lie over the player; keys and screen readers must not reach what they hide. */
+    private void isolateCoveredPages() {
+        boolean covered = isSettingsPanelVisible() || isSpotifySetupPanelVisible() || isDebugPanelVisible();
+        for (FrameLayout page : new FrameLayout[]{mainPage, lyricsPage}) {
+            if (page == null) continue;
+            // The embedded player page is an empty anchor that is never shown.
+            boolean hidden = covered || (page == mainPage && IvLyricsBridge.isEmbedded(this));
+            page.setImportantForAccessibility(hidden ? View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+                    : View.IMPORTANT_FOR_ACCESSIBILITY_AUTO);
+            page.setDescendantFocusability(hidden ? ViewGroup.FOCUS_BLOCK_DESCENDANTS : ViewGroup.FOCUS_BEFORE_DESCENDANTS);
+        }
+    }
+
     private View defaultRemoteFocusTarget() {
         if (isLyricsMetaMenuPopupVisible()) {
             return firstFocusableDescendant(lyricsLanguageSettingsPanel);
         }
         if (isSpotifySetupPanelVisible()) {
-            return firstFocusableDescendant(spotifySetupPanel);
+            // The step itself, or the button that goes on, and not the back arrow above them.
+            View first = firstFocusableDescendant(onboardingBody);
+            return first == null ? onboardingNextButton : first;
         }
         if (isSettingsPanelVisible()) {
             return firstFocusableDescendant(settingsPanel);
+        }
+        if (isDebugPanelVisible()) {
+            return firstFocusableDescendant(debugPanel);
         }
         if (lyricsPageVisible && lyricsView != null) {
             return lyricsView;
@@ -2611,7 +2677,8 @@ public class BaseLyricsActivity extends Activity implements
             return;
         }
         tmiRequestInFlight = false;
-        renderTmiInfo(info);
+        currentTmiInfo = info;
+        if (researchSheet != null) researchSheet.showInfo(info, false);
     }
 
     @Override
@@ -2623,11 +2690,16 @@ public class BaseLyricsActivity extends Activity implements
     ) {
         if (!trackKey.equals(currentTmiRequestKey)) return;
         if (reset) {
-            renderTmiLoading(currentTrack);
-            renderResearchSearchWarning();
+            currentTmiInfo = null;
+            if (researchSheet != null) {
+                showResearchLoading();
+                researchSheet.warnWithoutSearch();
+            }
             return;
         }
-        if (info != null) renderTmiInfo(info, true);
+        if (info == null) return;
+        currentTmiInfo = info;
+        if (researchSheet != null) researchSheet.showInfo(info, true);
     }
 
     @Override
@@ -2636,7 +2708,8 @@ public class BaseLyricsActivity extends Activity implements
             return;
         }
         tmiRequestInFlight = false;
-        renderTmiError(message);
+        currentTmiInfo = null;
+        if (researchSheet != null) researchSheet.showError(message);
     }
 
     @Override
@@ -2807,7 +2880,7 @@ public class BaseLyricsActivity extends Activity implements
         pronunciationTimingRequestKey = aiLyricsRepository.loadTimedPronunciation(
                 currentTrack,
                 result,
-                aiLyricsSettings.snapshot(),
+                aiLyricsSettings.snapshot().forResearch(),
                 effectiveSelectedSourceLang(),
                 this
         );
@@ -2847,8 +2920,10 @@ public class BaseLyricsActivity extends Activity implements
 
 
     private View buildContentView() {
-        // Settings are built first and populate credential fields; capture the old form before that.
+        // Rebuilding replaces the credential fields; capture the old form before that.
         rememberSpotifySetupDraft();
+        // Its texts are in the language of the content it was made for.
+        songMenuKit = null;
         FrameLayout root = new FrameLayout(this);
         rootView = root;
         backgroundView = new PlayerBackgroundView(this);
@@ -2916,11 +2991,9 @@ public class BaseLyricsActivity extends Activity implements
                 ViewGroup.LayoutParams.MATCH_PARENT
         ));
 
-        settingsPanel = buildSettingsPanel();
-        root.addView(settingsPanel, new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.MATCH_PARENT
-        ));
+        // Settings are built when they are first opened: see ensureSettingsPanel.
+        settingsPanel = null;
+        clearSettingsPageViews();
 
         if (!IvLyricsBridge.isEmbedded(this)) {
             spotifySetupPanel = buildSpotifySetupPanel();
@@ -3091,8 +3164,8 @@ public class BaseLyricsActivity extends Activity implements
 
             @Override
             public void onDirectionRequested(String prompt, MotionLyricsModeView.DirectionCallback callback) {
-                AiLyricsSettings.Snapshot settings = aiLyricsSettings.snapshot();
-                if (settings.provider.translationOnly() || !settings.hasApiKey() || !settings.hasModel()) {
+                AiLyricsSettings.Snapshot settings = aiLyricsSettings.snapshot().forResearch();
+                if (!settings.canResearch()) {
                     callback.onAnswer(null, ui("motion.direction_provider_required"));
                     return;
                 }
@@ -3412,9 +3485,9 @@ public class BaseLyricsActivity extends Activity implements
             motionLyricsModeView.setSong("", "", false);
             return;
         }
-        AiLyricsSettings.Snapshot settings = aiLyricsSettings == null ? null : aiLyricsSettings.snapshot();
+        AiLyricsSettings.Snapshot settings = aiLyricsSettings == null ? null : aiLyricsSettings.snapshot().forResearch();
         String director = "";
-        if (settings != null && !settings.provider.translationOnly() && settings.hasApiKey() && settings.hasModel()) {
+        if (settings != null && settings.canResearch()) {
             Set<String> models = new LinkedHashSet<>();
             for (AiLyricsSettings.Snapshot connection : settings.openAIConnectionSnapshots()) {
                 boolean hasKey = "chatgpt".equals(connection.provider.id)
@@ -4747,15 +4820,6 @@ public class BaseLyricsActivity extends Activity implements
                 false
         );
 
-        lyricsLanguageSettingsPanel = buildLyricsLanguageSettingsPanel();
-        lyricsLanguageSettingsPanel.setVisibility(View.GONE);
-        LinearLayout.LayoutParams languagePanelParams = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-        );
-        languagePanelParams.topMargin = dp(10);
-        content.addView(lyricsLanguageSettingsPanel, languagePanelParams);
-
         lyricsView = new LyricsView(this);
         configureLyricsViewUiText(lyricsView);
         lyricsView.setVerticalCenterBias(0.42f);
@@ -4978,14 +5042,21 @@ public class BaseLyricsActivity extends Activity implements
         showInAppBrowser(false);
     }
 
-    private LinearLayout buildLyricsLanguageSettingsPanel() {
-        if (trackPopupKit == null) trackPopupKit = new SettingsKit(this, SettingsPalette.DARK);
-        trackPanelKit = trackPopupKit;
-        LinearLayout panel = new LinearLayout(this);
-        panel.setOrientation(LinearLayout.VERTICAL);
-        panel.setPadding(dp(14), dp(12), dp(14), dp(12));
-        trackPanelSurface(panel, 14, false);
+    /** The controls of the playing song, built for the place that is about to show them. */
+    private LinearLayout ensureTrackPanel(SettingsKit kit) {
+        if (lyricsLanguageSettingsPanel == null || trackPanelKit != kit) {
+            if (lyricsLanguageSettingsPanel != null) detachFromParent(lyricsLanguageSettingsPanel);
+            trackPanelKit = kit;
+            lyricsLanguageSettingsPanel = buildLyricsLanguageSettingsPanel();
+            updateLyricsLanguageSettingsUi();
+            applyUiDirection(lyricsLanguageSettingsPanel);
+        }
+        return lyricsLanguageSettingsPanel;
+    }
 
+    private LinearLayout buildLyricsLanguageSettingsPanel() {
+        SettingsKit kit = trackPanelKit;
+        LinearLayout panel = kit.vertical();
         panel.addView(buildPlayerModeRow(), matchWrap());
 
         lyricsPopupTabButtonsContainer = new LinearLayout(this);
@@ -4999,96 +5070,67 @@ public class BaseLyricsActivity extends Activity implements
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
         ));
-        panel.addView(tabScrollView, topMargin(new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-        ), dp(10)));
+        panel.addView(tabScrollView, topMargin(matchWrap(), dp(12)));
         addLyricsPopupTabButton(LYRICS_POPUP_TAB_LANGUAGE, ui("lyrics.tab.language"));
         addLyricsPopupTabButton(LYRICS_POPUP_TAB_SYNC, ui("lyrics.tab.sync"));
         addLyricsPopupTabButton(LYRICS_POPUP_TAB_VIDEO, ui("lyrics.tab.video"));
         addLyricsPopupTabButton(LYRICS_POPUP_TAB_BACKGROUND, ui("lyrics.tab.background"));
         addLyricsPopupTabButton(LYRICS_POPUP_TAB_LRCLIB, ui("section.lyrics_providers"));
 
-        lyricsLanguageSettingsContent = new LinearLayout(this);
-        lyricsLanguageSettingsContent.setOrientation(LinearLayout.VERTICAL);
-        panel.addView(lyricsLanguageSettingsContent, topMargin(matchWrap(), dp(10)));
+        lyricsLanguageSettingsContent = buildLyricsLanguageContent();
+        panel.addView(lyricsLanguageSettingsContent, topMargin(matchWrap(), dp(12)));
+        lyricsSyncSettingsContent = buildLyricsSyncSettingsContent();
+        panel.addView(lyricsSyncSettingsContent, topMargin(matchWrap(), dp(12)));
+        videoSyncSettingsContent = buildVideoSyncSettingsContent();
+        panel.addView(videoSyncSettingsContent, topMargin(matchWrap(), dp(12)));
+        lyricsBackgroundSettingsContent = buildLyricsBackgroundSettingsContent();
+        panel.addView(lyricsBackgroundSettingsContent, topMargin(matchWrap(), dp(12)));
+        lyricsManualSearchContent = buildLyricsManualSearchContent();
+        panel.addView(lyricsManualSearchContent, topMargin(matchWrap(), dp(12)));
+        switchLyricsPopupTab(activeLyricsPopupTab);
+        return panel;
+    }
 
-        selectedLanguageRuleView = trackPanelLabel("", 12f, true, AppFonts.semiBold(this));
-        selectedLanguageRuleView.setLineSpacing(dp(2), 1f);
-        lyricsLanguageSettingsContent.addView(selectedLanguageRuleView, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-        ));
-
-        sourceLanguageSelectButton = settingsSelectButton("");
+    private LinearLayout buildLyricsLanguageContent() {
+        SettingsKit kit = trackPanelKit;
+        LinearLayout content = kit.vertical();
+        LinearLayout rule = kit.group();
+        sourceLanguageSelectButton = kit.valueRow(ui("lyrics.rule.track_language"));
+        makeRemoteFocusable(sourceLanguageSelectButton);
         sourceLanguageSelectButton.setOnClickListener(view -> showLyricsSourceLanguagePopup(sourceLanguageSelectButton));
-        lyricsLanguageSettingsContent.addView(sourceLanguageSelectButton, topMargin(new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                dp(42)
-        ), dp(10)));
-
-        LinearLayout switchRow = new SettingsControlRow(this);
-        switchRow.setOrientation(LinearLayout.HORIZONTAL);
-        switchRow.setGravity(Gravity.CENTER_VERTICAL);
-        LinearLayout.LayoutParams switchRowParams = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-        );
-        switchRowParams.topMargin = dp(10);
-        lyricsLanguageSettingsContent.addView(switchRow, switchRowParams);
-
-        languageTranslationSwitch = trackPanelSwitch(ui("lyrics.translation"), "");
+        rule.addView(sourceLanguageSelectButton, matchWrap());
+        languageTranslationSwitch = kit.toggle(ui("lyrics.translation"), null);
         languageTranslationSwitch.setOnCheckedChangeListener((buttonView, isChecked) -> {
             updateSelectedLanguageRuleStatusFromUi();
             saveLyricsLanguageRuleAndRefresh();
         });
-        LinearLayout.LayoutParams translationParams = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        translationParams.rightMargin = dp(4);
-        switchRow.addView(languageTranslationSwitch, translationParams);
-
-        languagePronunciationSwitch = trackPanelSwitch(ui("lyrics.pronunciation"), "");
+        languagePronunciationSwitch = kit.toggle(ui("lyrics.pronunciation"), null);
         languagePronunciationSwitch.setOnCheckedChangeListener((buttonView, isChecked) -> {
             updateSelectedLanguageRuleStatusFromUi();
             saveLyricsLanguageRuleAndRefresh();
         });
-        LinearLayout.LayoutParams pronunciationParams = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        pronunciationParams.leftMargin = dp(4);
-        switchRow.addView(languagePronunciationSwitch, pronunciationParams);
+        for (Switch toggle : new Switch[]{languageTranslationSwitch, languagePronunciationSwitch}) {
+            makeRemoteFocusable(toggle);
+            rule.addView(toggle, matchWrap());
+        }
+        content.addView(rule, matchWrap());
+        // The switches apply to every song in this language, so the language is named right under them.
+        selectedLanguageRuleView = kit.rowDescription("");
+        selectedLanguageRuleView.setPaddingRelative(dp(20), dp(10), dp(20), 0);
+        content.addView(selectedLanguageRuleView, matchWrap());
 
-        culturalAnnotationRegenerateButton = languageButton(
-                ui("tmi.regenerate") + " · " + ui("loading.cultural_annotations"), false
-        );
-        culturalAnnotationRegenerateButton.setOnClickListener(view -> {
-            requestCulturalAnnotations(true);
-            showSavedToast(ui("loading.cultural_annotations"));
-        });
-        lyricsLanguageSettingsContent.addView(
-                culturalAnnotationRegenerateButton,
-                topMargin(new LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT,
-                        dp(42)
-                ), dp(10))
-        );
-
-        lyricsRegenerateButton = languageButton(ui("lyrics.regenerate_supplements"), false);
+        LinearLayout actions = kit.group();
+        lyricsRegenerateButton = kit.actionRow(ui("lyrics.regenerate_supplements"), null, SettingsKit.ACTION_NORMAL);
+        makeRemoteFocusable(lyricsRegenerateButton);
         lyricsRegenerateButton.setOnClickListener(view -> requestAiLyrics(true));
-        lyricsLanguageSettingsContent.addView(lyricsRegenerateButton, topMargin(matchWrap(), dp(10)));
-
-        lyricsSyncSettingsContent = buildLyricsSyncSettingsContent();
-        panel.addView(lyricsSyncSettingsContent, topMargin(matchWrap(), dp(10)));
-
-        videoSyncSettingsContent = buildVideoSyncSettingsContent();
-        panel.addView(videoSyncSettingsContent, topMargin(matchWrap(), dp(10)));
-
-        lyricsBackgroundSettingsContent = buildLyricsBackgroundSettingsContent();
-        panel.addView(lyricsBackgroundSettingsContent, topMargin(matchWrap(), dp(10)));
-
-        lyricsManualSearchContent = buildLyricsManualSearchContent();
-        panel.addView(lyricsManualSearchContent, topMargin(matchWrap(), dp(10)));
-        SettingsAppearance.styleControls(panel);
-        applyTrackPanelStyles(panel);
-        switchLyricsPopupTab(activeLyricsPopupTab);
-        return panel;
+        actions.addView(lyricsRegenerateButton, matchWrap());
+        culturalAnnotationRegenerateButton = kit.actionRow(
+                ui("tmi.regenerate") + " · " + ui("loading.cultural_annotations"), null, SettingsKit.ACTION_NORMAL);
+        makeRemoteFocusable(culturalAnnotationRegenerateButton);
+        culturalAnnotationRegenerateButton.setOnClickListener(view -> requestCulturalAnnotations(true));
+        actions.addView(culturalAnnotationRegenerateButton, matchWrap());
+        content.addView(actions, topMargin(matchWrap(), dp(14)));
+        return content;
     }
 
     // 24-unit stroked outlines, drawn like the settings icons.
@@ -5136,28 +5178,29 @@ public class BaseLyricsActivity extends Activity implements
         row.addView(tile, params);
     }
 
-    /** stacked puts the icon above a label of up to two lines; otherwise they share one line. */
+    /** stacked puts the icon above the label; otherwise it stands beside it. */
     private View playerModeTile(String iconPath, String label, String description, boolean stacked,
                                 View.OnClickListener open) {
         LinearLayout tile = new LinearLayout(this);
         tile.setOrientation(stacked ? LinearLayout.VERTICAL : LinearLayout.HORIZONTAL);
         tile.setGravity(Gravity.CENTER);
-        tile.setMinimumHeight(dp(stacked ? 68 : 48));
-        tile.setPadding(dp(8), dp(stacked ? 11 : 6), dp(8), dp(stacked ? 10 : 6));
-        trackPanelStyle(tile, kit -> tile.setBackground(trackPanelAction(kit, kit.p.surface3, 12)));
+        tile.setMinimumHeight(dp(stacked ? 76 : 56));
+        tile.setPadding(dp(8), dp(stacked ? 14 : 6), dp(8), dp(stacked ? 12 : 6));
+        SettingsKit kit = trackPanelKit;
+        tile.setBackground(kit.pressable(kit.rect(kit.p.surface, 18f), 18f));
         tile.setContentDescription(description == null || description.isEmpty() ? label : description);
         makeRemoteFocusable(tile);
         tile.setClickable(true);
+        SettingsKit.buttonRole(tile);
         tile.setOnClickListener(open);
 
         ImageView icon = new ImageView(this);
-        trackPanelStyle(icon, kit -> icon.setImageDrawable(new SettingsKit.SvgIcon(iconPath, kit.p.text, dp(22), 1.7f)));
-        tile.addView(icon, new LinearLayout.LayoutParams(dp(22), dp(22)));
+        icon.setImageDrawable(new SettingsKit.SvgIcon(iconPath, kit.p.text, dp(24), 1.7f));
+        tile.addView(icon, new LinearLayout.LayoutParams(dp(24), dp(24)));
 
-        TextView text = trackPanelLabel(label, 12.5f, false, AppFonts.semiBold(this));
+        TextView text = kit.text(label, stacked ? 13f : 16f, kit.p.text, kit.regular);
+        text.setTextAlignment(View.TEXT_ALIGNMENT_CENTER);
         text.setGravity(Gravity.CENTER);
-        text.setMaxLines(stacked ? 2 : 1);
-        text.setEllipsize(TextUtils.TruncateAt.END);
         text.setLineSpacing(dp(1), 1f);
         LinearLayout.LayoutParams textParams = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -5210,214 +5253,110 @@ public class BaseLyricsActivity extends Activity implements
         }
     }
 
-    private void styleTrackPanel(SettingsKit kit) {
-        trackPanelKit = kit;
-        applyTrackPanelStyles(lyricsLanguageSettingsPanel);
-    }
-
-    private void applyTrackPanelStyles(View view) {
-        Object style = view.getTag(R.id.track_panel_style);
-        if (style instanceof TrackPanelStyle) ((TrackPanelStyle) style).apply(trackPanelKit);
-        if (view instanceof ViewGroup) {
-            ViewGroup group = (ViewGroup) view;
-            for (int index = 0; index < group.getChildCount(); index++) {
-                applyTrackPanelStyles(group.getChildAt(index));
-            }
-        }
-    }
-
-    private interface TrackPanelStyle {
-        void apply(SettingsKit kit);
-    }
-
-    private void trackPanelStyle(View view, TrackPanelStyle style) {
-        TrackPanelStyle previous = (TrackPanelStyle) view.getTag(R.id.track_panel_style);
-        view.setTag(R.id.track_panel_style, previous == null ? style : (TrackPanelStyle) kit -> {
-            previous.apply(kit);
-            style.apply(kit);
-        });
-        style.apply(trackPanelKit);
-    }
-
-    private void trackPanelSurface(View view, int radius, boolean inset) {
-        trackPanelStyle(view, kit -> view.setBackground(kit.rect(
-                inset ? kit.p.surface3 : kit.p.surface, radius, kit.p.line, 1f)));
-    }
-
-    private Drawable trackPanelAction(SettingsKit kit, int fill, int radius) {
-        return kit.pressable(kit.rect(fill, radius, kit.p.line, 1f), radius);
-    }
-
-    private TextView trackPanelLabel(String text, float size, boolean secondary, Typeface font) {
-        TextView view = label(text, size, trackPanelKit.p.text, font);
-        trackPanelStyle(view, kit -> view.setTextColor(secondary ? kit.p.text2 : kit.p.text));
-        return view;
-    }
-
-    private Switch trackPanelSwitch(String title, String subtitle) {
-        Switch view = settingSwitch(title, subtitle);
-        trackPanelStyle(view, kit -> {
-            view.setText(SettingsAppearance.switchLabel(title, subtitle, kit.p.text2));
-            view.setTextColor(SettingsKit.states(kit.p.text3, kit.p.text, kit.p.text));
-            view.setBackground(kit.rect(kit.p.surface, 18, kit.p.line, 1f));
-            kit.styleSwitch(view);
-        });
-        return view;
-    }
-
-    private LinearLayout trackPanelSearchField(String title, EditText input) {
-        LinearLayout field = settingField(title, "", input);
-        trackPanelSurface(field, 18, false);
-        TextView label = (TextView) field.getChildAt(0);
-        trackPanelStyle(label, kit -> label.setTextColor(kit.p.text));
-        trackPanelStyle(input, kit -> {
-            input.setTextColor(kit.p.text);
-            input.setHintTextColor(kit.p.text3);
-            input.setBackground(kit.rect(kit.p.surface2, 11, kit.p.line2, 1f));
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && input.getTextCursorDrawable() != null) {
-                input.getTextCursorDrawable().mutate().setTint(kit.p.accent);
-            }
-        });
-        return field;
-    }
-
     private LinearLayout buildLyricsSyncSettingsContent() {
-        LinearLayout content = new LinearLayout(this);
-        content.setOrientation(LinearLayout.VERTICAL);
-
-        TextView globalTitle = trackPanelLabel(ui("lyrics.global_sync.title"), 14f, false, AppFonts.bold(this));
-        content.addView(globalTitle, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-        ));
-
-        globalSyncOffsetDescriptionView = trackPanelLabel(ui("lyrics.global_sync.help"), 11f, true, AppFonts.regular(this));
-        globalSyncOffsetDescriptionView.setLineSpacing(dp(2), 1f);
-        content.addView(globalSyncOffsetDescriptionView, topMargin(matchWrap(), dp(5)));
-
-        globalSyncOffsetValueView = trackPanelLabel("", 25f, false, AppFonts.bold(this));
-        globalSyncOffsetValueView.setGravity(Gravity.CENTER);
-        trackPanelSurface(globalSyncOffsetValueView, 14, true);
-        content.addView(globalSyncOffsetValueView, topMargin(matchWrap(), dp(12)));
-
-        content.addView(buildOffsetButtonRow(-100, -50, -10, this::adjustGlobalSyncOffset), topMargin(matchWrap(), dp(10)));
-        content.addView(buildOffsetButtonRow(10, 50, 100, this::adjustGlobalSyncOffset), topMargin(matchWrap(), dp(8)));
-
-        TextView globalResetButton = languageButton(ui("lyrics.global_sync.reset"), false);
-        globalResetButton.setOnClickListener(view -> setGlobalSyncOffset(0, true));
-        content.addView(globalResetButton, topMargin(new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                dp(42)
-        ), dp(8)));
-
-        TextView title = trackPanelLabel(ui("lyrics.sync.title"), 14f, false, AppFonts.bold(this));
-        content.addView(title, topMargin(new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-        ), dp(18)));
-
-        lyricsSyncOffsetDescriptionView = trackPanelLabel("", 11f, true, AppFonts.regular(this));
-        lyricsSyncOffsetDescriptionView.setLineSpacing(dp(2), 1f);
-        content.addView(lyricsSyncOffsetDescriptionView, topMargin(matchWrap(), dp(5)));
-
-        lyricsSyncOffsetValueView = trackPanelLabel("", 25f, false, AppFonts.bold(this));
-        lyricsSyncOffsetValueView.setGravity(Gravity.CENTER);
-        trackPanelSurface(lyricsSyncOffsetValueView, 14, true);
-        content.addView(lyricsSyncOffsetValueView, topMargin(matchWrap(), dp(12)));
-
-        content.addView(buildOffsetButtonRow(-100, -50, -10, this::adjustCurrentTrackSyncOffset), topMargin(matchWrap(), dp(10)));
-        content.addView(buildOffsetButtonRow(10, 50, 100, this::adjustCurrentTrackSyncOffset), topMargin(matchWrap(), dp(8)));
-
-        TextView resetButton = languageButton(ui("lyrics.sync.reset"), false);
-        resetButton.setOnClickListener(view -> setCurrentTrackSyncOffset(0, true));
-        content.addView(resetButton, topMargin(new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                dp(42)
-        ), dp(8)));
-
-        TextView bluetoothTitle = trackPanelLabel(ui("lyrics.bluetooth_sync.title"), 14f, false, AppFonts.bold(this));
-        content.addView(bluetoothTitle, topMargin(matchWrap(), dp(18)));
-
-        bluetoothSyncOffsetDescriptionView = trackPanelLabel("", 11f, true, AppFonts.regular(this));
-        bluetoothSyncOffsetDescriptionView.setLineSpacing(dp(2), 1f);
-        content.addView(bluetoothSyncOffsetDescriptionView, topMargin(matchWrap(), dp(5)));
-
-        bluetoothSyncOffsetValueView = trackPanelLabel("", 25f, false, AppFonts.bold(this));
-        bluetoothSyncOffsetValueView.setGravity(Gravity.CENTER);
-        trackPanelSurface(bluetoothSyncOffsetValueView, 14, true);
-        content.addView(bluetoothSyncOffsetValueView, topMargin(matchWrap(), dp(12)));
-
-        content.addView(buildOffsetButtonRow(-100, -50, -10, this::adjustCurrentBluetoothSyncOffset), topMargin(matchWrap(), dp(10)));
-        content.addView(buildOffsetButtonRow(10, 50, 100, this::adjustCurrentBluetoothSyncOffset), topMargin(matchWrap(), dp(8)));
-
-        TextView bluetoothResetButton = languageButton(ui("lyrics.bluetooth_sync.reset"), false);
-        bluetoothResetButton.setOnClickListener(view -> setCurrentBluetoothSyncOffset(0, true));
-        content.addView(bluetoothResetButton, topMargin(new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                dp(42)
-        ), dp(8)));
+        SettingsKit kit = trackPanelKit;
+        LinearLayout content = kit.vertical();
+        LinearLayout group = kit.group();
+        lyricsSyncOffsetDescriptionView = kit.rowDescription("");
+        lyricsSyncOffsetValueView = offsetRow(group, ui("lyrics.sync.title"), lyricsSyncOffsetDescriptionView,
+                ui("lyrics.sync.reset"), this::adjustCurrentTrackSyncOffset, () -> setCurrentTrackSyncOffset(0, false));
+        globalSyncOffsetDescriptionView = kit.rowDescription(ui("lyrics.global_sync.help"));
+        globalSyncOffsetValueView = offsetRow(group, ui("lyrics.global_sync.title"), globalSyncOffsetDescriptionView,
+                ui("lyrics.global_sync.reset"), this::adjustGlobalSyncOffset, () -> setGlobalSyncOffset(0, false));
+        bluetoothSyncOffsetDescriptionView = kit.rowDescription("");
+        bluetoothSyncOffsetValueView = offsetRow(group, ui("lyrics.bluetooth_sync.title"), bluetoothSyncOffsetDescriptionView,
+                ui("lyrics.bluetooth_sync.reset"), this::adjustCurrentBluetoothSyncOffset, () -> setCurrentBluetoothSyncOffset(0, false));
+        content.addView(group, matchWrap());
         return content;
     }
 
+    /**
+     * One timing offset: its name, the current value with a way back to zero, the steps in one row and what
+     * it applies to. Returns the value's view, whose tag is the reset button.
+     */
+    private TextView offsetRow(LinearLayout group, String title, TextView description, String resetLabel,
+                               OffsetAdjuster adjuster, Runnable reset) {
+        SettingsKit kit = trackPanelKit;
+        LinearLayout row = kit.vertical();
+        row.setPaddingRelative(dp(20), dp(8), dp(20), dp(16));
+        row.setClipToPadding(false);
+        LinearLayout head = kit.horizontal();
+        head.setMinimumHeight(dp(48));
+        head.addView(kit.rowLabel(title), new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        TextView value = kit.text("", 17f, kit.p.accentText, kit.semi);
+        value.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        value.setFontFeatureSettings("tnum");
+        LinearLayout.LayoutParams valueParams = SettingsKit.wrap();
+        valueParams.setMarginStart(dp(10));
+        head.addView(value, valueParams);
+        ImageButton clear = kit.iconButton("reset", resetLabel, 20f);
+        clear.setImageDrawable(kit.icon("reset", kit.p.text2, 20f));
+        makeRemoteFocusable(clear);
+        clear.setOnClickListener(view -> reset.run());
+        head.addView(clear, new LinearLayout.LayoutParams(dp(48), dp(48)));
+        value.setTag(clear);
+        showOffset(value, "", false);
+        // The icon, not its touch target, ends where the row ends. The line reaches into the padding for that,
+        // because a button that sticks out of its parent is not touchable there.
+        LinearLayout.LayoutParams headParams = matchWrap();
+        headParams.setMarginEnd(-dp(14));
+        row.addView(head, headParams);
+        // The steps stand like a number line, from later to earlier, in every language.
+        SettingsKit.ColumnsLayout steps = kit.columns(6, 48f, 4f);
+        steps.setLayoutDirection(View.LAYOUT_DIRECTION_LTR);
+        for (int delta : new int[]{-100, -50, -10, 10, 50, 100}) {
+            Button step = kit.button((delta > 0 ? "+" : "−") + Math.abs(delta), SettingsKit.BUTTON_NORMAL, null);
+            step.setPadding(dp(2), dp(10), dp(2), dp(10));
+            step.setTextSize(14f);
+            step.setMinWidth(0);
+            step.setMinimumWidth(0);
+            step.setContentDescription(title + ", " + offsetDeltaLabel(delta));
+            makeRemoteFocusable(step);
+            step.setOnClickListener(view -> adjuster.adjust(delta));
+            steps.addView(step);
+        }
+        row.addView(steps, topMargin(matchWrap(), dp(4)));
+        row.addView(description, topMargin(matchWrap(), dp(12)));
+        group.addView(row, matchWrap());
+        return value;
+    }
+
+    private void showOffset(TextView value, String text, boolean resettable) {
+        value.setText(text);
+        View clear = (View) value.getTag();
+        clear.setVisibility(resettable ? View.VISIBLE : View.GONE);
+        ((View) clear.getParent()).setPaddingRelative(0, 0, resettable ? 0 : dp(14), 0);
+    }
+
     private LinearLayout buildVideoSyncSettingsContent() {
-        LinearLayout content = new LinearLayout(this);
-        content.setOrientation(LinearLayout.VERTICAL);
-
-        TextView chooseVideo = languageButton(ui("video.choose"), false);
+        SettingsKit kit = trackPanelKit;
+        LinearLayout content = kit.vertical();
+        LinearLayout group = kit.group();
+        Button chooseVideo = kit.actionRow(ui("video.choose"), null, SettingsKit.ACTION_NORMAL);
+        makeRemoteFocusable(chooseVideo);
         chooseVideo.setOnClickListener(view -> showVideoSelectionDialog());
-        content.addView(chooseVideo, topMargin(matchWrap(), dp(8)));
-
-        TextView title = trackPanelLabel(ui("lyrics.video_sync.title"), 14f, false, AppFonts.bold(this));
-        content.addView(title, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-        ));
-
-        videoSyncOffsetDescriptionView = trackPanelLabel("", 11f, true, AppFonts.regular(this));
-        videoSyncOffsetDescriptionView.setLineSpacing(dp(2), 1f);
-        content.addView(videoSyncOffsetDescriptionView, topMargin(matchWrap(), dp(5)));
-
-        videoSyncOffsetValueView = trackPanelLabel("", 25f, false, AppFonts.bold(this));
-        videoSyncOffsetValueView.setGravity(Gravity.CENTER);
-        trackPanelSurface(videoSyncOffsetValueView, 14, true);
-        content.addView(videoSyncOffsetValueView, topMargin(matchWrap(), dp(12)));
-
-        content.addView(buildOffsetButtonRow(-100, -50, -10, this::adjustCurrentVideoSyncOffset), topMargin(matchWrap(), dp(10)));
-        content.addView(buildOffsetButtonRow(10, 50, 100, this::adjustCurrentVideoSyncOffset), topMargin(matchWrap(), dp(8)));
-
-        TextView resetButton = languageButton(ui("lyrics.video_sync.reset"), false);
-        resetButton.setOnClickListener(view -> setCurrentVideoSyncOffset(0, true));
-        content.addView(resetButton, topMargin(new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                dp(42)
-        ), dp(8)));
-        videoTimingShareButton = languageButton(ui("video.share_timing"), false);
+        group.addView(chooseVideo, matchWrap());
+        videoSyncOffsetDescriptionView = kit.rowDescription("");
+        videoSyncOffsetValueView = offsetRow(group, ui("lyrics.video_sync.title"), videoSyncOffsetDescriptionView,
+                ui("lyrics.video_sync.reset"), this::adjustCurrentVideoSyncOffset, () -> setCurrentVideoSyncOffset(0, true));
+        videoTimingShareButton = kit.actionRow(ui("video.share_timing"), null, SettingsKit.ACTION_NORMAL);
+        makeRemoteFocusable(videoTimingShareButton);
         videoTimingShareButton.setOnClickListener(view -> shareCurrentVideoTiming());
         // Sharing needs the Discord account, which the Google Play build leaves out.
         if (!DistributionChannel.isGooglePlay(this)) {
-            content.addView(videoTimingShareButton, topMargin(matchWrap(), dp(8)));
+            group.addView(videoTimingShareButton, matchWrap());
         }
+        content.addView(group, matchWrap());
         return content;
     }
 
     private LinearLayout buildLyricsBackgroundSettingsContent() {
-        LinearLayout content = new LinearLayout(this);
-        content.setOrientation(LinearLayout.VERTICAL);
-
-        TextView title = trackPanelLabel(ui("lyrics.background.title"), 14f, false, AppFonts.bold(this));
-        content.addView(title, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-        ));
-
-        TextView description = trackPanelLabel(ui("lyrics.background.desc"), 11f, true, AppFonts.regular(this));
-        description.setLineSpacing(dp(2), 1f);
-        content.addView(description, topMargin(matchWrap(), dp(5)));
-
-        lyricsTrackBackgroundOverrideSwitch = trackPanelSwitch(
-                ui("lyrics.background.override"),
-                ui("lyrics.background.override_desc")
-        );
+        SettingsKit kit = trackPanelKit;
+        LinearLayout content = kit.vertical();
+        LinearLayout group = kit.group();
+        content.addView(group, matchWrap());
+        lyricsTrackBackgroundOverrideSwitch = kit.toggle(ui("lyrics.background.override"), null);
+        makeRemoteFocusable(lyricsTrackBackgroundOverrideSwitch);
         lyricsTrackBackgroundOverrideSwitch.setOnCheckedChangeListener((buttonView, isChecked) -> {
             if (suppressSettingsEvents || aiLyricsSettings == null) {
                 return;
@@ -5431,248 +5370,150 @@ public class BaseLyricsActivity extends Activity implements
                 return;
             }
             if (isChecked) {
-                AiLyricsSettings.BackgroundSettings current = aiLyricsSettings.trackBackgroundSettings(trackKey);
-                if (current == null) {
+                if (aiLyricsSettings.trackBackgroundSettings(trackKey) == null) {
                     aiLyricsSettings.setTrackBackgroundSettings(trackKey, aiLyricsSettings.snapshot().background);
                 }
-                updateLyricsBackgroundSettingsUi(true);
-                applyBackgroundSettings(aiLyricsSettings.snapshot());
-                showSavedToast(ui("toast.track_background_saved"));
             } else {
                 aiLyricsSettings.clearTrackBackgroundSettings(trackKey);
-                updateLyricsBackgroundSettingsUi(true);
-                applyBackgroundSettings(aiLyricsSettings.snapshot());
-                showSavedToast(ui("toast.track_background_cleared"));
             }
+            SettingsMotion.layoutChange(lyricsBackgroundSettingsContent);
+            updateLyricsBackgroundSettingsUi(true);
+            applyBackgroundSettings(aiLyricsSettings.snapshot());
+            resizeLyricsMetaMenuPopupForActiveTab(false);
         });
-        content.addView(lyricsTrackBackgroundOverrideSwitch, topMargin(matchWrap(), dp(12)));
+        group.addView(lyricsTrackBackgroundOverrideSwitch, matchWrap());
 
-        lyricsBackgroundModeButtonsContainer = new LinearLayout(this);
-        lyricsBackgroundModeButtonsContainer.setOrientation(LinearLayout.VERTICAL);
-        content.addView(settingGroup(
-                ui("setting.background_mode"),
-                ui("lyrics.background.mode_desc"),
-                lyricsBackgroundModeButtonsContainer
-        ), topMargin(matchWrap(), dp(12)));
+        // Without a background of its own the song follows the settings, so there is nothing to adjust.
+        lyricsBackgroundDetails = kit.group();
+        content.addView(lyricsBackgroundDetails, topMargin(matchWrap(), dp(10)));
+        List<SettingsKit.Option> modes = new ArrayList<>();
+        for (AiLyricsSettings.BackgroundMode mode : AiLyricsSettings.BACKGROUND_MODES) {
+            modes.add(new SettingsKit.Option(mode.id, backgroundModeLabel(mode.id), backgroundModeDescription(mode.id))
+                    .visual(kit.modeVisual(backgroundModeVisual(mode.id), Color.rgb(30, 58, 138))));
+        }
+        lyricsBackgroundModeChoice = kit.tiles(modes, AiLyricsSettings.BACKGROUND_MODE_GRADIENT, 4,
+                mode -> editTrackBackground(current -> new AiLyricsSettings.BackgroundSettings(mode, current.brightness,
+                        current.blur, current.noise, current.reduceMotion, current.solidColor, current.videoScale)));
+        focusableItems(lyricsBackgroundModeChoice);
+        LinearLayout modeRow = kit.vertical();
+        modeRow.setPaddingRelative(dp(12), dp(12), dp(12), dp(8));
+        modeRow.addView(lyricsBackgroundModeChoice.view, matchWrap());
+        lyricsBackgroundDetails.addView(modeRow, matchWrap());
 
-        lyricsBackgroundBrightnessSeekBar = new SeekBar(this);
-        lyricsBackgroundBrightnessSeekBar.setMax(100);
-        lyricsBackgroundBrightnessValueView = trackPanelLabel("", 12f, true, AppFonts.semiBold(this));
-        lyricsBackgroundBrightnessSeekBar.setOnSeekBarChangeListener(new SimpleSeekBarChangeListener() {
-            @Override
-            public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
-                if (!fromUser || suppressSettingsEvents || aiLyricsSettings == null) {
-                    return;
-                }
-                if (lyricsBackgroundBrightnessValueView != null) {
-                    lyricsBackgroundBrightnessValueView.setText(progress + "%");
-                }
-            }
+        SettingsKit.Range videoScale = kit.range(100, 180, 1, 1, "%", ui("setting.video_scale"), 100);
+        lyricsBackgroundVideoScaleSeekBar = videoScale.seekBar;
+        videoScale.listener = (value, commit) -> {
+            if (commit) editTrackBackground(current -> new AiLyricsSettings.BackgroundSettings(current.mode, current.brightness,
+                    current.blur, current.noise, current.reduceMotion, current.solidColor, value));
+        };
+        lyricsBackgroundVideoScaleGroup = kit.rangeRow(ui("setting.video_scale"), null, videoScale);
+        lyricsBackgroundDetails.addView(lyricsBackgroundVideoScaleGroup, matchWrap());
 
-            @Override
-            public void onStopTrackingTouch(SeekBar seekBar) {
-                AiLyricsSettings.BackgroundSettings current = editableTrackBackgroundSettings();
-                if (current == null) {
-                    return;
-                }
-                saveCurrentTrackBackgroundSettings(new AiLyricsSettings.BackgroundSettings(
-                        current.mode,
-                        seekBar.getProgress(),
-                        current.blur,
-                        current.noise,
-                        current.reduceMotion,
-                        current.solidColor,
-                        current.videoScale
-                ), false);
-            }
-        });
-        content.addView(settingGroup(ui("setting.brightness"), ui("setting.brightness_desc"), buildSliderRow(lyricsBackgroundBrightnessSeekBar, lyricsBackgroundBrightnessValueView)), topMargin(matchWrap(), dp(12)));
+        lyricsBackgroundSolidColorGroup = kit.inlineRow(ui("field.solid_color"), null, buildLyricsBackgroundSolidColorControl());
+        lyricsBackgroundDetails.addView(lyricsBackgroundSolidColorGroup, matchWrap());
 
-        lyricsBackgroundBlurSeekBar = new SeekBar(this);
-        lyricsBackgroundBlurSeekBar.setMax(100);
-        lyricsBackgroundBlurValueView = trackPanelLabel("", 12f, true, AppFonts.semiBold(this));
-        lyricsBackgroundBlurSeekBar.setOnSeekBarChangeListener(new SimpleSeekBarChangeListener() {
-            @Override
-            public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
-                if (!fromUser || suppressSettingsEvents || aiLyricsSettings == null) {
-                    return;
-                }
-                if (lyricsBackgroundBlurValueView != null) {
-                    lyricsBackgroundBlurValueView.setText(progress + "%");
-                }
-            }
+        SettingsKit.Range brightness = kit.range(0, 100, 1, 1, "%", ui("setting.brightness"), 30);
+        lyricsBackgroundBrightnessSeekBar = brightness.seekBar;
+        brightness.listener = (value, commit) -> {
+            if (commit) editTrackBackground(current -> new AiLyricsSettings.BackgroundSettings(current.mode, value,
+                    current.blur, current.noise, current.reduceMotion, current.solidColor, current.videoScale));
+        };
+        lyricsBackgroundDetails.addView(kit.rangeRow(ui("setting.brightness"), null, brightness), matchWrap());
 
-            @Override
-            public void onStopTrackingTouch(SeekBar seekBar) {
-                AiLyricsSettings.BackgroundSettings current = editableTrackBackgroundSettings();
-                if (current == null) {
-                    return;
-                }
-                saveCurrentTrackBackgroundSettings(new AiLyricsSettings.BackgroundSettings(
-                        current.mode,
-                        current.brightness,
-                        seekBar.getProgress(),
-                        current.noise,
-                        current.reduceMotion,
-                        current.solidColor,
-                        current.videoScale
-                ), false);
-            }
-        });
-        content.addView(settingGroup(ui("setting.blur"), ui("setting.blur_desc"), buildSliderRow(lyricsBackgroundBlurSeekBar, lyricsBackgroundBlurValueView)), topMargin(matchWrap(), dp(12)));
+        SettingsKit.Range blur = kit.range(0, 100, 1, 1, "%", ui("setting.blur"), 20);
+        lyricsBackgroundBlurSeekBar = blur.seekBar;
+        blur.listener = (value, commit) -> {
+            if (commit) editTrackBackground(current -> new AiLyricsSettings.BackgroundSettings(current.mode, current.brightness,
+                    value, current.noise, current.reduceMotion, current.solidColor, current.videoScale));
+        };
+        lyricsBackgroundDetails.addView(kit.rangeRow(ui("setting.blur"), null, blur), matchWrap());
 
-        lyricsBackgroundVideoScaleSeekBar = new SeekBar(this);
-        lyricsBackgroundVideoScaleSeekBar.setMax(80);
-        lyricsBackgroundVideoScaleValueView = trackPanelLabel("", 12f, true, AppFonts.semiBold(this));
-        lyricsBackgroundVideoScaleSeekBar.setOnSeekBarChangeListener(new SimpleSeekBarChangeListener() {
-            @Override
-            public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
-                if (!fromUser || suppressSettingsEvents || aiLyricsSettings == null) {
-                    return;
-                }
-                if (lyricsBackgroundVideoScaleValueView != null) {
-                    lyricsBackgroundVideoScaleValueView.setText((100 + progress) + "%");
-                }
-            }
-
-            @Override
-            public void onStopTrackingTouch(SeekBar seekBar) {
-                AiLyricsSettings.BackgroundSettings current = editableTrackBackgroundSettings();
-                if (current == null) {
-                    return;
-                }
-                saveCurrentTrackBackgroundSettings(new AiLyricsSettings.BackgroundSettings(
-                        current.mode,
-                        current.brightness,
-                        current.blur,
-                        current.noise,
-                        current.reduceMotion,
-                        current.solidColor,
-                        100 + seekBar.getProgress()
-                ), false);
-            }
-        });
-        lyricsBackgroundVideoScaleGroup = settingGroup(ui("setting.video_scale"), ui("setting.video_scale_desc"), buildSliderRow(lyricsBackgroundVideoScaleSeekBar, lyricsBackgroundVideoScaleValueView));
-        content.addView(lyricsBackgroundVideoScaleGroup, topMargin(matchWrap(), dp(12)));
-
-        lyricsBackgroundNoiseSwitch = trackPanelSwitch(ui("setting.noise"), ui("setting.noise_desc"));
-        lyricsBackgroundNoiseSwitch.setOnCheckedChangeListener((buttonView, isChecked) -> {
-            if (suppressSettingsEvents || aiLyricsSettings == null) {
-                return;
-            }
-            AiLyricsSettings.BackgroundSettings current = editableTrackBackgroundSettings();
-            if (current == null) {
-                return;
-            }
-            saveCurrentTrackBackgroundSettings(new AiLyricsSettings.BackgroundSettings(
-                    current.mode,
-                    current.brightness,
-                    current.blur,
-                    isChecked,
-                    current.reduceMotion,
-                    current.solidColor,
-                    current.videoScale
-            ), false);
-        });
-        content.addView(lyricsBackgroundNoiseSwitch, topMargin(matchWrap(), dp(12)));
-
-        lyricsBackgroundReduceMotionSwitch = trackPanelSwitch(ui("setting.reduce_motion"), ui("setting.reduce_motion_desc"));
-        lyricsBackgroundReduceMotionSwitch.setOnCheckedChangeListener((buttonView, isChecked) -> {
-            if (suppressSettingsEvents || aiLyricsSettings == null) {
-                return;
-            }
-            AiLyricsSettings.BackgroundSettings current = editableTrackBackgroundSettings();
-            if (current == null) {
-                return;
-            }
-            saveCurrentTrackBackgroundSettings(new AiLyricsSettings.BackgroundSettings(
-                    current.mode,
-                    current.brightness,
-                    current.blur,
-                    current.noise,
-                    isChecked,
-                    current.solidColor,
-                    current.videoScale
-            ), false);
-        });
-        content.addView(lyricsBackgroundReduceMotionSwitch, topMargin(matchWrap(), dp(12)));
-
-        lyricsBackgroundSolidColorGroup = settingGroup(
-                ui("field.solid_color"),
-                ui("field.solid_color_desc"),
-                buildLyricsBackgroundSolidColorControl()
-        );
-        content.addView(lyricsBackgroundSolidColorGroup, topMargin(matchWrap(), dp(12)));
-
-        TextView resetButton = languageButton(ui("lyrics.background.reset"), false);
-        resetButton.setOnClickListener(view -> clearCurrentTrackBackgroundSettings(true));
-        content.addView(resetButton, topMargin(new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                dp(42)
-        ), dp(12)));
+        lyricsBackgroundNoiseSwitch = kit.toggle(ui("setting.noise"), null);
+        lyricsBackgroundNoiseSwitch.setOnCheckedChangeListener((buttonView, isChecked) ->
+                editTrackBackground(current -> new AiLyricsSettings.BackgroundSettings(current.mode, current.brightness,
+                        current.blur, isChecked, current.reduceMotion, current.solidColor, current.videoScale)));
+        lyricsBackgroundReduceMotionSwitch = kit.toggle(ui("setting.reduce_motion"), null);
+        lyricsBackgroundReduceMotionSwitch.setOnCheckedChangeListener((buttonView, isChecked) ->
+                editTrackBackground(current -> new AiLyricsSettings.BackgroundSettings(current.mode, current.brightness,
+                        current.blur, current.noise, isChecked, current.solidColor, current.videoScale)));
+        for (Switch toggle : new Switch[]{lyricsBackgroundNoiseSwitch, lyricsBackgroundReduceMotionSwitch}) {
+            makeRemoteFocusable(toggle);
+            lyricsBackgroundDetails.addView(toggle, matchWrap());
+        }
+        for (SeekBar slider : new SeekBar[]{lyricsBackgroundVideoScaleSeekBar, lyricsBackgroundBrightnessSeekBar, lyricsBackgroundBlurSeekBar}) {
+            makeRemoteFocusable(slider);
+        }
         return content;
     }
 
+    private void editTrackBackground(java.util.function.UnaryOperator<AiLyricsSettings.BackgroundSettings> change) {
+        if (suppressSettingsEvents || aiLyricsSettings == null) {
+            return;
+        }
+        AiLyricsSettings.BackgroundSettings current = editableTrackBackgroundSettings();
+        if (current != null) saveCurrentTrackBackgroundSettings(change.apply(current), true);
+    }
+
     private LinearLayout buildLyricsManualSearchContent() {
-        LinearLayout content = new LinearLayout(this);
-        content.setOrientation(LinearLayout.VERTICAL);
-
-        TextView importLyrics = languageButton(ui("lyrics.local.import"), false);
+        SettingsKit kit = trackPanelKit;
+        LinearLayout content = kit.vertical();
+        LinearLayout source = kit.group();
+        trackLyricsProviderRow = kit.valueRow(ui("section.lyrics_providers"));
+        makeRemoteFocusable(trackLyricsProviderRow);
+        trackLyricsProviderRow.setOnClickListener(view -> showTrackLyricsProviderDialog());
+        source.addView(trackLyricsProviderRow, matchWrap());
+        Button importLyrics = kit.actionRow(ui("lyrics.local.import"), ui("lyrics.local.description"), SettingsKit.ACTION_NORMAL);
+        makeRemoteFocusable(importLyrics);
         importLyrics.setOnClickListener(view -> chooseLocalLyrics());
-        content.addView(importLyrics, topMargin(matchWrap(), dp(8)));
-        TextView localHelp = trackPanelLabel(ui("lyrics.local.description"), 11f, true, AppFonts.regular(this));
-        content.addView(localHelp, topMargin(matchWrap(), dp(5)));
-        TextView removeLyrics = languageButton(ui("lyrics.local.remove"), false);
+        source.addView(importLyrics, matchWrap());
+        Button removeLyrics = kit.actionRow(ui("lyrics.local.remove"), null, SettingsKit.ACTION_DANGER);
+        makeRemoteFocusable(removeLyrics);
         removeLyrics.setOnClickListener(view -> removeLocalLyrics());
-        content.addView(removeLyrics, topMargin(matchWrap(), dp(8)));
+        source.addView(removeLyrics, matchWrap());
+        content.addView(source, matchWrap());
 
-        TextView chooseProvider = languageButton(ui("section.lyrics_providers"), false);
-        chooseProvider.setOnClickListener(view -> showTrackLyricsProviderDialog());
-        content.addView(chooseProvider, topMargin(matchWrap(), dp(8)));
-
-        TextView title = trackPanelLabel(ui("lyrics.lrclib_search.title"), 14f, false, AppFonts.bold(this));
-        content.addView(title, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-        ));
-
-        TextView description = trackPanelLabel(ui("lyrics.lrclib_search.desc"), 11f, true, AppFonts.regular(this));
-        description.setLineSpacing(dp(2), 1f);
-        content.addView(description, topMargin(matchWrap(), dp(5)));
-
-        lyricsManualSearchTitleInput = settingEditText(ui("lyrics.lrclib_search.title_hint"), false, false);
-        lyricsManualSearchArtistInput = settingEditText(ui("lyrics.lrclib_search.artist_hint"), false, false);
-        content.addView(trackPanelSearchField(ui("lyrics.lrclib_search.field_title"), lyricsManualSearchTitleInput), topMargin(matchWrap(), dp(10)));
-        content.addView(trackPanelSearchField(ui("lyrics.lrclib_search.field_artist"), lyricsManualSearchArtistInput), topMargin(matchWrap(), dp(8)));
-
-        TextView searchButton = primaryButton(ui("lyrics.lrclib_search.button"));
-        trackPanelStyle(searchButton, kit -> {
-            searchButton.setTextColor(kit.p.inkText);
-            searchButton.setBackground(trackPanelAction(kit, kit.p.ink, 11));
-        });
+        content.addView(kit.sectionHeader(ui("lyrics.lrclib_search.title"), ui("lyrics.lrclib_search.desc")),
+                topMargin(matchWrap(), dp(24)));
+        LinearLayout search = kit.group();
+        LinearLayout form = kit.vertical();
+        form.setPaddingRelative(dp(20), dp(16), dp(20), dp(18));
+        lyricsManualSearchTitleInput = kit.field(ui("lyrics.lrclib_search.title_hint"), false, false);
+        lyricsManualSearchTitleInput.setContentDescription(ui("lyrics.lrclib_search.field_title"));
+        form.addView(lyricsManualSearchTitleInput, matchWrap());
+        lyricsManualSearchArtistInput = kit.field(ui("lyrics.lrclib_search.artist_hint"), false, false);
+        lyricsManualSearchArtistInput.setContentDescription(ui("lyrics.lrclib_search.field_artist"));
+        form.addView(lyricsManualSearchArtistInput, topMargin(matchWrap(), dp(8)));
+        Button searchButton = kit.button(ui("lyrics.lrclib_search.button"), SettingsKit.BUTTON_PRIMARY, null);
+        makeRemoteFocusable(searchButton);
         searchButton.setOnClickListener(view -> performManualLrclibSearch());
-        content.addView(searchButton, topMargin(new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                dp(42)
-        ), dp(10)));
-
-        lyricsManualSearchStatusView = trackPanelLabel("", 11f, true, AppFonts.semiBold(this));
-        lyricsManualSearchStatusView.setLineSpacing(dp(2), 1f);
-        content.addView(lyricsManualSearchStatusView, topMargin(matchWrap(), dp(9)));
-
-        lyricsManualSearchResultsContainer = new LinearLayout(this);
-        lyricsManualSearchResultsContainer.setOrientation(LinearLayout.VERTICAL);
-        lyricsManualSearchResultsContainer.setPadding(dp(8), dp(8), dp(8), dp(8));
-        lyricsManualSearchResultsContainer.setMinimumHeight(dp(isLandscapeLayout() ? 150 : 180));
-        trackPanelSurface(lyricsManualSearchResultsContainer, 12, true);
-        content.addView(lyricsManualSearchResultsContainer, topMargin(new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-        ), dp(8)));
+        form.addView(searchButton, topMargin(matchWrap(), dp(12)));
+        search.addView(form, matchWrap());
+        lyricsManualSearchStatusView = kit.text("", 14f, kit.p.text2, kit.regular);
+        lyricsManualSearchStatusView.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        search.addView(kit.statusLine(lyricsManualSearchStatusView), matchWrap());
+        content.addView(search, matchWrap());
+        lyricsManualSearchResultsContainer = kit.group();
+        content.addView(lyricsManualSearchResultsContainer, topMargin(matchWrap(), dp(10)));
 
         populateManualLrclibSearchDefaults(false);
         setManualLrclibStatus(ui("lyrics.lrclib_search.ready"));
         return content;
+    }
+
+    private void updateTrackLyricsProviderRow() {
+        if (trackLyricsProviderRow == null || lyricsProviderSettings == null) return;
+        String selected = currentTrack == null || !currentTrack.hasUsableMetadata() ? ""
+                : lyricsProviderSettings.providerForTrack(currentTrack.stableKey());
+        trackLyricsProviderRow.setValue(optionLabel(trackLyricsProviderOptions(), selected == null ? "" : selected));
+    }
+
+    private List<SettingsKit.Option> trackLyricsProviderOptions() {
+        List<SettingsKit.Option> options = new ArrayList<>();
+        options.add(new SettingsKit.Option("", ui("label.auto")));
+        for (LyricsProviderSettings.Provider provider : LyricsProviderSettings.PROVIDERS) {
+            options.add(new SettingsKit.Option(provider.id, provider.label));
+        }
+        return options;
     }
 
     @SuppressWarnings("deprecation")
@@ -5747,147 +5588,219 @@ public class BaseLyricsActivity extends Activity implements
             return;
         }
         final String key = currentTrack.stableKey();
-        new AlertDialog.Builder(this)
-                .setMessage(ui("lyrics.local.remove"))
-                .setNegativeButton(android.R.string.cancel, null)
-                .setPositiveButton(android.R.string.ok, (dialog, which) -> {
+        SettingsSheet.confirm(this, trackPanelKit, ui("lyrics.local.remove"), currentTrack.title,
+                ui("button.cancel"), true, () -> {
                     try {
                         new LocalLyricsStore(this).remove(key);
                         showSavedToast(ui("lyrics.local.removed"));
                     } catch (IOException error) { showSavedToast(ui("lyrics.local.error")); }
-                }).show();
-    }
-
-    private LinearLayout buildOffsetButtonRow(int first, int second, int third, OffsetAdjuster adjuster) {
-        LinearLayout row = new SettingsControlRow(this);
-        row.setOrientation(LinearLayout.HORIZONTAL);
-        row.setGravity(Gravity.CENTER_VERTICAL);
-        int[] values = {first, second, third};
-        for (int index = 0; index < values.length; index++) {
-            int delta = values[index];
-            TextView button = languageButton(offsetDeltaLabel(delta), false);
-            button.setOnClickListener(view -> adjuster.adjust(delta));
-            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0, dp(42), 1f);
-            if (index > 0) {
-                params.leftMargin = dp(8);
-            }
-            row.addView(button, params);
-        }
-        return row;
+                });
     }
 
     private LinearLayout buildDebugPanel() {
-        LinearLayout panel = new LinearLayout(this);
+        SettingsKit kit = newSettingsKit(SettingsPalette.DARK);
+        ScrollView upper = new ScrollView(this);
+        upper.setVerticalScrollBarEnabled(false);
+        LinearLayout panel = new LinearLayout(this) {
+            /** In a short window or with large text the controls scroll, so that the log keeps a place. */
+            @Override protected void onMeasure(int widthSpec, int heightSpec) {
+                int width = View.MeasureSpec.getSize(widthSpec) - getPaddingLeft() - getPaddingRight();
+                upper.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+                        View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
+                int room = View.MeasureSpec.getSize(heightSpec) - getPaddingTop() - getPaddingBottom() - dp(48 + 160);
+                upper.getLayoutParams().height = Math.max(dp(80), Math.min(upper.getMeasuredHeight(), room));
+                super.onMeasure(widthSpec, heightSpec);
+            }
+        };
         panel.setOrientation(LinearLayout.VERTICAL);
-        panel.setPadding(dp(22), dp(28), dp(22), dp(22));
-        panel.setBackground(roundDrawable(Color.argb(238, 15, 18, 31), 0));
+        panel.setBackgroundColor(kit.p.bg);
         panel.setVisibility(View.GONE);
+        // Touches must not reach the player underneath.
+        panel.setOnTouchListener((view, event) -> true);
+        panel.setPadding(dp(20), dp(12), dp(20), dp(20));
+        panel.setOnApplyWindowInsetsListener((view, insets) -> {
+            view.setPadding(dp(20) + insets.getSystemWindowInsetLeft(), dp(12) + insets.getSystemWindowInsetTop(),
+                    dp(20) + insets.getSystemWindowInsetRight(), dp(20) + insets.getSystemWindowInsetBottom());
+            return insets;
+        });
 
-        LinearLayout header = new LinearLayout(this);
-        header.setOrientation(LinearLayout.HORIZONTAL);
-        header.setGravity(Gravity.CENTER_VERTICAL);
-        panel.addView(header, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-        ));
-
-        TextView title = label(ui("debug.title"), 24f, Color.WHITE, AppFonts.bold(this));
+        LinearLayout header = kit.horizontal();
+        TextView title = kit.text(ui("debug.title"), 24f, kit.p.text, kit.bold);
+        SettingsKit.heading(title);
         header.addView(title, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-
-        TextView closeButton = pillButton(ui("button.close"));
+        ImageButton closeButton = makeRemoteFocusable(kit.iconButton("close", ui("button.close"), 24f));
         closeButton.setOnClickListener(view -> toggleDebugPanel());
-        header.addView(closeButton, new LinearLayout.LayoutParams(dp(92), dp(42)));
+        header.addView(closeButton, new LinearLayout.LayoutParams(dp(48), dp(48)));
+        panel.addView(header, matchWrap());
 
-        sourceView = label("", 13f, Color.rgb(142, 236, 198), AppFonts.semiBold(this));
-        panel.addView(sourceView, topMargin(matchWrap(), dp(18)));
-
-        statusView = label("", 12f, Color.argb(206, 255, 255, 255), AppFonts.regular(this));
-        statusView.setLineSpacing(dp(2), 1f);
-        panel.addView(statusView, topMargin(matchWrap(), dp(8)));
-
-        debugProgressView = label("0:00 / 0:00", 13f, Color.WHITE, AppFonts.semiBold(this));
-        panel.addView(debugProgressView, topMargin(matchWrap(), dp(12)));
+        LinearLayout state = kit.vertical();
+        upper.addView(state, new ScrollView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        panel.addView(upper, matchWrap());
+        sourceView = kit.text("", 14f, kit.p.text, kit.semi);
+        state.addView(sourceView, topMargin(matchWrap(), dp(12)));
+        statusView = kit.text("", 13.5f, kit.p.text2, kit.regular);
+        statusView.setLineSpacing(dp(3), 1f);
+        state.addView(statusView, topMargin(matchWrap(), dp(6)));
+        debugProgressView = kit.text("0:00 / 0:00", 13.5f, kit.p.text3, kit.regular);
+        state.addView(debugProgressView, topMargin(matchWrap(), dp(6)));
 
         if (!IvLyricsBridge.isEmbedded(this)) {
-            permissionButton = debugButton(ui("debug.permission"));
-            permissionButton.setOnClickListener(view -> openMediaPermissionSettings());
-            panel.addView(permissionButton, topMargin(matchWrap(), dp(14)));
+            permissionButton = debugButton(kit, ui("debug.permission"), this::openMediaPermissionSettings);
+            state.addView(permissionButton, topMargin(matchWrap(), dp(14)));
         }
+        SettingsKit.ButtonRow controls = kit.buttonRow();
+        controls.addView(debugButton(kit, ui("debug.previous"), () -> runTransportCommand(NowPlayingService::skipToPrevious)));
+        controls.addView(debugButton(kit, ui("debug.play_pause"), () -> runTransportCommand(NowPlayingService::togglePlayback)));
+        controls.addView(debugButton(kit, ui("debug.next"), () -> runTransportCommand(NowPlayingService::skipToNext)));
+        state.addView(controls, topMargin(matchWrap(), dp(14)));
+        state.addView(debugButton(kit, ui("debug.refresh"), () -> NowPlayingService.requestRefresh(this)),
+                topMargin(matchWrap(), dp(10)));
 
-        LinearLayout debugControls = new LinearLayout(this);
-        debugControls.setOrientation(LinearLayout.HORIZONTAL);
-        debugControls.setGravity(Gravity.CENTER_VERTICAL);
-        panel.addView(debugControls, topMargin(matchWrap(), dp(10)));
-
-        TextView prev = debugButton(ui("debug.previous"));
-        prev.setOnClickListener(view -> runTransportCommand(() -> NowPlayingService.skipToPrevious()));
-        debugControls.addView(prev, weightedButtonParams(1f, dp(4)));
-
-        TextView pause = debugButton(ui("debug.play_pause"));
-        pause.setOnClickListener(view -> runTransportCommand(() -> NowPlayingService.togglePlayback()));
-        debugControls.addView(pause, weightedButtonParams(1.25f, dp(4)));
-
-        TextView next = debugButton(ui("debug.next"));
-        next.setOnClickListener(view -> runTransportCommand(() -> NowPlayingService.skipToNext()));
-        debugControls.addView(next, weightedButtonParams(1f, dp(4)));
-
-        TextView refresh = debugButton(ui("debug.refresh"));
-        refresh.setOnClickListener(view -> NowPlayingService.requestRefresh(this));
-        panel.addView(refresh, topMargin(matchWrap(), dp(10)));
-
-        TextView logTitle = label(ui("debug.log"), 14f, Color.WHITE, AppFonts.semiBold(this));
-        panel.addView(logTitle, topMargin(matchWrap(), dp(18)));
-
+        TextView logTitle = kit.text(ui("debug.log"), 14.5f, kit.p.text2, kit.semi);
+        panel.addView(logTitle, topMargin(matchWrap(), dp(22)));
         logScrollView = new ScrollView(this);
         logScrollView.setFillViewport(false);
-        logScrollView.setBackground(roundDrawable(Color.argb(118, 0, 0, 0), dp(10)));
-        logScrollView.setPadding(dp(12), dp(10), dp(12), dp(10));
-
-        logView = label(ui("debug.log_waiting"), 11f, Color.argb(212, 255, 255, 255), Typeface.MONOSPACE);
+        logScrollView.setBackground(kit.rect(kit.p.surface, 16f));
+        logScrollView.setClipToOutline(true);
+        logScrollView.setPadding(dp(16), dp(14), dp(16), dp(14));
+        logView = kit.text(ui("debug.log_waiting"), 11.5f, kit.p.text2, Typeface.MONOSPACE);
         logView.setLineSpacing(dp(2), 1f);
         logView.setTextIsSelectable(true);
         logScrollView.addView(logView, new ScrollView.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
         ));
-
-        LinearLayout.LayoutParams logParams = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                0,
-                1f
-        );
-        logParams.topMargin = dp(8);
-        panel.addView(logScrollView, logParams);
+        panel.addView(logScrollView, topMargin(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f), dp(10)));
         return panel;
     }
 
-    private FrameLayout buildSettingsPanel() {
-        dismissLyricsMetaMenuPopup();
-        SettingsPalette palette = settingsPalette();
-        settingsKit = new SettingsKit(this, palette);
-        settingsKit.onChange = this::onSettingsControlChanged;
+    private Button debugButton(SettingsKit kit, String label, Runnable action) {
+        Button button = makeRemoteFocusable(kit.button(label, SettingsKit.BUTTON_NORMAL, null));
+        button.setOnClickListener(view -> action.run());
+        return button;
+    }
+
+    /**
+     * The settings screen, built when it is first needed. Most visits to the lyrics never open it, and its
+     * pages hold more views than the rest of this Activity together.
+     */
+    private FrameLayout ensureSettingsPanel() {
+        if (settingsPanel == null && rootView != null) {
+            settingsPanel = buildSettingsPanel();
+            rootView.addView(settingsPanel, new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+            settingsPanel.requestApplyInsets();
+        }
+        return settingsPanel;
+    }
+
+    /** Forgets the controls of pages that are gone, so nothing reads or fills a page nobody can see. */
+    private void clearSettingsPageViews() {
         settingsMenuPages.clear();
         settingsMenuSections.clear();
         settingsSections.clear();
         settingsSearchEntries.clear();
         settingsConditionalRows.clear();
+        settingsSectionPreviews.clear();
+        settingsHomeSummaries.clear();
         previewItemChips.clear();
         typographySizeRanges.clear();
         typographyWeightChoices.clear();
         typographyValueViews.clear();
-        lyricsProviderTypeChips.clear();
-        providerDetailsContainer = null;
-        if (localAiSettingsView != null && localAiSettingsView.getParent() instanceof ViewGroup) {
-            ((ViewGroup) localAiSettingsView.getParent()).removeView(localAiSettingsView);
-        }
-        // Rebuilt with the current palette the next time its card opens.
-        localAiSettingsView = null;
+        typographyRows.clear();
+        speakerColorSwatches.clear();
+        settingsHomePage = null;
+        settingsHomeMenus = null;
+        settingsHomeArtwork = null;
+        settingsHomeTrack = null;
+        settingsSearchInput = null;
+        settingsSearchResults = null;
+        settingsScrollView = null;
+        settingsPreviewHost = null;
+        settingsPreviewView = null;
+        settingsLyricsProviderBody = null;
+        settingsAiProviderBody = null;
+        currentTrackSettingsSummary = null;
+        uiLanguageSelectButton = outputLanguageSelectButton = pronunciationNotationRow = titleTapRow = null;
+        karaokeMotionStyleRow = culturalAnnotationFontRow = culturalAnnotationVinylFontRow = null;
+        metadataTranslationSwitch = japaneseFuriganaSwitch = preferLyricsTypeFirstSwitch = preferSyncDataProviderSwitch = null;
+        lyricsLookupChain = aiTranslationOwnerView = aiPronunciationOwnerView = aiSettingsStatusView = null;
+        aiResearchRow = null;
+        aiLanguageLink = null;
+        lrclibPlaybackEndpointInput = null;
+        lyricsProviderList = aiProviderList = null;
+        clearAiProviderDetails();
+        culturalAnnotationsSwitch = null;
+        culturalAnnotationColumnChoice = null;
+        culturalAnnotationStandardColumn = culturalAnnotationVinylColumn = null;
+        culturalAnnotationFontSizeSeekBar = culturalAnnotationFontWeightSeekBar = culturalAnnotationOpacitySeekBar = null;
+        culturalAnnotationVinylFontSizeSeekBar = culturalAnnotationVinylFontWeightSeekBar = culturalAnnotationVinylOpacitySeekBar = null;
+        lyricsAlignmentChoice = videoFallbackChoice = videoAspectChoice = backgroundModeChoice = typographyGroupChoice = null;
+        typographyMainList = typographyLyricsList = null;
+        useSyncCreatorSpeakerColorsSwitch = videoEdgeToEdgeSwitch = backgroundNoiseSwitch = backgroundReduceMotionSwitch = null;
+        backgroundArtworkFixedSwitch = playerCardBackgroundSwitch = null;
+        backgroundVideoScaleSeekBar = backgroundBrightnessSeekBar = backgroundBlurSeekBar = null;
+        backgroundSolidColorSwatch = backgroundSolidColorGroup = backgroundVideoScaleGroup = backgroundSolidModeVisual = null;
+        backgroundSolidColorValueView = null;
+        landscapeShowOriginalSwitch = landscapeShowArtworkSwitch = showLyricsNotFoundSwitch = null;
+        autoInstrumentalBreakSwitch = interludeLabelsSwitch = syncedLyricsKaraokeSwitch = karaokeBounceSwitch = null;
+        syncedPronunciationSwitch = pronunciationFillSwitch = null;
+        karaokeDisplayGranularityChoice = null;
+        keepScreenOnSwitch = albumArtOpenLpSwitch = landscapeAutoHideControlsSwitch = landscapeCenterNoLyricsSwitch = null;
+        pipShowArtworkSwitch = null;
+        pipOrientationChoice = pipLyricsAlignmentChoice = null;
+        pipLyricsSizeSeekBar = null;
+        vinylAnimationsSwitch = vinylTrackChangesSwitch = vinylCenterRotationSwitch = vinylLyricsSwitch = vinylSimplifiedTitleSwitch = null;
+        vinylAlbumSizeSeekBar = vinylRecordSizeSeekBar = vinylRotationSpeedSeekBar = vinylTonearmSizeSeekBar = null;
+        vinylTonearmStyleChoice = vinylTonearmFinishChoice = null;
+        updateStatusView = creatorPrivacyStatusView = cloudSettingsStatusView = null;
+        creatorPrivacyAccountButton = creatorPrivacyRefreshButton = null;
+        cloudSettingsRefreshButton = cloudSettingsUploadButton = cloudSettingsApplyButton = cloudSettingsDeleteButton = null;
+        creatorProfilePrivacySwitch = null;
+        spotifyDetectionPermissionButton = overlayPermissionButton = null;
+        spotifyClientIdInput = spotifyClientSecretInput = null;
+    }
+
+    /** The direction of the app's own language, which may differ from the system's. */
+    private int uiDirection() {
+        return TextUtils.getLayoutDirectionFromLocale(Locale.forLanguageTag(aiLyricsSettings.snapshot().uiLang));
+    }
+
+    /**
+     * Turns a finished view tree in the direction of the app's own language. It happens at once and not at
+     * the next measure: when the padding of a parent changed in the same frame, Android would settle the
+     * paddings of new children before their direction.
+     */
+    private void applyUiDirection(View root) {
+        root.setLayoutDirection(View.LAYOUT_DIRECTION_INHERIT);
+        root.setLayoutDirection(uiDirection());
+    }
+
+    private FrameLayout buildSettingsPanel() {
+        dismissLyricsMetaMenuPopup();
+        SettingsPalette palette = settingsPalette();
+        settingsKit = newSettingsKit(palette);
+        settingsKit.onChange = this::onSettingsControlChanged;
+        clearSettingsPageViews();
         // Decide from the configuration up front so the first layout of a short window (landscape,
-        // split screen) already keeps the preview in the page; the layout listener below still
-        // follows later size changes.
+        // split screen) already keeps the preview in the page; onMeasure below still follows later changes.
         settingsPreviewInline = getResources().getConfiguration().screenHeightDp < 600;
+        settingsPageMargin = dp(14);
 
         FrameLayout panel = new FrameLayout(this) {
+            @Override
+            public boolean dispatchTouchEvent(MotionEvent event) {
+                settingsTouchedAtMs = SystemClock.uptimeMillis();
+                return super.dispatchTouchEvent(event);
+            }
+
+            @Override
+            public boolean dispatchKeyEvent(KeyEvent event) {
+                settingsTouchedAtMs = SystemClock.uptimeMillis();
+                return super.dispatchKeyEvent(event);
+            }
+
             @Override
             protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
                 // A short window (landscape, split screen, large text) keeps the live preview in the
@@ -5900,10 +5813,19 @@ public class BaseLyricsActivity extends Activity implements
                         placeSettingsPreviewHost();
                     }
                 }
+                // Rows stay a readable width in a wide window.
+                int width = MeasureSpec.getSize(widthMeasureSpec);
+                if (settingsShell != null) width -= settingsShell.getPaddingLeft() + settingsShell.getPaddingRight();
+                int margin = Math.max(dp(14), (width - dp(620)) / 2);
+                if (margin != settingsPageMargin) {
+                    settingsPageMargin = margin;
+                    applySettingsPageSpacing();
+                }
                 super.onMeasure(widthMeasureSpec, heightMeasureSpec);
             }
         };
         panel.setVisibility(View.GONE);
+        SettingsKit.noAutofill(panel);
         panel.setBackgroundColor(palette.bg);
         // Touches on empty parts of the panel must not reach the player underneath.
         panel.setOnTouchListener((view, event) -> true);
@@ -5922,15 +5844,20 @@ public class BaseLyricsActivity extends Activity implements
             int left = insets.getSystemWindowInsetLeft();
             int right = insets.getSystemWindowInsetRight();
             int bottom = insets.getSystemWindowInsetBottom();
+            int keyboard = 0;
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 android.graphics.Insets safe = insets.getInsets(WindowInsets.Type.systemBars()
-                        | WindowInsets.Type.displayCutout() | WindowInsets.Type.ime());
+                        | WindowInsets.Type.displayCutout());
                 left = safe.left;
                 right = safe.right;
                 bottom = safe.bottom;
+                keyboard = insets.getInsets(WindowInsets.Type.ime()).bottom;
             }
-            shell.setPadding(left, 0, right, bottom);
-            view.setPadding(dp(4), topInset + dp(4), dp(8), dp(4));
+            // Pages scroll behind the navigation bar; the keyboard takes its height off the window.
+            shell.setPadding(left, 0, right, keyboard);
+            settingsPageBottomInset = keyboard > 0 ? 0 : bottom;
+            applySettingsPageSpacing();
+            view.setPaddingRelative(dp(4), topInset + dp(4), dp(8), dp(4));
             return insets;
         });
         settingsNavDivider = new View(this);
@@ -5938,40 +5865,141 @@ public class BaseLyricsActivity extends Activity implements
         settingsNavDivider.setAlpha(0f);
         shell.addView(settingsNavDivider, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, dp(1))));
-        settingsPreviewHost = buildSettingsPreviewHost();
-        shell.addView(settingsPreviewHost, matchWrap());
 
-        settingsScrollView = new ScrollView(this);
-        settingsScrollView.setFillViewport(false);
-        settingsScrollView.setClipToPadding(false);
-        settingsScrollView.setVerticalScrollBarEnabled(false);
-        shell.addView(settingsScrollView, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
-        LinearLayout content = settingsKit.vertical();
-        content.setPadding(dp(16), dp(2), dp(16), dp(72));
-        settingsScrollView.addView(content, new ScrollView.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        settingsScrollView.setOnScrollChangeListener((view, scrollX, scrollY, oldX, oldY) -> onSettingsScrolled(scrollY));
+        settingsPageHost = new FrameLayout(this) {
+            /** The new page while a touch that began before it had come in goes on. */
+            private ScrollView early;
 
+            /** Such a touch may already scroll the page, but the second half of a double tap must not press a row of it. */
+            @Override public boolean dispatchTouchEvent(MotionEvent event) {
+                if (event.getActionMasked() == MotionEvent.ACTION_DOWN) {
+                    early = event.getEventTime() < settingsPageSettledAt ? settingsScrollView : null;
+                }
+                return early != null ? early.onTouchEvent(event) : super.dispatchTouchEvent(event);
+            }
+        };
+        shell.addView(settingsPageHost, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
         settingsHomePage = buildSettingsHomePage();
-        content.addView(settingsHomePage, matchWrap());
-        buildCurrentTrackSettingsMenu(content);
-        buildGeneralSettingsMenu(content);
-        buildProvidersSettingsMenu(content);
-        buildAiSettingsMenu(content);
-        buildAppearanceSettingsMenu(content);
-        buildBehaviorSettingsMenu(content);
-        buildPlayerSettingsMenu(content);
-        buildSystemSettingsMenu(content);
-        settingsBuildingMenu = "";
-        settingsBuildingSection = "";
-        buildSettingsHomeMenus();
-
-        populateAiSettingsUi();
+        settingsScrollView = settingsPageScroll(settingsHomePage);
         showSettingsRoute(settingsRoute, true);
+        applyUiDirection(panel);
         return panel;
     }
 
+    /** One page: it scrolls, keeps its own position and slides in and out as a whole. */
+    private LinearLayout newSettingsPage() {
+        LinearLayout frame = settingsKit.vertical();
+        frame.setVisibility(View.GONE);
+        ScrollView scroll = new ScrollView(this);
+        scroll.setFillViewport(false);
+        scroll.setClipToPadding(false);
+        scroll.setVerticalScrollBarEnabled(false);
+        LinearLayout page = settingsKit.vertical();
+        scroll.addView(page, new ScrollView.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        scroll.setOnScrollChangeListener((view, scrollX, scrollY, oldX, oldY) -> {
+            if (view == settingsScrollView) onSettingsScrolled(scrollY);
+        });
+        frame.addView(scroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        settingsPageHost.addView(frame, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        applySettingsPageSpacing(page);
+        return page;
+    }
+
+    private static ScrollView settingsPageScroll(View page) {
+        return page == null ? null : (ScrollView) page.getParent();
+    }
+
+    private static ViewGroup settingsPageFrame(View page) {
+        return page == null ? null : (ViewGroup) page.getParent().getParent();
+    }
+
+    private void applySettingsPageSpacing() {
+        applySettingsPageSpacing(settingsHomePage);
+        for (LinearLayout page : settingsMenuPages.values()) applySettingsPageSpacing(page);
+        if (settingsPreviewHost != null) spaceSettingsPreviewHost();
+    }
+
+    private void applySettingsPageSpacing(LinearLayout page) {
+        if (page == null) return;
+        page.setPadding(settingsPageMargin, dp(2), settingsPageMargin, dp(40) + settingsPageBottomInset);
+    }
+
+    /** The page behind a route, built the first time it is shown. */
+    private LinearLayout settingsPage(String route) {
+        if (SETTINGS_ROUTE_HOME.equals(route)) return settingsHomePage;
+        LinearLayout page = settingsMenuPages.get(route);
+        if (page != null || settingsPageHost == null) return page;
+        boolean embedded = IvLyricsBridge.isEmbedded(this);
+        switch (route == null ? "" : route) {
+            case SETTINGS_TAB_CURRENT_TRACK: buildCurrentTrackSettingsMenu(); break;
+            case SETTINGS_TAB_GENERAL: buildGeneralSettingsMenu(); break;
+            case SETTINGS_TAB_PROVIDERS: buildProvidersSettingsMenu(); break;
+            case SETTINGS_TAB_AI: buildAiSettingsMenu(); break;
+            case SETTINGS_TAB_APPEARANCE: buildAppearanceSettingsMenu(); break;
+            case SETTINGS_TAB_LYRICS: buildBehaviorSettingsMenu(); break;
+            case SETTINGS_TAB_PLAYER: buildPlayerSettingsMenu(); break;
+            case SETTINGS_TAB_VINYL: if (!embedded) buildVinylSettingsMenu(); break;
+            case SETTINGS_TAB_SYSTEM: buildSystemSettingsMenu(); break;
+            case SETTINGS_ROUTE_LYRICS_PROVIDER: buildLyricsProviderPage(); break;
+            case SETTINGS_ROUTE_AI_PROVIDER: buildAiProviderPage(); break;
+            default: return null;
+        }
+        settingsBuildingMenu = "";
+        settingsBuildingSection = "";
+        page = settingsMenuPages.get(route);
+        if (page != null) {
+            // Only the new page's own fields: another page may hold text that is still being typed.
+            if (SETTINGS_ROUTE_AI_PROVIDER.equals(route)) populateProviderFields();
+            if (SETTINGS_TAB_SYSTEM.equals(route)) populateSpotifyCredentialInputs(aiLyricsSettings.snapshot());
+            if (SETTINGS_TAB_PROVIDERS.equals(route)) populateLrclibEndpoint();
+            if (SETTINGS_TAB_AI.equals(route)) showAiReadiness();
+            updateSettingsControls();
+            applyUiDirection(settingsPageFrame(page));
+        }
+        return page;
+    }
+
+    /**
+     * Builds one page the listener has not opened yet, and the next one a moment later, for as long as the
+     * settings are open and nothing on them moves. Opening a page then only has to show it.
+     */
+    private void prebuildNextSettingsPage() {
+        handler.removeCallbacks(settingsPrebuild);
+        if (!isSettingsPanelVisible() || settingsPanelClosing) return;
+        long wait = SETTINGS_QUIET_MS - (SystemClock.uptimeMillis() - settingsTouchedAtMs);
+        if (wait > 0L) {
+            handler.postDelayed(settingsPrebuild, wait);
+            return;
+        }
+        for (String menuId : SETTINGS_MENUS) {
+            if (settingsMenuPages.containsKey(menuId)) continue;
+            LinearLayout page = settingsPage(menuId);
+            if (page == null) continue;
+            if (settingsPreviewHost == null) placeSettingsPreviewHost(menuId);
+            // Laid out once unseen, its text is ready too.
+            View frame = settingsPageFrame(page);
+            frame.setVisibility(View.INVISIBLE);
+            frame.postOnAnimation(() -> frame.post(() -> {
+                if (frame.getVisibility() == View.INVISIBLE) frame.setVisibility(View.GONE);
+            }));
+            handler.postDelayed(settingsPrebuild, 60L);
+            return;
+        }
+    }
+
+    /** A settings search looks through every page, so it needs all of them. */
+    private void ensureAllSettingsPages() {
+        for (String menuId : SETTINGS_MENUS) settingsPage(menuId);
+        settingsPage(SETTINGS_ROUTE_AI_PROVIDER);
+    }
+
     // ------------------------------------------------------------------ settings navigation
+
+    private SettingsKit newSettingsKit(SettingsPalette palette) {
+        return new SettingsKit(this, palette, currentUiLanguageTag());
+    }
 
     private SettingsPalette settingsPalette() {
         return SettingsPalette.forTheme(getSharedPreferences(SETTINGS_UI_PREFS, MODE_PRIVATE)
@@ -5982,7 +6010,7 @@ public class BaseLyricsActivity extends Activity implements
         SettingsKit kit = settingsKit;
         LinearLayout nav = kit.horizontal();
         nav.setMinimumHeight(dp(56));
-        nav.setPadding(dp(4), statusBarInsetPx() + dp(4), dp(8), dp(4));
+        nav.setPaddingRelative(dp(4), statusBarInsetPx() + dp(4), dp(8), dp(4));
         nav.setBackgroundColor(kit.p.bg);
         settingsNavBackButton = kit.iconButton("close", ui("button.close"), 22f);
         makeRemoteFocusable(settingsNavBackButton);
@@ -5990,7 +6018,7 @@ public class BaseLyricsActivity extends Activity implements
             if (SETTINGS_ROUTE_HOME.equals(settingsRoute)) {
                 showSettingsPanel(false);
             } else {
-                showSettingsRoute(SETTINGS_ROUTE_HOME, true);
+                showSettingsRoute(settingsParentRoute(settingsRoute), true);
             }
         });
         nav.addView(settingsNavBackButton, new LinearLayout.LayoutParams(dp(48), dp(48)));
@@ -6016,43 +6044,89 @@ public class BaseLyricsActivity extends Activity implements
         boolean home = SETTINGS_ROUTE_HOME.equals(settingsRoute);
         settingsNavTitle.setText(home ? ui("settings.title") : settingsTabLabel(settingsRoute));
         String backLabel = home ? ui("button.close") : ui("settings.back");
-        settingsNavBackButton.setImageDrawable(settingsKit.icon(home ? "close" : "arrowLeft", settingsKit.p.text, home ? 22f : 24f));
+        settingsNavBackButton.setImageDrawable(settingsKit.icon(home ? "close" : "arrowLeft", settingsKit.p.text, 24f));
         settingsNavBackButton.setContentDescription(backLabel);
+        // The theme belongs to the whole screen, so it is offered where the screen starts.
+        settingsThemeButton.setVisibility(home ? View.VISIBLE : View.INVISIBLE);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) settingsNavBackButton.setTooltipText(backLabel);
     }
 
-    /** Shows the home list or one menu; each keeps its own scroll position while settings stay open. */
+    /** Shows the home list or one page; each keeps its own scroll position while settings stay open. */
     private void showSettingsRoute(String route, boolean restoreScroll) {
-        if (settingsHomePage == null || settingsScrollView == null) return;
-        String next = SETTINGS_ROUTE_HOME.equals(route) || !settingsMenuPages.containsKey(route)
-                ? SETTINGS_ROUTE_HOME : route;
+        if (settingsHomePage == null || settingsPageHost == null) return;
+        LinearLayout page = settingsPage(route);
+        String next = page == null ? SETTINGS_ROUTE_HOME : route;
+        if (page == null) page = settingsHomePage;
         // A freshly rebuilt panel (theme or language change) has not been laid out yet:
         // its scroll offset of 0 must not replace the position remembered before the rebuild.
-        if (settingsScrollView.isLaidOut()
-                && (settingsHomePage.getVisibility() == View.VISIBLE || settingsMenuPages.containsKey(settingsRoute))) {
-            rememberSettingsScroll();
-        }
+        if (settingsScrollView != null && settingsScrollView.isLaidOut()) rememberSettingsScroll();
+        ViewGroup outgoing = settingsPageFrame(settingsScrollView == null ? null : settingsScrollView.getChildAt(0));
+        ViewGroup incoming = settingsPageFrame(page);
         boolean changed = !next.equals(settingsRoute);
+        String previous = settingsRoute;
+        boolean forward = settingsRouteDepth(next) >= settingsRouteDepth(settingsRoute);
         settingsRoute = next;
-        if (!SETTINGS_ROUTE_HOME.equals(next)) activeSettingsTab = next;
-        settingsHomePage.setVisibility(SETTINGS_ROUTE_HOME.equals(next) ? View.VISIBLE : View.GONE);
-        for (Map.Entry<String, LinearLayout> entry : settingsMenuPages.entrySet()) {
-            entry.getValue().setVisibility(entry.getKey().equals(next) ? View.VISIBLE : View.GONE);
-        }
+        settingsScrollView = settingsPageScroll(page);
         updateCurrentTrackSettingsMenu();
         if (SETTINGS_TAB_CURRENT_TRACK.equals(next)) updateLyricsLanguageSettingsUi();
+        if (SETTINGS_ROUTE_HOME.equals(next)) updateSettingsHomeSummaries();
+        if (SETTINGS_ROUTE_AI_PROVIDER.equals(previous) && SETTINGS_TAB_AI.equals(next)) {
+            // A key or an account may have been added on the page that is left.
+            updateProviderButtons();
+            showAiReadiness();
+        }
+        if (!SETTINGS_TAB_CURRENT_TRACK.equals(next)) settingsTrackOpener = SETTINGS_ROUTE_HOME;
         updateSettingsNavBar();
         placeSettingsPreviewHost();
+        for (int index = 0; index < settingsPageHost.getChildCount(); index++) {
+            View frame = settingsPageHost.getChildAt(index);
+            if (frame != outgoing && frame != incoming) {
+                SettingsMotion.settle(frame);
+                frame.setVisibility(View.GONE);
+            }
+        }
+        SettingsMotion.swapPages(outgoing, incoming, forward, settingsKit.p.bg);
+        if (changed && forward) settingsPageSettledAt = SystemClock.uptimeMillis() + SettingsMotion.PAGE_MS;
+        if (changed && !forward) focusSettingsOpener(previous);
         Integer remembered = settingsScrollMemory.get(next);
         int target = restoreScroll && remembered != null ? remembered : 0;
-        settingsScrollView.scrollTo(0, target);
-        settingsScrollView.post(() -> {
-            settingsScrollView.scrollTo(0, target);
-            onSettingsScrolled(settingsScrollView.getScrollY());
+        ScrollView scroll = settingsScrollView;
+        scroll.scrollTo(0, target);
+        onSettingsScrolled(scroll.getScrollY());
+        scroll.post(() -> {
+            if (scroll != settingsScrollView) return;
+            scroll.scrollTo(0, target);
+            onSettingsScrolled(scroll.getScrollY());
         });
         if (changed && SETTINGS_TAB_SYSTEM.equals(next) && usesLivePlayback()) {
             refreshCreatorPrivacy(false);
         }
+    }
+
+    private int settingsRouteDepth(String route) {
+        return SETTINGS_ROUTE_HOME.equals(route) ? 0 : 1 + settingsRouteDepth(settingsParentRoute(route));
+    }
+
+    /** Leaving a page puts keys and screen readers back on the row that opened it, not at the top. */
+    private void focusSettingsOpener(String left) {
+        View opener = SETTINGS_ROUTE_LYRICS_PROVIDER.equals(left)
+                ? lyricsProviderList == null ? null : lyricsProviderList.opener(settingsLyricsProviderId)
+                : SETTINGS_ROUTE_AI_PROVIDER.equals(left)
+                ? aiProviderList == null ? null : aiProviderList.opener(settingsAiProviderId)
+                : SETTINGS_TAB_AI.equals(settingsRoute) ? aiLanguageLink
+                : settingsHomeMenus == null ? null : settingsHomeMenus.findViewWithTag("menu:" + left);
+        if (opener == null) return;
+        opener.requestFocus();
+        // A screen reader cannot go to a row while its page is still transparent.
+        opener.postDelayed(() -> {
+            if (opener.isShown()) opener.sendAccessibilityEvent(android.view.accessibility.AccessibilityEvent.TYPE_VIEW_FOCUSED);
+        }, SettingsMotion.PAGE_MS);
+    }
+
+    private String settingsParentRoute(String route) {
+        if (SETTINGS_ROUTE_LYRICS_PROVIDER.equals(route)) return SETTINGS_TAB_PROVIDERS;
+        if (SETTINGS_ROUTE_AI_PROVIDER.equals(route)) return SETTINGS_TAB_AI;
+        return SETTINGS_TAB_CURRENT_TRACK.equals(route) ? settingsTrackOpener : SETTINGS_ROUTE_HOME;
     }
 
     private void rememberSettingsScroll() {
@@ -6073,6 +6147,7 @@ public class BaseLyricsActivity extends Activity implements
                 || SETTINGS_TAB_APPEARANCE.equals(tabId)
                 || SETTINGS_TAB_PLAYER.equals(tabId)
                 || SETTINGS_TAB_AI.equals(tabId)
+                || SETTINGS_TAB_VINYL.equals(tabId)
                 || SETTINGS_TAB_SYSTEM.equals(tabId)) {
             return tabId;
         }
@@ -6085,8 +6160,19 @@ public class BaseLyricsActivity extends Activity implements
         if (SETTINGS_TAB_LYRICS.equals(tabId)) return ui("tab.lyrics");
         if (SETTINGS_TAB_APPEARANCE.equals(tabId)) return ui("tab.appearance");
         if (SETTINGS_TAB_PLAYER.equals(tabId)) return ui("tab.player");
+        if (SETTINGS_TAB_VINYL.equals(tabId)) return ui("vinyl.mode");
         if (SETTINGS_TAB_AI.equals(tabId)) return ui("tab.ai");
         if (SETTINGS_TAB_SYSTEM.equals(tabId)) return ui("tab.system");
+        if (SETTINGS_ROUTE_LYRICS_PROVIDER.equals(tabId)) {
+            for (LyricsProviderSettings.Provider provider : LyricsProviderSettings.PROVIDERS) {
+                if (provider.id.equals(settingsLyricsProviderId)) return provider.label;
+            }
+            return ui("tab.providers");
+        }
+        if (SETTINGS_ROUTE_AI_PROVIDER.equals(tabId)) {
+            AiLyricsSettings.Provider provider = AiLyricsSettings.aiProviderById(settingsAiProviderId);
+            return provider == null ? ui("tab.ai") : provider.label;
+        }
         return ui("tab.general");
     }
 
@@ -6097,7 +6183,7 @@ public class BaseLyricsActivity extends Activity implements
     /** Back inside settings: a menu returns home, a search is cleared; false means close settings. */
     private boolean handleSettingsBack() {
         if (!SETTINGS_ROUTE_HOME.equals(settingsRoute)) {
-            showSettingsRoute(SETTINGS_ROUTE_HOME, true);
+            showSettingsRoute(settingsParentRoute(settingsRoute), true);
             return true;
         }
         if (settingsSearchInput != null && settingsSearchInput.length() > 0) {
@@ -6108,15 +6194,18 @@ public class BaseLyricsActivity extends Activity implements
     }
 
     private void onSettingsScrolled(int scrollY) {
+        settingsTouchedAtMs = SystemClock.uptimeMillis();
         if (settingsNavDivider != null) settingsNavDivider.setAlpha(scrollY > dp(2) ? 1f : 0f);
         if (settingsNavTitle != null) {
             LinearLayout page = SETTINGS_ROUTE_HOME.equals(settingsRoute) ? settingsHomePage : settingsMenuPages.get(settingsRoute);
             View largeTitle = page == null || page.getChildCount() == 0 ? null : page.getChildAt(0);
-            float target = largeTitle == null || scrollY > page.getTop() + largeTitle.getBottom() - dp(12) ? 1f : 0f;
+            float target = largeTitle != null && (largeTitle.getVisibility() == View.GONE
+                    || largeTitle.isLaidOut() && scrollY > largeTitle.getBottom() - dp(16)) ? 1f : 0f;
             if (settingsNavTitle.getTag() == null || (Float) settingsNavTitle.getTag() != target) {
                 settingsNavTitle.setTag(target);
                 settingsNavTitle.animate().cancel();
-                settingsNavTitle.animate().alpha(target).setDuration(120L).start();
+                settingsNavTitle.animate().alpha(target).translationY(target == 1f ? 0f : dp(6))
+                        .setDuration(SettingsMotion.STATE_MS).setInterpolator(SettingsMotion.EMPHASIZED).start();
             }
         }
         updateSettingsPreviewKind();
@@ -6165,9 +6254,10 @@ public class BaseLyricsActivity extends Activity implements
         if (visible) {
             rebuilt.setVisibility(View.VISIBLE);
             rebuilt.setAlpha(1f);
+            settingsTouchedAtMs = SystemClock.uptimeMillis();
+            prebuildNextSettingsPage();
         }
         rebuilt.requestApplyInsets();
-        showSettingsRoute(settingsRoute, true);
         applySettingsStatusBarAppearance();
     }
 
@@ -6192,20 +6282,8 @@ public class BaseLyricsActivity extends Activity implements
     }
 
     // ------------------------------------------------------------------ live preview
-
-    private LinearLayout buildSettingsPreviewHost() {
-        SettingsKit kit = settingsKit;
-        LinearLayout host = kit.vertical();
-        host.setPadding(dp(16), dp(6), dp(16), dp(10));
-        host.setBackgroundColor(kit.p.bg);
-        host.setVisibility(View.GONE);
-        settingsPreviewToggle = kit.picker(ui("settings.preview"));
-        settingsPreviewToggle.setTypeface(kit.semi);
-        settingsPreviewToggle.setBackground(kit.pressable(kit.rect(kit.p.surface, 8f, kit.p.line2, 1f), 8f));
-        makeRemoteFocusable(settingsPreviewToggle);
-        settingsPreviewToggle.setOnClickListener(view -> toggleSettingsPreview());
-        host.addView(settingsPreviewToggle, matchWrap());
-        settingsPreviewView = new SettingsPreviewView(this, new SettingsPreviewView.Source() {
+    private SettingsPreviewView newSettingsPreview(int kind) {
+        SettingsPreviewView preview = new SettingsPreviewView(this, new SettingsPreviewView.Source() {
             @Override public AiLyricsSettings.Snapshot snapshot() {
                 return aiLyricsSettings == null ? null : aiLyricsSettings.snapshot();
             }
@@ -6222,66 +6300,104 @@ public class BaseLyricsActivity extends Activity implements
                 return IvLyricsBridge.isEmbedded(BaseLyricsActivity.this);
             }
         });
-        host.addView(settingsPreviewView, topMargin(matchWrap(), dp(8)));
+        preview.setKind(kind);
+        return preview;
+    }
+
+    /** The pinned preview of a page that changes how the player looks; it folds into one row. */
+    private FrameLayout buildSettingsPreviewHost() {
+        SettingsKit kit = settingsKit;
+        FrameLayout host = new FrameLayout(this);
+        settingsPreviewView = newSettingsPreview(SettingsPreviewView.LYRICS);
+        host.addView(settingsPreviewView, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        settingsPreviewToggle = kit.iconButton("up", ui("settings.preview"), 20f);
+        settingsPreviewToggle.setImageDrawable(kit.icon("up", 0xFFFFFFFF, 20f));
+        settingsPreviewToggle.setBackground(new android.graphics.drawable.InsetDrawable(
+                kit.pressable(kit.rect(0x59000000, 16f), 16f), dp(8)));
+        makeRemoteFocusable(settingsPreviewToggle);
+        settingsPreviewToggle.setOnClickListener(view -> toggleSettingsPreview());
+        SettingsKit.buttonRole(settingsPreviewToggle, () -> true);
+        FrameLayout.LayoutParams toggleParams = new FrameLayout.LayoutParams(dp(48), dp(48), Gravity.BOTTOM | Gravity.RIGHT);
+        toggleParams.setMargins(dp(4), dp(4), dp(4), dp(4));
+        host.addView(settingsPreviewToggle, toggleParams);
+        settingsPreviewClosed = kit.picker(ui("settings.preview"));
+        settingsPreviewClosed.setBackground(kit.pressable(kit.rect(kit.p.surface, 22f), 22f));
+        settingsPreviewClosed.setPaddingRelative(dp(20), dp(13), dp(18), dp(13));
+        makeRemoteFocusable(settingsPreviewClosed);
+        settingsPreviewClosed.setOnClickListener(view -> toggleSettingsPreview());
+        SettingsKit.buttonRole(settingsPreviewClosed, () -> false);
+        host.addView(settingsPreviewClosed, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         return host;
     }
 
+    private void spaceSettingsPreviewHost() {
+        boolean inline = settingsPreviewHost.getParent() instanceof View
+                && ((View) settingsPreviewHost.getParent()).getParent() instanceof ScrollView;
+        settingsPreviewHost.setPadding(inline ? 0 : settingsPageMargin, dp(4), inline ? 0 : settingsPageMargin, dp(12));
+    }
+
     private int settingsMenuPreviewKind(String menuId) {
-        if (SETTINGS_TAB_APPEARANCE.equals(menuId)) return SettingsPreviewView.LYRICS;
-        if (SETTINGS_TAB_AI.equals(menuId)) return SettingsPreviewView.ANNOTATION;
-        if (SETTINGS_TAB_PLAYER.equals(menuId) && !IvLyricsBridge.isEmbedded(this)) return SettingsPreviewView.PIP;
-        return -1;
+        return SETTINGS_TAB_APPEARANCE.equals(menuId) ? SettingsPreviewView.LYRICS
+                : SETTINGS_TAB_VINYL.equals(menuId) ? SettingsPreviewView.VINYL : -1;
     }
 
     private boolean settingsPreviewOpen(String menuId) {
         return getSharedPreferences(SETTINGS_UI_PREFS, MODE_PRIVATE)
-                .getBoolean(KEY_SETTINGS_PREVIEW_PREFIX + menuId, SETTINGS_TAB_APPEARANCE.equals(menuId));
+                .getBoolean(KEY_SETTINGS_PREVIEW_PREFIX + menuId, true);
     }
 
     private void toggleSettingsPreview() {
         boolean open = !settingsPreviewOpen(settingsRoute);
         getSharedPreferences(SETTINGS_UI_PREFS, MODE_PRIVATE).edit()
                 .putBoolean(KEY_SETTINGS_PREVIEW_PREFIX + settingsRoute, open).apply();
-        updateSettingsPreviewHost();
+        SettingsMotion.layoutChange(settingsPageFrame(settingsMenuPages.get(settingsRoute)));
+        updateSettingsPreviewHost(settingsRoute);
+        // The button that was pressed is gone; keys and screen readers go on at the one that undoes it.
+        View undo = open ? settingsPreviewToggle : settingsPreviewClosed;
+        undo.requestFocus();
+        undo.sendAccessibilityEvent(android.view.accessibility.AccessibilityEvent.TYPE_VIEW_FOCUSED);
     }
 
-    /** Pins the preview under the navigation bar, or keeps it at the top of the page in a short window. */
+    /** Pins the preview above the page's scroll area, or keeps it at the top of the page in a short window. */
     private void placeSettingsPreviewHost() {
-        if (settingsPreviewHost == null || settingsShell == null || settingsKit == null) return;
-        LinearLayout page = settingsMenuPages.get(settingsRoute);
-        boolean wanted = page != null && settingsMenuPreviewKind(settingsRoute) >= 0;
-        ViewGroup target = wanted && settingsPreviewInline ? page : settingsShell;
-        if (settingsPreviewHost.getParent() != target) {
-            if (settingsPreviewHost.getParent() instanceof ViewGroup) {
-                ((ViewGroup) settingsPreviewHost.getParent()).removeView(settingsPreviewHost);
-            }
-            int index = target == settingsShell ? 2 : 1;
-            target.addView(settingsPreviewHost, Math.min(index, target.getChildCount()), matchWrap());
-        }
-        boolean inline = target != settingsShell;
-        settingsPreviewHost.setPadding(inline ? 0 : dp(16), dp(6), inline ? 0 : dp(16), dp(10));
-        settingsPreviewHost.setBackgroundColor(inline ? Color.TRANSPARENT : settingsKit.p.bg);
-        updateSettingsPreviewHost();
+        placeSettingsPreviewHost(settingsRoute);
     }
 
-    private void updateSettingsPreviewHost() {
+    private void placeSettingsPreviewHost(String route) {
+        LinearLayout page = settingsMenuPages.get(route);
+        if (page == null || settingsKit == null || settingsMenuPreviewKind(route) < 0) return;
+        if (settingsPreviewHost == null) settingsPreviewHost = buildSettingsPreviewHost();
+        ViewGroup target = settingsPreviewInline ? page : settingsPageFrame(page);
+        if (settingsPreviewHost.getParent() != target) {
+            detachFromParent(settingsPreviewHost);
+            target.addView(settingsPreviewHost, settingsPreviewInline ? 1 : 0, matchWrap());
+        }
+        // A pinned preview takes the place of the large title, which the bar shows instead.
+        page.getChildAt(0).setVisibility(settingsPreviewInline ? View.VISIBLE : View.GONE);
+        spaceSettingsPreviewHost();
+        updateSettingsPreviewHost(route);
+    }
+
+    private void updateSettingsPreviewHost(String route) {
         if (settingsPreviewHost == null || settingsKit == null) return;
-        boolean visible = settingsMenuPages.containsKey(settingsRoute) && settingsMenuPreviewKind(settingsRoute) >= 0;
-        settingsPreviewHost.setVisibility(visible ? View.VISIBLE : View.GONE);
-        if (!visible) return;
-        boolean open = settingsPreviewOpen(settingsRoute);
+        boolean open = settingsPreviewOpen(route);
         settingsPreviewView.setVisibility(open ? View.VISIBLE : View.GONE);
-        settingsPreviewToggle.setCompoundDrawablesRelativeWithIntrinsicBounds(null, null,
-                settingsKit.icon(open ? "up" : "down", settingsKit.p.text3, 18f), null);
+        settingsPreviewToggle.setVisibility(open ? View.VISIBLE : View.GONE);
+        settingsPreviewClosed.setVisibility(open ? View.GONE : View.VISIBLE);
         updateSettingsPreviewKind();
         settingsPreviewView.invalidate();
     }
 
-    /** The preview follows the section in the middle of the screen (lyrics page, main screen, LP, PiP). */
+    /** The pinned preview follows the section in the middle of the screen (lyrics page or main screen). */
     private void updateSettingsPreviewKind() {
-        if (settingsPreviewView == null || settingsScrollView == null) return;
+        for (SettingsPreviewView preview : settingsSectionPreviews) {
+            preview.setVinylAnnotations(culturalAnnotationColumnChoice != null
+                    && "vinyl".equals(culturalAnnotationColumnChoice.selected));
+        }
         int kind = settingsMenuPreviewKind(settingsRoute);
-        if (kind < 0) return;
+        if (settingsPreviewView == null || settingsScrollView == null || kind < 0) return;
         int probe = settingsScrollView.getScrollY() + settingsScrollView.getHeight() / 2;
         for (SettingsSection section : settingsSections) {
             if (!section.menuId.equals(settingsRoute) || section.previewKind < 0
@@ -6295,14 +6411,13 @@ public class BaseLyricsActivity extends Activity implements
                     ? SettingsPreviewView.MAIN : SettingsPreviewView.LYRICS;
         }
         settingsPreviewView.setKind(kind);
-        settingsPreviewView.setVinylAnnotations(culturalAnnotationColumnChoice != null
-                && "vinyl".equals(culturalAnnotationColumnChoice.selected));
     }
 
-    /** Redraws the live preview after any settings change. */
+    /** Redraws the live previews after any settings change. */
     private void onSettingsControlChanged() {
-        if (settingsPreviewView != null && settingsPreviewView.getVisibility() == View.VISIBLE) {
-            settingsPreviewView.invalidate();
+        if (settingsPreviewView != null && settingsPreviewView.isShown()) settingsPreviewView.invalidate();
+        for (SettingsPreviewView preview : settingsSectionPreviews) {
+            if (preview.isShown()) preview.invalidate();
         }
     }
 
@@ -6320,24 +6435,23 @@ public class BaseLyricsActivity extends Activity implements
     }
 
     // ------------------------------------------------------------------ home and search
-
     private LinearLayout buildSettingsHomePage() {
         SettingsKit kit = settingsKit;
-        LinearLayout page = kit.vertical();
+        LinearLayout page = newSettingsPage();
         page.addView(kit.brandTitle(), matchWrap());
 
         LinearLayout searchBox = kit.horizontal();
-        searchBox.setBackground(kit.rect(kit.p.surface2, 10f, kit.p.line2, 1f));
-        searchBox.setPaddingRelative(dp(13), 0, dp(2), 0);
-        searchBox.setMinimumHeight(dp(48));
+        searchBox.setBackground(kit.rect(kit.p.surface, 26f));
+        searchBox.setPaddingRelative(dp(18), 0, dp(4), 0);
+        searchBox.setMinimumHeight(dp(52));
         ImageView searchIcon = new ImageView(this);
-        searchIcon.setImageDrawable(kit.icon("search", kit.p.text3, 19f));
+        searchIcon.setImageDrawable(kit.icon("search", kit.p.text3, 20f));
         searchIcon.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-        searchBox.addView(searchIcon, new LinearLayout.LayoutParams(dp(19), dp(19)));
+        searchBox.addView(searchIcon, new LinearLayout.LayoutParams(dp(20), dp(20)));
         settingsSearchInput = new EditText(this);
         settingsSearchInput.setBackground(null);
         settingsSearchInput.setHint(ui("settings.search"));
-        settingsSearchInput.setHintTextColor(kit.p.text4);
+        settingsSearchInput.setHintTextColor(kit.p.text3);
         settingsSearchInput.setTextColor(kit.p.text);
         settingsSearchInput.setTextSize(16f);
         settingsSearchInput.setTypeface(kit.regular);
@@ -6345,15 +6459,19 @@ public class BaseLyricsActivity extends Activity implements
         settingsSearchInput.setInputType(InputType.TYPE_CLASS_TEXT);
         settingsSearchInput.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH);
         settingsSearchInput.setTextAlignment(View.TEXT_ALIGNMENT_VIEW_START);
-        settingsSearchInput.setPaddingRelative(dp(10), dp(12), dp(6), dp(12));
-        settingsSearchInput.setMinHeight(dp(48));
-        settingsSearchInput.setMinimumHeight(dp(48));
+        settingsSearchInput.setPaddingRelative(dp(12), dp(12), dp(6), dp(12));
+        settingsSearchInput.setMinHeight(dp(52));
+        settingsSearchInput.setMinimumHeight(dp(52));
         settingsSearchInput.setMinWidth(dp(48));
         settingsSearchInput.setMinimumWidth(dp(48));
         settingsSearchInput.setText("");
         settingsSearchInput.setOnEditorActionListener((view, action, event) -> {
             hideSettingsKeyboard();
             return true;
+        });
+        settingsSearchInput.setOnFocusChangeListener((view, focused) -> {
+            // The keyboard is still on its way: build what the first letter will search.
+            if (focused) view.post(this::ensureAllSettingsPages);
         });
         settingsSearchInput.addTextChangedListener(new TextWatcher() {
             @Override public void beforeTextChanged(CharSequence value, int start, int count, int after) { }
@@ -6369,9 +6487,9 @@ public class BaseLyricsActivity extends Activity implements
             settingsSearchInput.setText("");
             settingsSearchInput.requestFocus();
         });
-        searchBox.addView(settingsSearchClearButton, new LinearLayout.LayoutParams(dp(44), dp(44)));
+        searchBox.addView(settingsSearchClearButton, new LinearLayout.LayoutParams(dp(48), dp(48)));
         LinearLayout.LayoutParams boxParams = matchWrap();
-        boxParams.bottomMargin = dp(20);
+        boxParams.bottomMargin = dp(16);
         page.addView(searchBox, boxParams);
 
         settingsSearchResults = kit.vertical();
@@ -6379,48 +6497,130 @@ public class BaseLyricsActivity extends Activity implements
         page.addView(settingsSearchResults, matchWrap());
         settingsHomeMenus = kit.vertical();
         page.addView(settingsHomeMenus, matchWrap());
+        buildSettingsHomeMenus();
         return page;
     }
 
+    /** The menus in four groups. The first row is the playing song itself, with its cover. */
     private void buildSettingsHomeMenus() {
         if (settingsHomeMenus == null) return;
         settingsHomeMenus.removeAllViews();
+        settingsHomeSummaries.clear();
         String[][] groups = {
-                {ui("tab.general"), SETTINGS_TAB_CURRENT_TRACK, SETTINGS_TAB_GENERAL},
-                {ui("settings.group_sources"), SETTINGS_TAB_PROVIDERS, SETTINGS_TAB_AI},
-                {ui("tab.display"), SETTINGS_TAB_APPEARANCE, SETTINGS_TAB_LYRICS, SETTINGS_TAB_PLAYER},
-                {ui("settings.group_manage"), SETTINGS_TAB_SYSTEM}
+                {SETTINGS_TAB_CURRENT_TRACK},
+                {SETTINGS_TAB_GENERAL, SETTINGS_TAB_PROVIDERS, SETTINGS_TAB_AI},
+                {SETTINGS_TAB_APPEARANCE, SETTINGS_TAB_LYRICS, SETTINGS_TAB_PLAYER, SETTINGS_TAB_VINYL},
+                {SETTINGS_TAB_SYSTEM}
         };
-        for (String[] group : groups) {
+        for (String[] menus : groups) {
             LinearLayout list = settingsKit.group();
-            for (int index = 1; index < group.length; index++) {
-                String menuId = group[index];
-                if (!settingsMenuPages.containsKey(menuId)) continue;
-                List<String> sections = settingsMenuSections.get(menuId);
-                String summary = sections == null ? "" : TextUtils.join(" · ", sections);
-                LinearLayout item = settingsKit.homeItem(settingsMenuIcon(menuId), settingsTabLabel(menuId), summary);
+            for (String menuId : menus) {
+                if (SETTINGS_TAB_VINYL.equals(menuId) && IvLyricsBridge.isEmbedded(this)) continue;
+                boolean track = SETTINGS_TAB_CURRENT_TRACK.equals(menuId);
+                ImageView lead;
+                if (track) {
+                    lead = settingsHomeArtwork = new ImageView(this);
+                    lead.setScaleType(ImageView.ScaleType.CENTER_CROP);
+                    lead.setClipToOutline(true);
+                } else {
+                    lead = settingsKit.homeIcon(settingsMenuIcon(menuId));
+                }
+                LinearLayout item = settingsKit.homeItem(lead, track ? 48f : 24f, settingsTabLabel(menuId), " ");
+                TextView summary = (TextView) ((ViewGroup) item.getChildAt(1)).getChildAt(1);
+                if (track) settingsHomeTrack = summary;
+                else settingsHomeSummaries.put(menuId, summary);
                 makeRemoteFocusable(item);
-                item.setContentDescription(settingsTabLabel(menuId) + ", " + summary);
+                item.setTag("menu:" + menuId);
                 item.setOnClickListener(view -> showSettingsRoute(menuId, true));
                 list.addView(item, matchWrap());
             }
-            if (list.getChildCount() == 0) continue;
-            settingsHomeMenus.addView(settingsKit.groupLabel(group[0]), matchWrap());
             LinearLayout.LayoutParams params = matchWrap();
-            params.bottomMargin = dp(20);
+            params.bottomMargin = dp(14);
             settingsHomeMenus.addView(list, params);
         }
         TextView footer = settingsKit.text(IvLyricsBridge.isEmbedded(this) ? "ivLyrics · LSPatch" : "ivLyrics · Android",
-                12f, settingsKit.p.text4, settingsKit.regular);
-        footer.setGravity(Gravity.CENTER);
+                12.5f, settingsKit.p.text3, settingsKit.regular);
         footer.setTextAlignment(View.TEXT_ALIGNMENT_CENTER);
-        settingsHomeMenus.addView(footer, topMargin(matchWrap(), dp(2)));
+        settingsHomeMenus.addView(footer, topMargin(matchWrap(), dp(6)));
+        updateSettingsHomeSummaries();
+    }
+
+    /** What each menu holds; the provider menus name the providers in use instead. */
+    private void updateSettingsHomeSummaries() {
+        if (settingsHomeMenus == null || settingsKit == null) return;
+        if (settingsHomeTrack != null) {
+            boolean playing = currentTrack != null && currentTrack.hasUsableMetadata();
+            settingsHomeTrack.setText(playing ? currentTrack.title + " · " + currentTrack.artist
+                    : ui("status.waiting_current_track"));
+        }
+        updateSettingsHomeArtwork();
+        for (Map.Entry<String, TextView> entry : settingsHomeSummaries.entrySet()) {
+            String summary = settingsMenuSummary(entry.getKey());
+            entry.getValue().setText(summary);
+            View item = (View) entry.getValue().getParent().getParent();
+            item.setContentDescription(settingsTabLabel(entry.getKey()) + ", " + summary);
+        }
+        if (settingsHomeTrack != null) {
+            ((View) settingsHomeTrack.getParent().getParent()).setContentDescription(
+                    settingsTabLabel(SETTINGS_TAB_CURRENT_TRACK) + ", " + settingsHomeTrack.getText());
+        }
+    }
+
+    private void updateSettingsHomeArtwork() {
+        if (settingsHomeArtwork == null || settingsKit == null) return;
+        Bitmap cover = currentArtworkBitmap != null && !currentArtworkBitmap.isRecycled() ? currentArtworkBitmap : null;
+        settingsHomeArtwork.setBackground(settingsKit.rect(settingsKit.p.surface2, 12f));
+        if (cover != null) {
+            settingsHomeArtwork.setPadding(0, 0, 0, 0);
+            settingsHomeArtwork.setImageBitmap(cover);
+        } else {
+            settingsHomeArtwork.setPadding(dp(12), dp(12), dp(12), dp(12));
+            settingsHomeArtwork.setImageDrawable(settingsKit.icon("menu.current_track", settingsKit.p.text3, 24f));
+        }
+    }
+
+    private String settingsMenuSummary(String menuId) {
+        List<String> parts = new ArrayList<>();
+        boolean embedded = IvLyricsBridge.isEmbedded(this);
+        if (SETTINGS_TAB_GENERAL.equals(menuId)) {
+            Collections.addAll(parts, ui("section.language"), ui("settings.section.lyrics_display"));
+        } else if (SETTINGS_TAB_PROVIDERS.equals(menuId)) {
+            if (lyricsProviderSettings != null) {
+                LyricsProviderSettings.Snapshot snapshot = lyricsProviderSettings.snapshot();
+                for (String providerId : snapshot.order) {
+                    LyricsProviderSettings.ProviderConfig config = snapshot.config(providerId);
+                    if (config != null && config.enabled) parts.add(config.provider.label);
+                }
+            }
+        } else if (SETTINGS_TAB_AI.equals(menuId)) {
+            if (aiLyricsSettings != null) {
+                AiLyricsSettings.Snapshot snapshot = aiLyricsSettings.snapshot();
+                for (String providerId : snapshot.aiProviderOrder) {
+                    AiLyricsSettings.Provider provider = AiLyricsSettings.aiProviderById(providerId);
+                    if (provider != null && snapshot.isAiProviderEnabled(providerId)) parts.add(provider.label);
+                }
+            }
+        } else if (SETTINGS_TAB_APPEARANCE.equals(menuId)) {
+            Collections.addAll(parts, ui("section.typography"), ui("section.background"), ui("section.speaker_colors"));
+        } else if (SETTINGS_TAB_LYRICS.equals(menuId)) {
+            Collections.addAll(parts, ui("settings.section.interlude"), ui("settings.section.karaoke"));
+        } else if (SETTINGS_TAB_PLAYER.equals(menuId)) {
+            if (embedded) Collections.addAll(parts, ui("setting.keep_screen_on"));
+            else Collections.addAll(parts, ui("settings.section.landscape"), ui("section.pip"));
+        } else if (SETTINGS_TAB_VINYL.equals(menuId)) {
+            Collections.addAll(parts, ui("vinyl.settings.record_size"), ui("vinyl.settings.tonearm_title"));
+        } else if (SETTINGS_TAB_SYSTEM.equals(menuId)) {
+            if (!DistributionChannel.isGooglePlay(this)) parts.add(ui("cloud_sync.section"));
+            if (!embedded) parts.add(ui("section.spotify_api"));
+            parts.add(ui("section.lyrics_cache"));
+        }
+        return parts.isEmpty() ? ui("label.off") : TextUtils.join(" · ", parts);
     }
 
     private void updateSettingsSearch() {
         if (settingsSearchResults == null || settingsKit == null) return;
         String raw = textOf(settingsSearchInput);
-        String query = raw.toLowerCase(Locale.ROOT);
+        String query = SettingsKit.searchable(raw);
         if (settingsSearchClearButton != null) settingsSearchClearButton.setVisibility(raw.isEmpty() ? View.GONE : View.VISIBLE);
         settingsSearchResults.removeAllViews();
         if (query.isEmpty()) {
@@ -6430,16 +6630,17 @@ public class BaseLyricsActivity extends Activity implements
         }
         // The search box lives on the home page; typing elsewhere (remote, tests) shows the results there.
         if (!SETTINGS_ROUTE_HOME.equals(settingsRoute)) showSettingsRoute(SETTINGS_ROUTE_HOME, false);
+        ensureAllSettingsPages();
         if (settingsHomeMenus != null) settingsHomeMenus.setVisibility(View.GONE);
         List<SettingsSearchEntry> matches = new ArrayList<>();
         java.util.Set<String> seen = new java.util.HashSet<>();
         for (int pass = 0; pass < 2; pass++) {
             for (SettingsSearchEntry entry : settingsSearchEntries) {
                 if (entry.target.getVisibility() == View.GONE && !isSettingsConditionalTarget(entry.target)) continue;
-                boolean labelMatch = entry.label.toLowerCase(Locale.ROOT).contains(query);
-                boolean otherMatch = !labelMatch && (entry.description.toLowerCase(Locale.ROOT).contains(query)
-                        || entry.section.toLowerCase(Locale.ROOT).contains(query)
-                        || settingsTabLabel(entry.menuId).toLowerCase(Locale.ROOT).contains(query));
+                boolean labelMatch = SettingsKit.searchable(entry.label).contains(query);
+                boolean otherMatch = !labelMatch && (SettingsKit.searchable(entry.description).contains(query)
+                        || SettingsKit.searchable(entry.section).contains(query)
+                        || SettingsKit.searchable(settingsTabLabel(entry.menuId)).contains(query));
                 if (pass == 0 ? !labelMatch : !otherMatch) continue;
                 if (!seen.add(entry.menuId + "\n" + entry.label)) continue;
                 matches.add(entry);
@@ -6450,11 +6651,11 @@ public class BaseLyricsActivity extends Activity implements
             LinearLayout empty = kit.vertical();
             empty.setGravity(Gravity.CENTER_HORIZONTAL);
             empty.setPadding(dp(12), dp(28), dp(12), dp(28));
-            TextView title = kit.text(ui("settings.no_results"), 15.5f, kit.p.text, kit.semi);
+            TextView title = kit.text(ui("settings.no_results"), 16f, kit.p.text, kit.semi);
             title.setGravity(Gravity.CENTER);
             title.setTextAlignment(View.TEXT_ALIGNMENT_CENTER);
             empty.addView(title, matchWrap());
-            TextView hint = kit.text(ui("settings.no_results_hint"), 13f, kit.p.text3, kit.regular);
+            TextView hint = kit.text(ui("settings.no_results_hint"), 13.5f, kit.p.text3, kit.regular);
             hint.setGravity(Gravity.CENTER);
             hint.setTextAlignment(View.TEXT_ALIGNMENT_CENTER);
             empty.addView(hint, topMargin(matchWrap(), dp(6)));
@@ -6462,24 +6663,25 @@ public class BaseLyricsActivity extends Activity implements
             settingsSearchResults.setVisibility(View.VISIBLE);
             return;
         }
-        TextView count = kit.text(uiFormat("settings.result_count_format", matches.size()), 12.5f, kit.p.text3, kit.regular);
-        count.setPaddingRelative(dp(6), 0, dp(6), dp(8));
+        TextView count = kit.text(uiFormat("settings.result_count_format", matches.size()), 13.5f, kit.p.text3, kit.regular);
+        count.setPaddingRelative(dp(20), 0, dp(20), dp(12));
         count.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         settingsSearchResults.addView(count, matchWrap());
-        for (String menuId : settingsMenuPages.keySet()) {
+        for (String menuId : SETTINGS_MENUS) {
             LinearLayout list = null;
             for (SettingsSearchEntry entry : matches) {
                 if (!entry.menuId.equals(menuId)) continue;
                 if (list == null) {
-                    settingsSearchResults.addView(kit.groupLabel(settingsTabLabel(menuId)), topMargin(matchWrap(), dp(8)));
-                    list = kit.vertical();
+                    settingsSearchResults.addView(kit.groupLabel(settingsTabLabel(menuId)),
+                            topMargin(matchWrap(), settingsSearchResults.getChildCount() > 1 ? dp(20) : 0));
+                    list = kit.group();
                     settingsSearchResults.addView(list, matchWrap());
                 }
-                String subtitle = entry.section.isEmpty() || entry.section.equals(entry.label)
-                        ? settingsTabLabel(menuId) : settingsTabLabel(menuId) + " · " + entry.section;
-                LinearLayout result = kit.searchResult(settingsMenuIcon(menuId), kit.highlight(entry.label, raw), subtitle);
+                String subtitle = entry.section.equals(entry.label) ? "" : entry.section;
+                LinearLayout result = kit.searchResult(kit.highlight(entry.label, raw), subtitle);
                 makeRemoteFocusable(result);
-                result.setContentDescription(entry.label + ", " + subtitle);
+                result.setContentDescription(entry.label + ", " + settingsTabLabel(menuId)
+                        + (subtitle.isEmpty() ? "" : ", " + subtitle));
                 result.setOnClickListener(view -> revealSettingsEntry(entry));
                 list.addView(result, matchWrap());
             }
@@ -6541,11 +6743,11 @@ public class BaseLyricsActivity extends Activity implements
     }
 
     // ------------------------------------------------------------------ sections and rows
-
-    private void buildCurrentTrackSettingsMenu(LinearLayout content) {
-        LinearLayout page = settingsMenuPage(content, SETTINGS_TAB_CURRENT_TRACK);
+    private void buildCurrentTrackSettingsMenu() {
+        LinearLayout page = settingsMenuPage(SETTINGS_TAB_CURRENT_TRACK);
         currentTrackSettingsSummary = settingsKit.rowDescription("");
-        currentTrackSettingsSummary.setPaddingRelative(dp(4), 0, dp(4), dp(12));
+        currentTrackSettingsSummary.setTextSize(15f);
+        currentTrackSettingsSummary.setPaddingRelative(dp(20), 0, dp(20), dp(16));
         page.addView(currentTrackSettingsSummary, matchWrap());
         List<String> sections = settingsMenuSections.get(SETTINGS_TAB_CURRENT_TRACK);
         Collections.addAll(sections, ui("lyrics.tab.language"), ui("lyrics.tab.sync"),
@@ -6562,34 +6764,35 @@ public class BaseLyricsActivity extends Activity implements
         attachTrackPanelToSettings();
     }
 
-    /**
-     * Keeps one set of controls and callbacks: this menu holds the track panel, and the long-press
-     * popup borrows it from here. A rebuilt lyrics page brings a new panel, whose controls are the
-     * ones the page now updates; the panel it replaces is taken out.
-     */
+    /** Puts the panel into its settings page, unless the popup over the lyrics is showing it. */
     private void attachTrackPanelToSettings() {
         LinearLayout page = settingsMenuPages.get(SETTINGS_TAB_CURRENT_TRACK);
-        if (page == null || lyricsLanguageSettingsPanel == null) {
+        if (page == null || settingsKit == null || isLyricsMetaMenuPopupVisible()) {
             return;
         }
+        ensureTrackPanel(settingsKit);
         if (lyricsLanguageSettingsPanel.getParent() == page) {
-            if (trackPanelKit != settingsKit) styleTrackPanel(settingsKit);
             return;
         }
         if (settingsTrackPanel != null && settingsTrackPanel != lyricsLanguageSettingsPanel) {
             detachFromParent(settingsTrackPanel);
         }
         detachFromParent(lyricsLanguageSettingsPanel);
-        styleTrackPanel(settingsKit);
         page.addView(lyricsLanguageSettingsPanel, matchWrap());
         settingsTrackPanel = lyricsLanguageSettingsPanel;
         updateCurrentTrackSettingsMenu();
     }
 
     private void updateCurrentTrackSettingsMenu() {
-        if (currentTrackSettingsSummary == null) return;
+        if (settingsHomeTrack != null && SETTINGS_ROUTE_HOME.equals(settingsRoute) && isSettingsPanelVisible()) {
+            updateSettingsHomeSummaries();
+        }
         boolean hasTrack = currentTrack != null && currentTrack.hasUsableMetadata();
-        String summary = hasTrack ? currentTrack.title + "\n" + currentTrack.artist : ui("status.waiting_current_track");
+        if (aiLanguageLink != null) {
+            aiLanguageLink.setVisibility(hasTrack && !aiLyricsSettings.snapshot().enabled() ? View.VISIBLE : View.GONE);
+        }
+        if (currentTrackSettingsSummary == null) return;
+        String summary = hasTrack ? currentTrack.title + " · " + currentTrack.artist : ui("status.waiting_current_track");
         if (!TextUtils.equals(currentTrackSettingsSummary.getText(), summary)) currentTrackSettingsSummary.setText(summary);
         if (lyricsLanguageSettingsPanel != null
                 && lyricsLanguageSettingsPanel.getParent() == settingsMenuPages.get(SETTINGS_TAB_CURRENT_TRACK)) {
@@ -6598,11 +6801,9 @@ public class BaseLyricsActivity extends Activity implements
         }
     }
 
-    private LinearLayout settingsMenuPage(LinearLayout content, String menuId) {
-        LinearLayout page = settingsKit.vertical();
-        page.setVisibility(View.GONE);
+    private LinearLayout settingsMenuPage(String menuId) {
+        LinearLayout page = newSettingsPage();
         page.addView(settingsKit.largeTitle(settingsTabLabel(menuId)), matchWrap());
-        content.addView(page, matchWrap());
         settingsMenuPages.put(menuId, page);
         settingsMenuSections.put(menuId, new ArrayList<>());
         settingsBuildingMenu = menuId;
@@ -6611,12 +6812,34 @@ public class BaseLyricsActivity extends Activity implements
     }
 
     private LinearLayout settingsSection(LinearLayout page, String title, String subtitle, int previewKind) {
+        return settingsSection(page, title, subtitle, previewKind, false);
+    }
+
+    /**
+     * A titled block of a page. {@code explained} shows the subtitle; without it the text only helps the
+     * settings search. A section that changes a picture of the player shows that picture first, unless the
+     * page already pins one.
+     */
+    private LinearLayout settingsSection(LinearLayout page, String title, String subtitle, int previewKind, boolean explained) {
         LinearLayout section = settingsKit.vertical();
-        section.addView(settingsKit.sectionHeader(title, subtitle), matchWrap());
+        View header = settingsKit.sectionHeader(title, explained ? subtitle : null);
+        section.addView(header, matchWrap());
+        if (title.equals(settingsTabLabel(settingsBuildingMenu))) {
+            View heading = ((ViewGroup) header).getChildAt(0);
+            heading.setVisibility(View.GONE);
+            if (!explained) header.setVisibility(View.GONE);
+        }
         List<String> titles = settingsMenuSections.get(settingsBuildingMenu);
         LinearLayout.LayoutParams params = matchWrap();
-        params.topMargin = titles == null || titles.isEmpty() ? dp(6) : dp(26);
+        params.topMargin = titles == null || titles.isEmpty() ? dp(4) : dp(28);
         page.addView(section, params);
+        if (previewKind >= 0 && settingsMenuPreviewKind(settingsBuildingMenu) < 0) {
+            SettingsPreviewView preview = newSettingsPreview(previewKind);
+            settingsSectionPreviews.add(preview);
+            LinearLayout.LayoutParams previewParams = matchWrap();
+            previewParams.bottomMargin = dp(10);
+            section.addView(preview, previewParams);
+        }
         if (titles != null) titles.add(title);
         settingsBuildingSection = title;
         settingsSections.add(new SettingsSection(settingsBuildingMenu, section, previewKind));
@@ -6627,17 +6850,59 @@ public class BaseLyricsActivity extends Activity implements
     private LinearLayout settingsGroup(LinearLayout section) {
         LinearLayout group = settingsKit.group();
         LinearLayout.LayoutParams params = matchWrap();
-        params.topMargin = section.getChildCount() > 1 ? dp(10) : 0;
+        int last = section.getChildCount() - 1;
+        params.topMargin = last >= 0 && SettingsKit.GROUP_TAG.equals(section.getChildAt(last).getTag()) ? dp(10) : 0;
         section.addView(group, params);
         return group;
     }
 
-    private Switch settingsToggle(LinearLayout group, String title, String description) {
-        Switch toggle = settingsKit.toggle(title, description);
+    /** @param explained shows the description under the title; otherwise it only helps the settings search */
+    private Switch settingsToggle(LinearLayout group, String title, String description, boolean explained) {
+        Switch toggle = settingsKit.toggle(title, explained ? description : null);
         makeRemoteFocusable(toggle);
         group.addView(toggle, matchWrap());
         registerSetting(toggle, title, description, null);
         return toggle;
+    }
+
+    /** A setting whose choices open in a sheet, where its description has room. */
+    private SettingsKit.ValueRow settingsChoice(LinearLayout group, String label, String description, Runnable open) {
+        SettingsKit.ValueRow row = settingsKit.valueRow(label);
+        makeRemoteFocusable(row);
+        row.setOnClickListener(view -> open.run());
+        group.addView(row, matchWrap());
+        registerSetting(row, label, description, null);
+        return row;
+    }
+
+    /** A short set of options beside its label. */
+    private View settingsInlineChoice(LinearLayout group, String label, String description, SettingsKit.Choice choice) {
+        View row = settingsKit.inlineRow(label, null, choice.view);
+        focusableItems(choice);
+        group.addView(row, matchWrap());
+        registerSetting(row, label, description, null);
+        return row;
+    }
+
+    private LinearLayout settingsRangeRow(LinearLayout group, String label, String description, SettingsKit.Range range) {
+        LinearLayout row = settingsKit.rangeRow(label, null, range);
+        group.addView(row, matchWrap());
+        registerSetting(row, label, description, null);
+        return row;
+    }
+
+    private void showSettingsChoiceSheet(String title, String description, List<SettingsKit.Option> options,
+                                         String selected, SettingsSheet.ChoiceListener listener) {
+        SettingsSheet sheet = new SettingsSheet(this, settingsKit, title, description);
+        sheet.setChoices(options, selected, value -> {
+            listener.onChoice(value);
+            onSettingsControlChanged();
+        });
+        sheet.show();
+    }
+
+    private Switch settingsToggle(LinearLayout group, String title, String description) {
+        return settingsToggle(group, title, description, false);
     }
 
     private LinearLayout settingsStackRow(LinearLayout group, String label, String description, View control) {
@@ -6656,8 +6921,8 @@ public class BaseLyricsActivity extends Activity implements
         return action;
     }
 
-    private SettingsKit.Range settingsRange(int min, int max, int step, String unit, String label) {
-        SettingsKit.Range range = settingsKit.range(min, max, step, 1, unit, label);
+    private SettingsKit.Range settingsRange(int min, int max, int step, String unit, String label, int standard) {
+        SettingsKit.Range range = settingsKit.range(min, max, step, 1, unit, label, standard);
         makeRemoteFocusable(range.seekBar);
         return range;
     }
@@ -6683,10 +6948,10 @@ public class BaseLyricsActivity extends Activity implements
         parent.removeView(row);
         LinearLayout wrapper = settingsKit.vertical();
         wrapper.addView(row, matchWrap());
-        TextView note = settingsKit.text(uiFormat("settings.shown_when_format", controller), 12.5f,
+        TextView note = settingsKit.text(uiFormat("settings.shown_when_format", controller), 13.5f,
                 settingsKit.p.info, settingsKit.regular);
         note.setLineSpacing(dp(2), 1f);
-        note.setPaddingRelative(dp(16), 0, dp(16), dp(12));
+        note.setPaddingRelative(dp(20), 0, dp(20), dp(14));
         note.setVisibility(View.GONE);
         wrapper.addView(note, matchWrap());
         parent.addView(wrapper, index, matchWrap());
@@ -6695,6 +6960,7 @@ public class BaseLyricsActivity extends Activity implements
     }
 
     private void refreshSettingsVisibility() {
+        boolean announced = false;
         for (SettingsConditionalRow row : settingsConditionalRows) {
             boolean visible;
             try {
@@ -6703,7 +6969,13 @@ public class BaseLyricsActivity extends Activity implements
                 visible = true;
             }
             if (visible) row.revealed = false;
-            row.view.setVisibility(visible || row.revealed ? View.VISIBLE : View.GONE);
+            boolean shown = visible || row.revealed;
+            if (!announced && shown != (row.view.getVisibility() == View.VISIBLE)) {
+                // Everything that moves because of this moves together.
+                announced = true;
+                SettingsMotion.layoutChange(settingsMenuPages.get(settingsRoute));
+            }
+            row.view.setVisibility(shown ? View.VISIBLE : View.GONE);
             row.view.setAlpha(visible ? 1f : 0.7f);
             row.note.setVisibility(!visible && row.revealed ? View.VISIBLE : View.GONE);
         }
@@ -6733,87 +7005,49 @@ public class BaseLyricsActivity extends Activity implements
         return false;
     }
 
-    private static void setSubtreeEnabled(View view, boolean enabled) {
-        view.setEnabled(enabled);
-        if (view instanceof ViewGroup) {
-            ViewGroup group = (ViewGroup) view;
-            for (int index = 0; index < group.getChildCount(); index++) setSubtreeEnabled(group.getChildAt(index), enabled);
-        }
-    }
-
     private void confirmSettingsAction(String title, String message, Runnable action) {
-        new AlertDialog.Builder(this)
-                .setTitle(title)
-                .setMessage(message)
-                .setNegativeButton(android.R.string.cancel, null)
-                .setPositiveButton(title, (dialog, which) -> action.run())
-                .show();
+        SettingsSheet.confirm(this, settingsKit, title, message, ui("button.cancel"), true, action);
     }
 
     // ------------------------------------------------------------------ 일반 (general)
-
-    private void buildGeneralSettingsMenu(LinearLayout content) {
-        LinearLayout page = settingsMenuPage(content, SETTINGS_TAB_GENERAL);
+    private void buildGeneralSettingsMenu() {
+        LinearLayout page = settingsMenuPage(SETTINGS_TAB_GENERAL);
         LinearLayout section = settingsSection(page, ui("section.language"), ui("section.language_desc"), -1);
         LinearLayout group = settingsGroup(section);
-
-        uiLanguageSelectButton = settingsKit.picker("");
-        makeRemoteFocusable(uiLanguageSelectButton);
-        uiLanguageSelectButton.setOnClickListener(view -> showSettingsUiLanguagePopup(uiLanguageSelectButton));
-        settingsStackRow(group, ui("setting.ui_language"), ui("setting.ui_language_desc"), uiLanguageSelectButton);
-
-        outputLanguageSelectButton = settingsKit.picker("");
-        makeRemoteFocusable(outputLanguageSelectButton);
-        outputLanguageSelectButton.setOnClickListener(view -> showSettingsOutputLanguagePopup(outputLanguageSelectButton));
-        settingsStackRow(group, ui("setting.pronunciation_language"), ui("setting.pronunciation_language_desc"),
-                outputLanguageSelectButton);
-
-        List<SettingsKit.Option> notations = new ArrayList<>();
-        for (LanguageChoice choice : pronunciationNotationChoices()) {
-            notations.add(new SettingsKit.Option(choice.code, choice.label));
-        }
-        pronunciationNotationChoice = settingsKit.cards(notations, AiLyricsSettings.PRONUNCIATION_NOTATION_TRANSLATION, 2,
-                notation -> {
-                    if (aiLyricsSettings == null) return;
-                    aiLyricsSettings.setPronunciationNotation(notation);
-                    updatePronunciationNotationSelect(notation);
-                    requestAiLyrics(false);
-                    showSavedToast(ui("toast.settings_saved"));
-                });
-        focusableItems(pronunciationNotationChoice);
-        settingsStackRow(group, ui("setting.pronunciation_notation"), ui("setting.pronunciation_notation_desc"),
-                pronunciationNotationChoice.view);
+        uiLanguageSelectButton = settingsChoice(group, ui("setting.ui_language"), ui("setting.ui_language_desc"),
+                () -> showSettingsUiLanguagePopup(uiLanguageSelectButton));
+        outputLanguageSelectButton = settingsChoice(group, ui("setting.pronunciation_language"),
+                ui("setting.pronunciation_language_desc"), () -> showSettingsOutputLanguagePopup(outputLanguageSelectButton));
+        pronunciationNotationRow = settingsChoice(group, ui("setting.pronunciation_notation"),
+                ui("setting.pronunciation_notation_desc"), this::showPronunciationNotationSheet);
 
         section = settingsSection(page, ui("settings.section.lyrics_display"), null, -1);
         group = settingsGroup(section);
         if (!IvLyricsBridge.isEmbedded(this)) {
             SettingsKit.FlowLayout chips = settingsKit.flow(8f, 0f);
-            int[] items = {AiLyricsSettings.PREVIEW_ITEM_NONE, AiLyricsSettings.PREVIEW_ITEM_ORIGINAL,
+            int[] items = {AiLyricsSettings.PREVIEW_ITEM_ORIGINAL,
                     AiLyricsSettings.PREVIEW_ITEM_PRONUNCIATION, AiLyricsSettings.PREVIEW_ITEM_TRANSLATION};
-            String[] labels = {ui("preview.none"), ui("preview.original"), ui("preview.pronunciation"), ui("preview.translation")};
-            int[] colors = {0, settingsKit.p.layerOriginal, settingsKit.p.layerPhonetic, settingsKit.p.layerTranslation};
+            String[] labels = {ui("preview.original"), ui("preview.pronunciation"), ui("preview.translation")};
+            int[] colors = {settingsKit.p.layerOriginal, settingsKit.p.layerPhonetic, settingsKit.p.layerTranslation};
             for (int index = 0; index < items.length; index++) {
                 int item = items[index];
-                CheckBox chip = settingsKit.chip(labels[index], item == AiLyricsSettings.PREVIEW_ITEM_NONE
-                        ? settingsKit.icon("close", settingsKit.p.text3, 14f)
-                        : settingsKit.layerMark(colors[index], 9f));
+                CheckBox chip = settingsKit.chip(labels[index], settingsKit.layerMark(colors[index], 8f));
                 makeRemoteFocusable(chip);
                 chip.setTag(item);
                 chip.setOnCheckedChangeListener((buttonView, isChecked) -> {
                     if (suppressSettingsEvents || aiLyricsSettings == null) return;
-                    int current = aiLyricsSettings.snapshot().previewItems;
-                    int next = item == AiLyricsSettings.PREVIEW_ITEM_NONE
-                            ? AiLyricsSettings.PREVIEW_ITEM_NONE
-                            : AiLyricsSettings.normalizePreviewItems(current ^ item);
-                    aiLyricsSettings.setPreviewItems(next);
+                    // With every item off the main screen shows no lyrics.
+                    aiLyricsSettings.setPreviewItems(
+                            AiLyricsSettings.normalizePreviewItems(aiLyricsSettings.snapshot().previewItems ^ item));
                     rebuildPreviewModeButtons(aiLyricsSettings.snapshot().previewItems);
                     updateLyricPreview(currentTrack == null ? 0L : currentLyricsPlaybackPosition(currentTrack));
-                    showSavedToast(ui("toast.preview_saved"));
+                    onSettingsControlChanged();
                 });
                 previewItemChips.add(chip);
                 chips.addView(chip);
             }
-            settingsStackRow(group, ui("setting.main_preview"), ui("setting.main_preview_desc"), chips);
+            settingsStackRow(group, ui("setting.main_preview"), null, chips);
+            registerSetting(chips, ui("setting.main_preview"), ui("setting.main_preview_desc"), null);
         }
 
         metadataTranslationSwitch = settingsToggle(group, ui("setting.metadata_translation"),
@@ -6829,7 +7063,6 @@ public class BaseLyricsActivity extends Activity implements
             if (isChecked) {
                 requestMetadataTranslation(true);
             }
-            showSavedToast(isChecked ? ui("toast.metadata_translation_on") : ui("toast.metadata_translation_off"));
         });
 
         japaneseFuriganaSwitch = settingsToggle(group, ui("setting.japanese_furigana"), ui("setting.japanese_furigana_desc"));
@@ -6849,15 +7082,39 @@ public class BaseLyricsActivity extends Activity implements
                 );
                 updateLyricPreview(currentTrack == null ? 0L : currentLyricsPlaybackPosition(currentTrack));
             }
-            showSavedToast(isChecked ? ui("toast.furigana_on") : ui("toast.furigana_off"));
         });
+    }
+
+    private void showPronunciationNotationSheet() {
+        if (aiLyricsSettings == null) return;
+        List<SettingsKit.Option> options = new ArrayList<>();
+        for (LanguageChoice choice : pronunciationNotationChoices()) {
+            options.add(new SettingsKit.Option(choice.code, choice.label));
+        }
+        showSettingsChoiceSheet(ui("setting.pronunciation_notation"), ui("setting.pronunciation_notation_desc"), options,
+                AiLyricsSettings.normalizePronunciationNotation(aiLyricsSettings.snapshot().pronunciationNotation), notation -> {
+                    aiLyricsSettings.setPronunciationNotation(notation);
+                    updatePronunciationNotationSelect(notation);
+                    requestAiLyrics(false);
+                });
     }
 
     // ------------------------------------------------------------------ 가사 제공자 (lyrics providers)
 
-    private void buildProvidersSettingsMenu(LinearLayout content) {
-        LinearLayout page = settingsMenuPage(content, SETTINGS_TAB_PROVIDERS);
-        LinearLayout section = settingsSection(page, ui("settings.section.lookup"), ui("settings.section.lookup_desc"), -1);
+    private void buildProvidersSettingsMenu() {
+        LinearLayout page = settingsMenuPage(SETTINGS_TAB_PROVIDERS);
+        LinearLayout section = settingsSection(page, ui("section.lyrics_providers"), ui("section.lyrics_providers_desc"), -1, true);
+        lyricsProviderList = settingsProviderList(true, new SettingsProviderList.Listener() {
+            @Override public void onOpen(String id) { openLyricsProviderPage(id); }
+            @Override public void onToggle(String id, boolean enabled) { setLyricsProviderEnabledFromSettings(id, enabled); }
+            @Override public void onMove(int from, int to) { moveLyricsProviderInSettings(from, to); }
+        });
+        section.addView(lyricsProviderList.view, matchWrap());
+        for (LyricsProviderSettings.Provider provider : LyricsProviderSettings.PROVIDERS) {
+            registerSetting(lyricsProviderList.view, provider.label, "", null);
+        }
+
+        section = settingsSection(page, ui("settings.section.lookup"), ui("settings.section.lookup_desc"), -1);
         LinearLayout group = settingsGroup(section);
         preferLyricsTypeFirstSwitch = settingsToggle(group, ui("setting.lyrics_type_first"), ui("setting.lyrics_type_first_desc"));
         preferLyricsTypeFirstSwitch.setOnCheckedChangeListener((buttonView, isChecked) -> {
@@ -6876,11 +7133,13 @@ public class BaseLyricsActivity extends Activity implements
             lyricsProviderSettings.setPreferSyncDataProvider(isChecked);
             onLyricsProviderSettingsChanged(false);
         });
-        lyricsLookupChain = settingsKit.flow(6f, 8f);
-        lyricsLookupChain.setPaddingRelative(dp(16), dp(12), dp(16), dp(14));
-        lyricsLookupChain.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
+        lyricsLookupChain = settingsKit.rowDescription("");
+        lyricsLookupChain.setTextSize(14f);
+        lyricsLookupChain.setPaddingRelative(dp(20), dp(15), dp(20), dp(15));
         group.addView(lyricsLookupChain, matchWrap());
 
+        section = settingsSection(page, "LRCLIB", null, -1);
+        group = settingsGroup(section);
         lrclibPlaybackEndpointInput = settingsKit.field("https://lrclib.example/api", false, false);
         lrclibPlaybackEndpointInput.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI
                 | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
@@ -6918,54 +7177,59 @@ public class BaseLyricsActivity extends Activity implements
             saveLrclibPlaybackEndpoint();
             return false;
         });
-
-        section = settingsSection(page, ui("section.lyrics_providers"), ui("section.lyrics_providers_desc"), -1);
-        lyricsProviderSettingsContainer = settingsKit.vertical();
-        section.addView(lyricsProviderSettingsContainer, matchWrap());
-        for (LyricsProviderSettings.Provider provider : LyricsProviderSettings.PROVIDERS) {
-            registerSetting(lyricsProviderSettingsContainer, provider.label, "", null);
-        }
     }
 
     // ------------------------------------------------------------------ AI 제공자 (AI providers)
-
-    private void buildAiSettingsMenu(LinearLayout content) {
-        LinearLayout page = settingsMenuPage(content, SETTINGS_TAB_AI);
+    private void buildAiSettingsMenu() {
+        SettingsKit kit = settingsKit;
+        LinearLayout page = settingsMenuPage(SETTINGS_TAB_AI);
         LinearLayout section = settingsSection(page, ui("section.ai_lyrics"), ui("section.ai_lyrics_desc"), -1);
         LinearLayout group = settingsGroup(section);
-        aiSettingsStatusView = settingsKit.text("", 14f, settingsKit.p.text2, settingsKit.regular);
+        aiTranslationOwnerView = aiOwnerRow(group, ui("preview.translation"));
+        aiPronunciationOwnerView = aiOwnerRow(group, ui("preview.pronunciation"));
+        aiResearchRow = settingsChoice(group, researchKinds(), null, this::chooseResearchProvider);
+        aiSettingsStatusView = kit.text("", 14f, kit.p.text2, kit.regular);
         aiSettingsStatusView.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
-        group.addView(settingsKit.statusLine(aiSettingsStatusView), matchWrap());
+        group.addView(kit.statusLine(aiSettingsStatusView), matchWrap());
+        // Translation is switched on per language, on the page of the song.
+        aiLanguageLink = makeRemoteFocusable(kit.actionRow(
+                ui("tab.current_track") + " · " + ui("lyrics.tab.language"), null, SettingsKit.ACTION_NORMAL));
+        aiLanguageLink.setOnClickListener(view -> {
+            switchLyricsPopupTab(LYRICS_POPUP_TAB_LANGUAGE);
+            settingsTrackOpener = SETTINGS_TAB_AI;
+            showSettingsRoute(SETTINGS_TAB_CURRENT_TRACK, false);
+        });
+        group.addView(aiLanguageLink, matchWrap());
 
-        section = settingsSection(page, ui("section.provider"), ui("setting.ai_provider_order_desc"), -1);
-        providerSummaryView = null;
-        aiProviderOwnerLine = settingsKit.flow(8f, 8f);
-        LinearLayout.LayoutParams ownerParams = matchWrap();
-        ownerParams.bottomMargin = dp(10);
-        section.addView(aiProviderOwnerLine, ownerParams);
-        providerButtonsContainer = settingsKit.vertical();
-        section.addView(providerButtonsContainer, matchWrap());
+        section = settingsSection(page, ui("section.provider"), ui("setting.ai_provider_order_desc"), -1, true);
+        aiProviderList = settingsProviderList(true, new SettingsProviderList.Listener() {
+            @Override public void onOpen(String id) { openAiProviderPage(AiLyricsSettings.aiProviderById(id)); }
+            @Override public void onToggle(String id, boolean enabled) {
+                setAiProviderEnabledFromSettings(AiLyricsSettings.aiProviderById(id), enabled);
+            }
+            @Override public void onMove(int from, int to) { moveAiProviderInSettings(from, to); }
+        });
+        section.addView(aiProviderList.view, matchWrap());
         if (aiLyricsSettings != null) {
             for (String providerId : aiLyricsSettings.snapshot().aiProviderOrder) {
                 AiLyricsSettings.Provider provider = AiLyricsSettings.aiProviderById(providerId);
-                if (provider != null) registerSetting(providerButtonsContainer, provider.label, providerDescription(provider), null);
+                if (provider != null) registerSetting(aiProviderList.view, provider.label, providerDescription(provider), null);
             }
         }
 
-        section = settingsSection(page, ui("settings.section.connections"), ui("settings.section.connections_desc"), -1);
-        aiConnectionsContainer = settingsKit.vertical();
-        section.addView(aiConnectionsContainer, matchWrap());
-        buildProviderDetailsContainer();
-
         section = settingsSection(page, ui("setting.cultural_annotations"), null, SettingsPreviewView.ANNOTATION);
         group = settingsGroup(section);
-        culturalAnnotationsSwitch = settingsToggle(group, ui("setting.cultural_annotations"), ui("setting.cultural_annotations_desc"));
+        culturalAnnotationsSwitch = settingsKit.toggle(ui("setting.cultural_annotations"),
+                firstSentence(ui("setting.cultural_annotations_desc")));
+        makeRemoteFocusable(culturalAnnotationsSwitch);
+        group.addView(culturalAnnotationsSwitch, matchWrap());
+        registerSetting(culturalAnnotationsSwitch, ui("setting.cultural_annotations"), ui("setting.cultural_annotations_desc"), null);
         culturalAnnotationsSwitch.setOnCheckedChangeListener((buttonView, isChecked) -> {
             if (suppressSettingsEvents || aiLyricsSettings == null) {
                 return;
             }
             aiLyricsSettings.setCulturalAnnotationsEnabled(isChecked);
-            setCulturalAnnotationStyleEnabled(isChecked);
+            refreshSettingsVisibility();
             if (isChecked) {
                 requestCulturalAnnotations(false);
             } else {
@@ -6974,24 +7238,60 @@ public class BaseLyricsActivity extends Activity implements
                 setCulturalAnnotationsLoading(false);
                 applyCulturalAnnotationsToViews();
             }
-            showSavedToast(ui("setting.cultural_annotations"));
         });
-        group.addView(buildCulturalAnnotationStyleControl(), matchWrap());
+        View style = buildCulturalAnnotationStyleControl();
+        group.addView(style, matchWrap());
+        settingsConditional(style, () -> aiLyricsSettings == null || aiLyricsSettings.snapshot().culturalAnnotationsEnabled,
+                ui("setting.cultural_annotations"));
         buildProviderButtons();
     }
 
-    /** The selected provider's connection fields; the card that edits them hosts this container. */
+    /** The texts that one provider writes alone, without the order of the list. */
+    private String researchKinds() {
+        return ui("tmi.title") + " · " + ui("setting.cultural_annotations") + " · " + ui("motion.direction_ai");
+    }
+
+    private void chooseResearchProvider() {
+        AiLyricsSettings.Snapshot snapshot = aiLyricsSettings.snapshot();
+        List<SettingsKit.Option> options = new ArrayList<>();
+        for (AiLyricsSettings.Snapshot ready : snapshot.researchSnapshots()) {
+            options.add(new SettingsKit.Option(ready.provider.id, ready.provider.label, ready.model));
+        }
+        showSettingsChoiceSheet(researchKinds(), null, options, snapshot.forResearch().provider.id, id -> {
+            aiLyricsSettings.setProvider(id);
+            updateProviderButtons();
+        });
+    }
+
+    /** Which provider answers first: the kind of text at the start, the provider's name at the end. */
+    private TextView aiOwnerRow(LinearLayout group, String label) {
+        TextView value = settingsKit.text("", 15f, settingsKit.p.text2, settingsKit.regular);
+        value.setPaddingRelative(0, dp(8), dp(8), dp(8));
+        SettingsKit.AdaptiveRow row = settingsKit.inlineRow(label, null, value);
+        row.setMinimumHeight(dp(52));
+        group.addView(row, matchWrap());
+        return value;
+    }
+
+    /** The fields of the provider being edited; one set serves every provider that needs a key. */
     private void buildProviderDetailsContainer() {
         SettingsKit kit = settingsKit;
-        providerDetailsContainer = kit.dividedList();
+        providerDetailsContainer = kit.vertical();
 
-        pollinationsAuthGroup = kit.stackRow(ui("pollinations.account"), ui("pollinations.account_desc"),
-                buildPollinationsAuthControl());
-        providerDetailsContainer.addView(pollinationsAuthGroup, matchWrap());
+        LinearLayout account = kit.group();
+        pollinationsAuthGroup = account;
+        account.addView(kit.stackRow(ui("pollinations.account"), ui("pollinations.account_desc"),
+                buildPollinationsAuthControl()), matchWrap());
+        LinearLayout.LayoutParams accountParams = matchWrap();
+        accountParams.bottomMargin = dp(10);
+        providerDetailsContainer.addView(account, accountParams);
 
-        baseUrlInput = kit.field("", false, false);
-        providerBaseUrlGroup = kit.stackRow(ui("field.base_url"), ui("field.base_url_desc"), baseUrlInput);
-        providerDetailsContainer.addView(providerBaseUrlGroup, matchWrap());
+        LinearLayout fields = kit.group();
+        providerDetailsContainer.addView(fields, matchWrap());
+        apiKeysInput = kit.field("", true, true);
+        View apiKeyRow = kit.stackRow(ui("field.api_key"), ui("field.api_key_desc"),
+                kit.secretField(apiKeysInput, ui("settings.show_secret"), ui("settings.hide_secret")));
+        fields.addView(apiKeyRow, matchWrap());
 
         LinearLayout modelControls = kit.vertical();
         modelInput = kit.field("", false, false);
@@ -6999,41 +7299,30 @@ public class BaseLyricsActivity extends Activity implements
         aiModelPickerButton = kit.button(ui("button.choose_model"), SettingsKit.BUTTON_NORMAL, null);
         makeRemoteFocusable(aiModelPickerButton);
         aiModelPickerButton.setOnClickListener(view -> loadAiModels());
-        modelControls.addView(aiModelPickerButton, topMargin(SettingsKit.wrap(), dp(10)));
-        providerModelGroup = kit.stackRow(ui("field.model"), ui("field.model_desc"), modelControls);
-        providerDetailsContainer.addView(providerModelGroup, matchWrap());
+        modelControls.addView(aiModelPickerButton, topMargin(matchWrap(), dp(10)));
+        providerModelGroup = kit.stackRow(ui("field.model"), null, modelControls);
+        fields.addView(providerModelGroup, matchWrap());
 
-        apiKeysInput = kit.field("", true, true);
-        View apiKeyRow = kit.stackRow(ui("field.api_key"), ui("field.api_key_desc"),
-                kit.secretField(apiKeysInput, ui("settings.show_secret"), ui("settings.hide_secret")));
-        providerDetailsContainer.addView(apiKeyRow, matchWrap());
+        baseUrlInput = kit.field("", false, false);
+        baseUrlInput.setTextDirection(View.TEXT_DIRECTION_LTR);
+        providerBaseUrlGroup = kit.stackRow(ui("field.base_url"), null, baseUrlInput);
+        fields.addView(providerBaseUrlGroup, matchWrap());
 
-        openAIConnectionsContainer = kit.vertical();
-        openAIConnectionsContainer.setPaddingRelative(dp(16), dp(14), dp(16), dp(16));
-        providerDetailsContainer.addView(openAIConnectionsContainer, matchWrap());
-
-        LinearLayout advanced = kit.dividedList();
+        LinearLayout advanced = kit.group();
         maxTokensInput = new EditText(this);
         View maxTokensRow = kit.inlineRow(ui("field.max_tokens"), "",
                 kit.stepper(maxTokensInput, 256, 65536, 256, ui("field.max_tokens")));
         advanced.addView(maxTokensRow, matchWrap());
-        temperatureRange = kit.range(0, 200, 1, 100, "", ui("field.temperature"));
+        temperatureRange = kit.range(0, 200, 1, 100, "", ui("field.temperature"), 30);
         makeRemoteFocusable(temperatureRange.seekBar);
         temperatureInput = temperatureRange.input;
-        View temperatureRow = kit.stackRow(ui("field.temperature"), "", temperatureRange.view);
+        View temperatureRow = kit.rangeRow(ui("field.temperature"), null, temperatureRange);
         advanced.addView(temperatureRow, matchWrap());
         providerAdvancedGroup = advanced;
-        providerDetailsContainer.addView(advanced, matchWrap());
+        providerDetailsContainer.addView(advanced, topMargin(matchWrap(), dp(10)));
 
-        LinearLayout footer = kit.vertical();
-        TextView autosave = kit.text(ui("settings.ai_autosave"), 13f, kit.p.text3, kit.regular);
-        autosave.setLineSpacing(dp(3), 1f);
-        autosave.setPaddingRelative(dp(16), dp(12), dp(16), 0);
-        footer.addView(autosave, matchWrap());
-        SettingsKit.FlowLayout actions = kit.flow(8f, 8f);
-        actions.setPaddingRelative(dp(16), dp(12), dp(16), dp(16));
-        footer.addView(actions, matchWrap());
-        providerDetailsContainer.addView(footer, matchWrap());
+        openAIConnectionsContainer = kit.vertical();
+        providerDetailsContainer.addView(openAIConnectionsContainer, topMargin(matchWrap(), dp(28)));
 
         for (EditText field : new EditText[]{apiKeysInput, modelInput, baseUrlInput, maxTokensInput, temperatureInput}) {
             field.addTextChangedListener(new TextWatcher() {
@@ -7041,7 +7330,7 @@ public class BaseLyricsActivity extends Activity implements
                 @Override public void onTextChanged(CharSequence value, int start, int before, int count) { }
                 @Override public void afterTextChanged(Editable value) {
                     if (suppressSettingsEvents || aiLyricsSettings == null) return;
-                    AiLyricsSettings.Snapshot current = aiLyricsSettings.snapshot();
+                    AiLyricsSettings.Snapshot current = openProviderSnapshot();
                     aiLyricsSettings.setProviderProfile(current.provider.id, textOf(apiKeysInput), textOf(baseUrlInput),
                             textOf(modelInput), parseInt(textOf(maxTokensInput), current.maxTokens),
                             parseFloat(textOf(temperatureInput), current.temperature));
@@ -7049,31 +7338,20 @@ public class BaseLyricsActivity extends Activity implements
             });
         }
 
-        Button applyButton = kit.button(ui("tmi.regenerate"), SettingsKit.BUTTON_NORMAL, null);
-        makeRemoteFocusable(applyButton);
-        applyButton.setOnClickListener(view -> {
-            applyAiSettingsFromUi();
-            translatedTrackTitle = "";
-            translatedTrackArtist = "";
-            updateTrackMetadataTextViews(currentTrack);
-            requestMetadataTranslation(true);
-            requestAiLyrics(true);
-        });
-        actions.addView(applyButton);
-
-        Button keyButton = kit.button(ui("button.get_key"), SettingsKit.BUTTON_NORMAL, "external");
+        LinearLayout actions = kit.group();
+        providerDetailsContainer.addView(actions, topMargin(matchWrap(), dp(10)));
+        Button keyButton = kit.actionRow(ui("button.get_key"), null, SettingsKit.ACTION_LINK);
         makeRemoteFocusable(keyButton);
         keyButton.setOnClickListener(view -> {
-            AiLyricsSettings.Snapshot snapshot = aiLyricsSettings.snapshot();
-            startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(snapshot.provider.apiKeyUrl)));
+            startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(openProviderSnapshot().provider.apiKeyUrl)));
         });
-        actions.addView(keyButton);
+        actions.addView(keyButton, matchWrap());
 
-        Button connectionTestButton = kit.button(ui("pollinations.test"), SettingsKit.BUTTON_NORMAL, null);
+        Button connectionTestButton = kit.actionRow(ui("pollinations.test"), null, SettingsKit.ACTION_NORMAL);
         makeRemoteFocusable(connectionTestButton);
         connectionTestButton.setOnClickListener(view -> {
             applyAiSettingsFromUi(false);
-            AiLyricsSettings.Snapshot tested = aiLyricsSettings.snapshot();
+            AiLyricsSettings.Snapshot tested = openProviderSnapshot();
             if (!tested.hasApiKey() || (!tested.provider.translationOnly() && tested.model.trim().isEmpty())) {
                 showSavedToast(ui(!tested.hasApiKey() ? "status.ai_key_needed" : "status.ai_model_needed"));
                 return;
@@ -7084,7 +7362,7 @@ public class BaseLyricsActivity extends Activity implements
                 if (isFinishing() || isDestroyed()) return;
                 connectionTestButton.setEnabled(true);
                 connectionTestButton.setText(ui("pollinations.test"));
-                AiLyricsSettings.Snapshot current = aiLyricsSettings.snapshot();
+                AiLyricsSettings.Snapshot current = openProviderSnapshot();
                 if (!current.provider.id.equals(tested.provider.id)
                         || !textOf(apiKeysInput).equals(tested.apiKeys)
                         || !textOf(modelInput).equals(tested.model)
@@ -7094,7 +7372,19 @@ public class BaseLyricsActivity extends Activity implements
                         + (error == null ? "" : " · " + error));
             });
         });
-        actions.addView(connectionTestButton);
+        actions.addView(connectionTestButton, matchWrap());
+
+        Button applyButton = kit.actionRow(ui("tmi.regenerate"), ui("settings.ai_autosave"), SettingsKit.ACTION_NORMAL);
+        makeRemoteFocusable(applyButton);
+        applyButton.setOnClickListener(view -> {
+            applyAiSettingsFromUi();
+            translatedTrackTitle = "";
+            translatedTrackArtist = "";
+            updateTrackMetadataTextViews(currentTrack);
+            requestMetadataTranslation(true);
+            requestAiLyrics(true);
+        });
+        actions.addView(applyButton, matchWrap());
 
         Runnable reveal = this::revealSelectedAiConnection;
         registerSetting(pollinationsAuthGroup, ui("pollinations.account"), ui("pollinations.account_desc"), reveal);
@@ -7109,70 +7399,154 @@ public class BaseLyricsActivity extends Activity implements
         registerSetting(connectionTestButton, ui("pollinations.test"), "", reveal);
     }
 
-    private void revealSelectedAiConnection() {
-        if (aiLyricsSettings == null) return;
-        if (!providerDetailsExpanded) {
-            providerDetailsExpanded = true;
-            buildProviderButtons();
-        }
+    private void clearAiProviderDetails() {
+        if (localAiSettingsView != null) detachFromParent(localAiSettingsView);
+        // Rebuilt with the current palette the next time its page opens.
+        localAiSettingsView = null;
+        providerDetailsContainer = null;
+        providerBaseUrlGroup = providerModelGroup = providerAdvancedGroup = null;
+        pollinationsAuthGroup = null;
+        pollinationsAuthStatusView = pollinationsAuthCodeView = null;
+        pollinationsAuthConnectButton = pollinationsAuthOpenButton = pollinationsAuthTestButton = pollinationsAuthDisconnectButton = null;
+        apiKeysInput = modelInput = baseUrlInput = maxTokensInput = temperatureInput = null;
+        temperatureRange = null;
+        aiModelPickerButton = null;
+        openAIConnectionsContainer = null;
+        openAIConnectionList = null;
     }
 
-    /** Opens a provider's connection card from its row in the provider list, like the lab's provider rows. */
-    private void revealAiConnection(AiLyricsSettings.Provider provider) {
-        if (provider == null || provider.keyless || aiLyricsSettings == null) return;
-        if (provider.localModel) {
-            localAiDetailsExpanded = true;
-            buildProviderButtons();
-        } else if (!provider.id.equals(aiLyricsSettings.snapshot().provider.id)) {
-            applyAiSettingsFromUi(false);
-            providerDetailsExpanded = true;
-            aiLyricsSettings.setProvider(provider.id);
-            populateAiSettingsUi();
-            showSavedToast(ui("toast.provider_saved"));
-        } else if (!providerDetailsExpanded) {
-            providerDetailsExpanded = true;
-            buildProviderButtons();
-        }
-        if (aiConnectionsContainer != null) {
-            View card = aiConnectionsContainer.findViewWithTag("connection:" + provider.id);
-            if (card != null) settingsScrollView.post(() -> scrollSettingsTo(card, true));
-        }
+    private void buildAiProviderPage() {
+        settingsAiProviderBody = settingsKit.vertical();
+        settingsMenuPage(SETTINGS_ROUTE_AI_PROVIDER).addView(settingsAiProviderBody, matchWrap());
+        // The settings search files these fields under the AI menu.
+        settingsBuildingMenu = SETTINGS_TAB_AI;
+        settingsBuildingSection = ui("settings.section.connections");
+        buildProviderDetailsContainer();
+        renderAiProviderPage();
     }
 
-    private void toggleAiConnection(AiLyricsSettings.Provider provider) {
-        if (aiLyricsSettings == null) return;
-        if (provider.localModel) {
-            localAiDetailsExpanded = !localAiDetailsExpanded;
-            buildProviderButtons();
-            return;
-        }
-        if (provider.id.equals(aiLyricsSettings.snapshot().provider.id)) {
-            providerDetailsExpanded = !providerDetailsExpanded;
-            buildProviderButtons();
-            return;
-        }
+    /** The settings with the profile of the provider whose page is open; its fields belong to that one. */
+    private AiLyricsSettings.Snapshot openProviderSnapshot() {
+        AiLyricsSettings.Snapshot snapshot = aiLyricsSettings.snapshot();
+        AiLyricsSettings.Snapshot open = snapshot.forProvider(settingsAiProviderId);
+        return open == null ? snapshot : open;
+    }
+
+    private void openAiProviderPage(AiLyricsSettings.Provider provider) {
+        if (provider == null || aiLyricsSettings == null) return;
         applyAiSettingsFromUi(false);
-        providerDetailsExpanded = true;
-        aiLyricsSettings.setProvider(provider.id);
+        settingsAiProviderId = provider.id;
+        settingsPage(SETTINGS_ROUTE_AI_PROVIDER);
         populateAiSettingsUi();
-        showSavedToast(ui("toast.provider_saved"));
+        renderAiProviderPage();
+        showSettingsRoute(SETTINGS_ROUTE_AI_PROVIDER, false);
+    }
+
+    private void renderAiProviderPage() {
+        AiLyricsSettings.Provider provider = AiLyricsSettings.aiProviderById(settingsAiProviderId);
+        LinearLayout body = settingsAiProviderBody;
+        if (body == null || provider == null || aiLyricsSettings == null) return;
+        SettingsKit kit = settingsKit;
+        ((TextView) ((ViewGroup) body.getParent()).getChildAt(0)).setText(provider.label);
+        if (providerDetailsContainer != null) detachFromParent(providerDetailsContainer);
+        if (localAiSettingsView != null) detachFromParent(localAiSettingsView);
+        body.removeAllViews();
+        TextView description = kit.rowDescription(providerDescription(provider));
+        description.setPaddingRelative(dp(20), 0, dp(20), dp(16));
+        body.addView(description, matchWrap());
+        if (provider.localModel) {
+            // Translation runs on the phone itself, so the page says up front that it needs a high-end device.
+            LinearLayout.LayoutParams noteParams = matchWrap();
+            noteParams.bottomMargin = dp(12);
+            body.addView(kit.note(ui("local_ai.performance_note"), SettingsKit.TONE_WARN), noteParams);
+        }
+        LinearLayout use = kit.group();
+        Switch enabled = kit.toggle(ui("lyrics_provider.enabled"), null);
+        enabled.setContentDescription(uiFormat("setting.ai_provider_toggle_format", provider.label));
+        enabled.setChecked(aiLyricsSettings.snapshot().isAiProviderEnabled(provider.id));
+        makeRemoteFocusable(enabled);
+        enabled.setOnCheckedChangeListener((button, checked) -> {
+            setAiProviderEnabledFromSettings(provider, checked);
+            renderAiProviderOrder(use, provider);
+        });
+        use.addView(enabled, matchWrap());
+        renderAiProviderOrder(use, provider);
+        LinearLayout.LayoutParams useParams = matchWrap();
+        useParams.bottomMargin = dp(10);
+        body.addView(use, useParams);
+        if (provider.localModel) {
+            if (localAiSettingsView == null) localAiSettingsView = new LocalAiSettingsView(this, aiLyricsSettings, kit);
+            LinearLayout local = kit.group();
+            LinearLayout inset = kit.vertical();
+            inset.setPaddingRelative(dp(20), dp(18), dp(20), dp(20));
+            inset.addView(localAiSettingsView, matchWrap());
+            local.addView(inset, matchWrap());
+            body.addView(local, matchWrap());
+        } else if (!provider.keyless && providerDetailsContainer != null) {
+            body.addView(providerDetailsContainer, matchWrap());
+        }
+    }
+
+    /** Moving a provider without dragging, for keyboards, remotes and screen readers. */
+    private void renderAiProviderOrder(LinearLayout group, AiLyricsSettings.Provider provider) {
+        List<String> order = enabledAiProviders();
+        int place = order.indexOf(provider.id);
+        SettingsMotion.layoutChange(settingsMenuPages.get(settingsRoute));
+        while (group.getChildCount() > 1) group.removeViewAt(1);
+        if (place < 0 || order.size() < 2) return;
+        group.addView(settingsKit.inlineRow(providerPlace(place, order.size()), null,
+                providerOrderControls(place, order.size(), provider.label,
+                        () -> { moveAiProviderInSettings(place, place - 1); renderAiProviderOrder(group, provider); },
+                        () -> { moveAiProviderInSettings(place, place + 1); renderAiProviderOrder(group, provider); })), matchWrap());
+    }
+
+    private List<String> enabledAiProviders() {
+        List<String> enabled = new ArrayList<>();
+        if (aiLyricsSettings == null) return enabled;
+        AiLyricsSettings.Snapshot snapshot = aiLyricsSettings.snapshot();
+        for (String providerId : snapshot.aiProviderOrder) {
+            if (AiLyricsSettings.aiProviderById(providerId) != null && snapshot.isAiProviderEnabled(providerId)) enabled.add(providerId);
+        }
+        return enabled;
+    }
+
+    /** Places are counted among the providers in use; the ones that are off keep their stored order. */
+    private void moveAiProviderInSettings(int from, int to) {
+        List<String> enabled = enabledAiProviders();
+        if (from == to || from < 0 || to < 0 || from >= enabled.size() || to >= enabled.size()) return;
+        aiLyricsSettings.moveAiProvider(enabled.get(from), enabled.get(to), to > from);
+        buildProviderButtons();
+    }
+
+    private void setAiProviderEnabledFromSettings(AiLyricsSettings.Provider provider, boolean enabled) {
+        if (suppressSettingsEvents || aiLyricsSettings == null) return;
+        aiLyricsSettings.setAiProviderEnabled(provider.id, enabled);
+        buildProviderButtons();
+        requestAiLyrics(true);
+    }
+
+    private void revealSelectedAiConnection() {
+        if (aiLyricsSettings != null) openAiProviderPage(aiLyricsSettings.snapshot().provider);
     }
 
     // ------------------------------------------------------------------ 외관 (appearance)
-
+    /** Pictures of the three alignments; their names are read out instead of shown. */
     private List<SettingsKit.Option> alignmentOptions() {
         List<SettingsKit.Option> options = new ArrayList<>();
-        options.add(new SettingsKit.Option(AiLyricsSettings.LYRICS_ALIGN_LEFT, lyricsAlignmentLabel(AiLyricsSettings.LYRICS_ALIGN_LEFT))
-                .icon(settingsKit.icon("alignLeft", settingsKit.p.text3, 16f)));
-        options.add(new SettingsKit.Option(AiLyricsSettings.LYRICS_ALIGN_CENTER, lyricsAlignmentLabel(AiLyricsSettings.LYRICS_ALIGN_CENTER))
-                .icon(settingsKit.icon("alignCenter", settingsKit.p.text3, 16f)));
-        options.add(new SettingsKit.Option(AiLyricsSettings.LYRICS_ALIGN_RIGHT, lyricsAlignmentLabel(AiLyricsSettings.LYRICS_ALIGN_RIGHT))
-                .icon(settingsKit.icon("alignRight", settingsKit.p.text3, 16f)));
+        String[][] alignments = {
+                {AiLyricsSettings.LYRICS_ALIGN_LEFT, "alignLeft"},
+                {AiLyricsSettings.LYRICS_ALIGN_CENTER, "alignCenter"},
+                {AiLyricsSettings.LYRICS_ALIGN_RIGHT, "alignRight"}
+        };
+        for (String[] alignment : alignments) {
+            options.add(new SettingsKit.Option(alignment[0], "", lyricsAlignmentLabel(alignment[0]))
+                    .icon(settingsKit.icon(alignment[1], settingsKit.p.text3, 20f)));
+        }
         return options;
     }
 
-    private void buildAppearanceSettingsMenu(LinearLayout content) {
-        LinearLayout page = settingsMenuPage(content, SETTINGS_TAB_APPEARANCE);
+    private void buildAppearanceSettingsMenu() {
+        LinearLayout page = settingsMenuPage(SETTINGS_TAB_APPEARANCE);
         boolean embedded = IvLyricsBridge.isEmbedded(this);
 
         LinearLayout section = settingsSection(page, ui("settings.section.layout"), null, SettingsPreviewView.LYRICS);
@@ -7183,10 +7557,128 @@ public class BaseLyricsActivity extends Activity implements
             AiLyricsSettings.Snapshot snapshot = aiLyricsSettings.snapshot();
             rebuildLyricsAlignmentButtons(snapshot.lyricsTextAlignment);
             applyLyricsTextAlignmentSetting(snapshot);
-            showSavedToast(ui("toast.lyrics_alignment_saved"));
         });
-        focusableItems(lyricsAlignmentChoice);
-        settingsStackRow(group, ui("setting.lyrics_alignment"), ui("setting.lyrics_alignment_desc"), lyricsAlignmentChoice.view);
+        settingsInlineChoice(group, ui("setting.lyrics_alignment"), ui("setting.lyrics_alignment_desc"), lyricsAlignmentChoice);
+
+        section = settingsSection(page, ui("section.background"), ui("section.background_desc"), SettingsPreviewView.LYRICS);
+        group = settingsGroup(section);
+        List<SettingsKit.Option> modes = new ArrayList<>();
+        int solidColor = parseColor(aiLyricsSettings == null ? "#1e3a8a" : aiLyricsSettings.snapshot().background.solidColor,
+                Color.rgb(30, 58, 138));
+        backgroundSolidModeVisual = null;
+        for (AiLyricsSettings.BackgroundMode mode : AiLyricsSettings.BACKGROUND_MODES) {
+            View visual = settingsKit.modeVisual(backgroundModeVisual(mode.id), solidColor);
+            if (AiLyricsSettings.BACKGROUND_MODE_SOLID.equals(mode.id)) backgroundSolidModeVisual = visual;
+            modes.add(new SettingsKit.Option(mode.id, backgroundModeLabel(mode.id), backgroundModeDescription(mode.id)).visual(visual));
+        }
+        backgroundModeChoice = settingsKit.tiles(modes, AiLyricsSettings.BACKGROUND_MODE_GRADIENT, 4, modeId -> {
+            if (aiLyricsSettings == null) return;
+            aiLyricsSettings.setBackgroundMode(modeId);
+            AiLyricsSettings.Snapshot snapshot = aiLyricsSettings.snapshot();
+            updateBackgroundSettingsUi(snapshot, true);
+            applyBackgroundSettings(snapshot);
+        });
+        focusableItems(backgroundModeChoice);
+        LinearLayout modeRow = settingsKit.vertical();
+        modeRow.setPaddingRelative(dp(12), dp(12), dp(12), dp(8));
+        modeRow.addView(backgroundModeChoice.view, matchWrap());
+        group.addView(modeRow, matchWrap());
+        registerSetting(modeRow, ui("setting.background_mode"), ui("setting.background_mode_desc"), null);
+        for (SettingsKit.Option mode : modes) registerSetting(modeRow, mode.label, mode.description, null);
+
+        String backgroundLabel = ui("setting.background_mode");
+        videoFallbackChoice = settingsKit.segmented(fallbackOptions(), AiLyricsSettings.BACKGROUND_MODE_GRADIENT,
+                value -> applyAppearanceChoice(AppearanceOptions.FALLBACK, value));
+        focusableItems(videoFallbackChoice);
+        settingsConditional(settingsStackRow(group, ui("appearance.fallback"), null, videoFallbackChoice.view),
+                this::isGlobalVideoBackground, backgroundLabel);
+        List<SettingsKit.Option> aspects = new ArrayList<>();
+        aspects.add(new SettingsKit.Option("fit", ui("appearance.video_fit")));
+        aspects.add(new SettingsKit.Option("fill", ui("appearance.video_fill")));
+        aspects.add(new SettingsKit.Option("stretch", ui("appearance.video_stretch")));
+        videoAspectChoice = settingsKit.segmented(aspects, "fill",
+                value -> applyAppearanceChoice(AppearanceOptions.VIDEO_ASPECT, value));
+        focusableItems(videoAspectChoice);
+        settingsConditional(settingsStackRow(group, ui("appearance.video_aspect"), null, videoAspectChoice.view),
+                this::isGlobalVideoBackground, backgroundLabel);
+        videoEdgeToEdgeSwitch = settingsToggle(group, ui("appearance.video_edges"), null);
+        videoEdgeToEdgeSwitch.setOnCheckedChangeListener((button, value) ->
+                applyAppearanceToggle(AppearanceOptions.VIDEO_EDGES, value));
+        settingsConditional(videoEdgeToEdgeSwitch, this::isGlobalVideoBackground, backgroundLabel);
+        SettingsKit.Range videoScale = settingsRange(100, 180, 1, "%", ui("setting.video_scale"), 100);
+        backgroundVideoScaleSeekBar = videoScale.seekBar;
+        videoScale.listener = (value, commit) -> {
+            if (!commit || suppressSettingsEvents || aiLyricsSettings == null) {
+                return;
+            }
+            aiLyricsSettings.setBackgroundVideoScale(value);
+            AiLyricsSettings.Snapshot snapshot = aiLyricsSettings.snapshot();
+            updateBackgroundSettingsUi(snapshot, false);
+            applyBackgroundSettings(snapshot);
+        };
+        backgroundVideoScaleGroup = settingsConditional(
+                settingsRangeRow(group, ui("setting.video_scale"), ui("setting.video_scale_desc"), videoScale),
+                this::isGlobalVideoBackground, backgroundLabel);
+        View solidColorRow = settingsKit.inlineRow(ui("field.solid_color"), null, buildBackgroundSolidColorControl());
+        group.addView(solidColorRow, matchWrap());
+        registerSetting(solidColorRow, ui("field.solid_color"), ui("field.solid_color_desc"), null);
+        backgroundSolidColorGroup = settingsConditional(solidColorRow, this::isGlobalSolidBackground, backgroundLabel);
+
+        SettingsKit.Range brightness = settingsRange(0, 100, 1, "%", ui("setting.brightness"), 30);
+        backgroundBrightnessSeekBar = brightness.seekBar;
+        brightness.listener = (value, commit) -> {
+            if (!commit || suppressSettingsEvents || aiLyricsSettings == null) {
+                return;
+            }
+            aiLyricsSettings.setBackgroundBrightness(value);
+            AiLyricsSettings.Snapshot snapshot = aiLyricsSettings.snapshot();
+            updateBackgroundSettingsUi(snapshot, false);
+            applyBackgroundSettings(snapshot);
+        };
+        settingsRangeRow(group, ui("setting.brightness"), ui("setting.brightness_desc"), brightness);
+        SettingsKit.Range blur = settingsRange(0, 100, 1, "%", ui("setting.blur"), 20);
+        backgroundBlurSeekBar = blur.seekBar;
+        blur.listener = (value, commit) -> {
+            if (!commit || suppressSettingsEvents || aiLyricsSettings == null) {
+                return;
+            }
+            aiLyricsSettings.setBackgroundBlur(value);
+            AiLyricsSettings.Snapshot snapshot = aiLyricsSettings.snapshot();
+            updateBackgroundSettingsUi(snapshot, false);
+            applyBackgroundSettings(snapshot);
+        };
+        settingsRangeRow(group, ui("setting.blur"), ui("setting.blur_desc"), blur);
+        backgroundNoiseSwitch = settingsToggle(group, ui("setting.noise"), ui("setting.noise_desc"));
+        backgroundNoiseSwitch.setOnCheckedChangeListener((buttonView, isChecked) -> {
+            if (suppressSettingsEvents || aiLyricsSettings == null) {
+                return;
+            }
+            aiLyricsSettings.setBackgroundNoise(isChecked);
+            applyBackgroundSettings(aiLyricsSettings.snapshot());
+            onSettingsControlChanged();
+        });
+        backgroundReduceMotionSwitch = settingsToggle(group, ui("setting.reduce_motion"), ui("setting.reduce_motion_desc"), true);
+        backgroundReduceMotionSwitch.setOnCheckedChangeListener((buttonView, isChecked) -> {
+            if (suppressSettingsEvents || aiLyricsSettings == null) {
+                return;
+            }
+            aiLyricsSettings.setBackgroundReduceMotion(isChecked);
+            applyBackgroundSettings(aiLyricsSettings.snapshot());
+        });
+        backgroundArtworkFixedSwitch = settingsToggle(group, ui("appearance.artwork_fixed"), ui("appearance.artwork_fixed_desc"));
+        backgroundArtworkFixedSwitch.setOnCheckedChangeListener((buttonView, isChecked) -> {
+            if (suppressSettingsEvents || aiLyricsSettings == null) return;
+            aiLyricsSettings.setAppearanceToggle(AppearanceOptions.ARTWORK_FIXED, isChecked);
+            applyBackgroundSettings(aiLyricsSettings.snapshot());
+        });
+        if (embedded) {
+            playerCardBackgroundSwitch = settingsToggle(group, ui("setting.player_card_background"),
+                    ui("setting.player_card_background_desc"));
+            playerCardBackgroundSwitch.setOnCheckedChangeListener((buttonView, isChecked) -> {
+                if (suppressSettingsEvents || aiLyricsSettings == null) return;
+                aiLyricsSettings.setPlayerCardBackgroundEnabled(isChecked);
+            });
+        }
 
         section = settingsSection(page, ui("section.typography"), ui("section.typography_desc"), SETTINGS_PREVIEW_TYPOGRAPHY);
         List<AiLyricsSettings.TypographySlot> mainSlots = new ArrayList<>();
@@ -7201,6 +7693,9 @@ public class BaseLyricsActivity extends Activity implements
             groups.add(new SettingsKit.Option("main", ui("settings.typography_main")));
             groups.add(new SettingsKit.Option("lyrics", ui("settings.typography_lyrics")));
             typographyGroupChoice = settingsKit.segmented(groups, "main", this::showTypographyGroup);
+            // On the page itself the track needs its own shade: the chosen half is as light as a group.
+            typographyGroupChoice.view.setBackground(settingsKit.rect(
+                    settingsKit.p.dark ? settingsKit.p.surface : settingsKit.p.surface3, 12f));
             focusableItems(typographyGroupChoice);
             LinearLayout.LayoutParams switchParams = matchWrap();
             switchParams.bottomMargin = dp(10);
@@ -7220,159 +7715,22 @@ public class BaseLyricsActivity extends Activity implements
         section = settingsSection(page, ui("section.speaker_colors"), ui("section.speaker_colors_desc"), SettingsPreviewView.SPEAKERS);
         group = settingsGroup(section);
         useSyncCreatorSpeakerColorsSwitch = settingsToggle(group, ui("setting.creator_speaker_colors"),
-                ui("setting.creator_speaker_colors_desc"));
+                ui("setting.creator_speaker_colors_desc"), true);
         useSyncCreatorSpeakerColorsSwitch.setOnCheckedChangeListener((buttonView, isChecked) -> {
             if (suppressSettingsEvents || aiLyricsSettings == null) {
                 return;
             }
             aiLyricsSettings.setUseSyncCreatorSpeakerColors(isChecked);
             applySpeakerColorSettings(aiLyricsSettings.snapshot());
-            showSavedToast(ui("toast.settings_saved"));
+            onSettingsControlChanged();
         });
         buildSpeakerColorSettingsList(group);
 
-        section = settingsSection(page, ui("section.background"), ui("section.background_desc"), SettingsPreviewView.LYRICS);
-        group = settingsGroup(section);
-        List<SettingsKit.Option> modes = new ArrayList<>();
-        int solidColor = parseColor(aiLyricsSettings == null ? "#1e3a8a" : aiLyricsSettings.snapshot().background.solidColor,
-                Color.rgb(30, 58, 138));
-        backgroundSolidModeVisual = null;
-        for (AiLyricsSettings.BackgroundMode mode : AiLyricsSettings.BACKGROUND_MODES) {
-            View visual = settingsKit.modeVisual(backgroundModeVisual(mode.id), solidColor);
-            if (AiLyricsSettings.BACKGROUND_MODE_SOLID.equals(mode.id)) backgroundSolidModeVisual = visual;
-            modes.add(new SettingsKit.Option(mode.id, backgroundModeLabel(mode.id)).visual(visual));
-        }
-        backgroundModeChoice = settingsKit.cards(modes, AiLyricsSettings.BACKGROUND_MODE_GRADIENT, 2, modeId -> {
-            if (aiLyricsSettings == null) return;
-            aiLyricsSettings.setBackgroundMode(modeId);
-            AiLyricsSettings.Snapshot snapshot = aiLyricsSettings.snapshot();
-            updateBackgroundSettingsUi(snapshot, true);
-            applyBackgroundSettings(snapshot);
-            showSavedToast(ui("toast.background_saved"));
-        });
-        for (int index = 0; index < modes.size(); index++) {
-            String modeId = modes.get(index).value;
-            backgroundModeChoice.items.get(index).setContentDescription(
-                    backgroundModeLabel(modeId) + ", " + backgroundModeDescription(modeId));
-        }
-        focusableItems(backgroundModeChoice);
-        View modeRow = settingsStackRow(group, ui("setting.background_mode"), ui("setting.background_mode_desc"),
-                backgroundModeChoice.view);
-        for (SettingsKit.Option mode : modes) {
-            registerSetting(modeRow, mode.label, backgroundModeDescription(mode.value), null);
-        }
-
-        LinearLayout details = settingsGroup(section);
-        String backgroundLabel = ui("setting.background_mode");
-        videoFallbackChoice = settingsKit.segmented(fallbackOptions(), AiLyricsSettings.BACKGROUND_MODE_GRADIENT,
-                value -> applyAppearanceChoice(AppearanceOptions.FALLBACK, value));
-        focusableItems(videoFallbackChoice);
-        settingsConditional(settingsStackRow(details, ui("appearance.fallback"), null, videoFallbackChoice.view),
-                this::isGlobalVideoBackground, backgroundLabel);
-        List<SettingsKit.Option> aspects = new ArrayList<>();
-        aspects.add(new SettingsKit.Option("fit", ui("appearance.video_fit")));
-        aspects.add(new SettingsKit.Option("fill", ui("appearance.video_fill")));
-        aspects.add(new SettingsKit.Option("stretch", ui("appearance.video_stretch")));
-        videoAspectChoice = settingsKit.segmented(aspects, "fill",
-                value -> applyAppearanceChoice(AppearanceOptions.VIDEO_ASPECT, value));
-        focusableItems(videoAspectChoice);
-        settingsConditional(settingsStackRow(details, ui("appearance.video_aspect"), null, videoAspectChoice.view),
-                this::isGlobalVideoBackground, backgroundLabel);
-        videoEdgeToEdgeSwitch = settingsToggle(details, ui("appearance.video_edges"), null);
-        videoEdgeToEdgeSwitch.setOnCheckedChangeListener((button, value) ->
-                applyAppearanceToggle(AppearanceOptions.VIDEO_EDGES, value));
-        settingsConditional(videoEdgeToEdgeSwitch, this::isGlobalVideoBackground, backgroundLabel);
-        SettingsKit.Range videoScale = settingsRange(100, 180, 1, "%", ui("setting.video_scale"));
-        backgroundVideoScaleSeekBar = videoScale.seekBar;
-        videoScale.listener = (value, commit) -> {
-            if (!commit || suppressSettingsEvents || aiLyricsSettings == null) {
-                return;
-            }
-            aiLyricsSettings.setBackgroundVideoScale(value);
-            AiLyricsSettings.Snapshot snapshot = aiLyricsSettings.snapshot();
-            updateBackgroundSettingsUi(snapshot, false);
-            applyBackgroundSettings(snapshot);
-        };
-        backgroundVideoScaleGroup = settingsConditional(
-                settingsStackRow(details, ui("setting.video_scale"), ui("setting.video_scale_desc"), videoScale.view),
-                this::isGlobalVideoBackground, backgroundLabel);
-        View solidColorRow = settingsKit.inlineRow(ui("field.solid_color"), ui("field.solid_color_desc"),
-                buildBackgroundSolidColorControl());
-        details.addView(solidColorRow, matchWrap());
-        registerSetting(solidColorRow, ui("field.solid_color"), ui("field.solid_color_desc"), null);
-        backgroundSolidColorGroup = settingsConditional(solidColorRow, this::isGlobalSolidBackground, backgroundLabel);
-
-        LinearLayout tune = settingsGroup(section);
-        SettingsKit.Range brightness = settingsRange(0, 100, 1, "%", ui("setting.brightness"));
-        backgroundBrightnessSeekBar = brightness.seekBar;
-        brightness.listener = (value, commit) -> {
-            if (!commit || suppressSettingsEvents || aiLyricsSettings == null) {
-                return;
-            }
-            aiLyricsSettings.setBackgroundBrightness(value);
-            AiLyricsSettings.Snapshot snapshot = aiLyricsSettings.snapshot();
-            updateBackgroundSettingsUi(snapshot, false);
-            applyBackgroundSettings(snapshot);
-        };
-        settingsStackRow(tune, ui("setting.brightness"), ui("setting.brightness_desc"), brightness.view);
-        SettingsKit.Range blur = settingsRange(0, 100, 1, "%", ui("setting.blur"));
-        backgroundBlurSeekBar = blur.seekBar;
-        blur.listener = (value, commit) -> {
-            if (!commit || suppressSettingsEvents || aiLyricsSettings == null) {
-                return;
-            }
-            aiLyricsSettings.setBackgroundBlur(value);
-            AiLyricsSettings.Snapshot snapshot = aiLyricsSettings.snapshot();
-            updateBackgroundSettingsUi(snapshot, false);
-            applyBackgroundSettings(snapshot);
-        };
-        settingsStackRow(tune, ui("setting.blur"), ui("setting.blur_desc"), blur.view);
-        backgroundNoiseSwitch = settingsToggle(tune, ui("setting.noise"), ui("setting.noise_desc"));
-        backgroundNoiseSwitch.setOnCheckedChangeListener((buttonView, isChecked) -> {
-            if (suppressSettingsEvents || aiLyricsSettings == null) {
-                return;
-            }
-            aiLyricsSettings.setBackgroundNoise(isChecked);
-            applyBackgroundSettings(aiLyricsSettings.snapshot());
-            showSavedToast(isChecked ? ui("toast.background_noise_on") : ui("toast.background_noise_off"));
-        });
-        backgroundReduceMotionSwitch = settingsToggle(tune, ui("setting.reduce_motion"), ui("setting.reduce_motion_desc"));
-        backgroundReduceMotionSwitch.setOnCheckedChangeListener((buttonView, isChecked) -> {
-            if (suppressSettingsEvents || aiLyricsSettings == null) {
-                return;
-            }
-            aiLyricsSettings.setBackgroundReduceMotion(isChecked);
-            applyBackgroundSettings(aiLyricsSettings.snapshot());
-            showSavedToast(isChecked ? ui("toast.reduce_motion_on") : ui("toast.reduce_motion_off"));
-        });
-        backgroundArtworkFixedSwitch = settingsToggle(tune, ui("appearance.artwork_fixed"), ui("appearance.artwork_fixed_desc"));
-        backgroundArtworkFixedSwitch.setOnCheckedChangeListener((buttonView, isChecked) -> {
-            if (suppressSettingsEvents || aiLyricsSettings == null) return;
-            aiLyricsSettings.setAppearanceToggle(AppearanceOptions.ARTWORK_FIXED, isChecked);
-            applyBackgroundSettings(aiLyricsSettings.snapshot());
-            showSavedToast(ui("toast.settings_saved"));
-        });
-        if (embedded) {
-            playerCardBackgroundSwitch = settingsToggle(tune, ui("setting.player_card_background"),
-                    ui("setting.player_card_background_desc"));
-            playerCardBackgroundSwitch.setOnCheckedChangeListener((buttonView, isChecked) -> {
-                if (suppressSettingsEvents || aiLyricsSettings == null) return;
-                aiLyricsSettings.setPlayerCardBackgroundEnabled(isChecked);
-                showSavedToast(ui("toast.settings_saved"));
-            });
-        }
-
         section = settingsSection(page, ui("settings.section.lyrics_screen"), null, -1);
         group = settingsGroup(section);
-        List<SettingsKit.Option> titleActions = new ArrayList<>();
-        titleActions.add(new SettingsKit.Option("player", ui("appearance.title_player")));
-        titleActions.add(new SettingsKit.Option("disabled", ui("appearance.title_disabled")));
-        titleActions.add(new SettingsKit.Option("album", ui("appearance.title_album")));
-        titleActions.add(new SettingsKit.Option("context", ui("appearance.title_context")));
-        titleTapChoice = settingsKit.cards(titleActions, "player", 2,
-                value -> applyAppearanceChoice(AppearanceOptions.TITLE_ACTION, value));
-        focusableItems(titleTapChoice);
-        settingsStackRow(group, ui("appearance.title_tap"), null, titleTapChoice.view);
+        titleTapRow = settingsChoice(group, ui("appearance.title_tap"), null, () -> showSettingsChoiceSheet(
+                ui("appearance.title_tap"), null, titleTapOptions(), aiLyricsSettings.titleTapAction(),
+                value -> applyAppearanceChoice(AppearanceOptions.TITLE_ACTION, value)));
         landscapeShowOriginalSwitch = settingsToggle(group, ui("appearance.landscape_original"), null);
         landscapeShowOriginalSwitch.setOnCheckedChangeListener((button, value) ->
                 applyAppearanceToggle(AppearanceOptions.LANDSCAPE_ORIGINAL, value));
@@ -7382,6 +7740,30 @@ public class BaseLyricsActivity extends Activity implements
         showLyricsNotFoundSwitch = settingsToggle(group, ui("appearance.empty_notice"), null);
         showLyricsNotFoundSwitch.setOnCheckedChangeListener((button, value) ->
                 applyAppearanceToggle(AppearanceOptions.EMPTY_NOTICE, value));
+    }
+
+    private List<SettingsKit.Option> titleTapOptions() {
+        List<SettingsKit.Option> options = new ArrayList<>();
+        options.add(new SettingsKit.Option("player", ui("appearance.title_player")));
+        options.add(new SettingsKit.Option("disabled", ui("appearance.title_disabled")));
+        options.add(new SettingsKit.Option("album", ui("appearance.title_album")));
+        options.add(new SettingsKit.Option("context", ui("appearance.title_context")));
+        return options;
+    }
+
+    /** The gist of a long description. Languages without sentence marks keep all of it. */
+    static String firstSentence(String text) {
+        for (int index = 0; index < text.length(); index++) {
+            char mark = text.charAt(index);
+            boolean spaced = index + 1 < text.length() && text.charAt(index + 1) == ' ';
+            if (mark == '。' || mark == '।' || mark == '۔' || (mark == '.' && spaced)) return text.substring(0, index + 1);
+        }
+        return text;
+    }
+
+    private static String optionLabel(List<SettingsKit.Option> options, String value) {
+        for (SettingsKit.Option option : options) if (option.value.equals(value)) return option.label;
+        return "";
     }
 
     private List<SettingsKit.Option> fallbackOptions() {
@@ -7414,27 +7796,25 @@ public class BaseLyricsActivity extends Activity implements
                 && AiLyricsSettings.BACKGROUND_MODE_SOLID.equals(aiLyricsSettings.videoFallback()));
     }
 
-    /** The former option buttons' behaviour: save, refresh the background and confirm. */
     private void applyAppearanceChoice(String key, String value) {
         if (aiLyricsSettings == null) return;
         aiLyricsSettings.setAppearanceChoice(key, value);
         updateBackgroundSettingsUi(aiLyricsSettings.snapshot(), false);
         applyBackgroundSettings(aiLyricsSettings.snapshot());
-        showSavedToast(ui("toast.settings_saved"));
+        syncAppearanceOptionControls();
     }
 
     private void applyAppearanceToggle(String key, boolean value) {
         if (suppressSettingsEvents || aiLyricsSettings == null) return;
         aiLyricsSettings.setAppearanceToggle(key, value);
         applyMobileAppearance();
-        showSavedToast(ui("toast.settings_saved"));
     }
 
     private void syncAppearanceOptionControls() {
         if (aiLyricsSettings == null) return;
         if (videoFallbackChoice != null) videoFallbackChoice.select(aiLyricsSettings.videoFallback());
         if (videoAspectChoice != null) videoAspectChoice.select(aiLyricsSettings.videoAspect());
-        if (titleTapChoice != null) titleTapChoice.select(aiLyricsSettings.titleTapAction());
+        if (titleTapRow != null) titleTapRow.setValue(optionLabel(titleTapOptions(), aiLyricsSettings.titleTapAction()));
         boolean previous = suppressSettingsEvents;
         suppressSettingsEvents = true;
         if (videoEdgeToEdgeSwitch != null) videoEdgeToEdgeSwitch.setChecked(aiLyricsSettings.videoEdgeToEdge());
@@ -7447,6 +7827,7 @@ public class BaseLyricsActivity extends Activity implements
 
     private void showTypographyGroup(String groupId) {
         boolean main = "main".equals(groupId) && typographyMainList != null;
+        SettingsMotion.layoutChange(settingsMenuPages.get(settingsRoute));
         if (typographyMainList != null) typographyMainList.setVisibility(main ? View.VISIBLE : View.GONE);
         if (typographyLyricsList != null) typographyLyricsList.setVisibility(main ? View.GONE : View.VISIBLE);
         if (typographyGroupChoice != null && !groupId.equals(typographyGroupChoice.selected)) {
@@ -7457,18 +7838,17 @@ public class BaseLyricsActivity extends Activity implements
 
     // ------------------------------------------------------------------ 동작 (behaviour)
 
-    private void buildBehaviorSettingsMenu(LinearLayout content) {
-        LinearLayout page = settingsMenuPage(content, SETTINGS_TAB_LYRICS);
+    private void buildBehaviorSettingsMenu() {
+        LinearLayout page = settingsMenuPage(SETTINGS_TAB_LYRICS);
         LinearLayout section = settingsSection(page, ui("settings.section.interlude"), null, -1);
         LinearLayout group = settingsGroup(section);
-        autoInstrumentalBreakSwitch = settingsToggle(group, ui("setting.auto_interlude"), ui("setting.auto_interlude_desc"));
+        autoInstrumentalBreakSwitch = settingsToggle(group, ui("setting.auto_interlude"), ui("setting.auto_interlude_desc"), true);
         autoInstrumentalBreakSwitch.setOnCheckedChangeListener((buttonView, isChecked) -> {
             if (suppressSettingsEvents || aiLyricsSettings == null) {
                 return;
             }
             aiLyricsSettings.setAutoInstrumentalBreakEnabled(isChecked);
             setAutoInstrumentalBreakOnViews(isChecked);
-            showSavedToast(isChecked ? ui("toast.auto_interlude_on") : ui("toast.auto_interlude_off"));
         });
         // Labels also apply to explicit ♪ interlude lines, so this stays visible with detection off.
         interludeLabelsSwitch = settingsToggle(group, ui("setting.interlude_labels"), ui("setting.interlude_labels_desc"));
@@ -7479,20 +7859,18 @@ public class BaseLyricsActivity extends Activity implements
             aiLyricsSettings.setInterludeLabelsEnabled(isChecked);
             setInterludeLabelsOnViews(isChecked);
             updateLyricPreview(currentTrack == null ? 0L : currentLyricsPlaybackPosition(currentTrack));
-            showSavedToast(ui("toast.settings_saved"));
         });
 
         section = settingsSection(page, ui("settings.section.karaoke"), null, -1);
         group = settingsGroup(section);
         syncedLyricsKaraokeSwitch = settingsToggle(group, ui("setting.synced_karaoke_animation"),
-                ui("setting.synced_karaoke_animation_desc"));
+                ui("setting.synced_karaoke_animation_desc"), true);
         syncedLyricsKaraokeSwitch.setOnCheckedChangeListener((buttonView, isChecked) -> {
             if (suppressSettingsEvents || aiLyricsSettings == null) {
                 return;
             }
             aiLyricsSettings.setSyncedLyricsKaraokeAnimationEnabled(isChecked);
             setSyncedLyricsKaraokeAnimationOnViews(isChecked);
-            showSavedToast(ui("toast.settings_saved"));
         });
         List<SettingsKit.Option> granularities = new ArrayList<>();
         for (String granularity : new String[]{AiLyricsSettings.KARAOKE_DISPLAY_CHARACTER,
@@ -7506,12 +7884,10 @@ public class BaseLyricsActivity extends Activity implements
                     AiLyricsSettings.Snapshot snapshot = aiLyricsSettings.snapshot();
                     rebuildKaraokeDisplayGranularityButtons(snapshot.karaokeDisplayGranularity);
                     setKaraokeDisplayGranularityOnViews(snapshot.karaokeDisplayGranularity);
-                    showSavedToast(ui("toast.settings_saved"));
                 });
-        focusableItems(karaokeDisplayGranularityChoice);
-        settingsStackRow(group, ui("setting.karaoke_display_granularity"), ui("setting.karaoke_display_granularity_desc"),
-                karaokeDisplayGranularityChoice.view);
-        karaokeBounceSwitch = settingsToggle(group, ui("setting.karaoke_bounce_effect"), ui("setting.karaoke_bounce_effect_desc"));
+        settingsInlineChoice(group, ui("setting.karaoke_display_granularity"), ui("setting.karaoke_display_granularity_desc"),
+                karaokeDisplayGranularityChoice);
+        karaokeBounceSwitch = settingsToggle(group, ui("setting.karaoke_bounce_effect"), ui("setting.karaoke_bounce_effect_desc"), true);
         karaokeBounceSwitch.setOnCheckedChangeListener((buttonView, isChecked) -> {
             if (suppressSettingsEvents || aiLyricsSettings == null) {
                 return;
@@ -7520,42 +7896,39 @@ public class BaseLyricsActivity extends Activity implements
             setKaraokeBounceEffectOnViews(isChecked);
             setKaraokeExpressiveMotionOnViews(aiLyricsSettings.karaokeExpressiveMotionEnabled());
             refreshSettingsVisibility();
-            showSavedToast(ui("toast.settings_saved"));
         });
-        List<SettingsKit.Option> motionStyles = new ArrayList<>();
-        for (String style : new String[]{AiLyricsSettings.KARAOKE_MOTION_CLASSIC, AiLyricsSettings.KARAOKE_MOTION_EXPRESSIVE}) {
-            motionStyles.add(new SettingsKit.Option(style, ui("karaoke.motion." + style)));
-        }
-        karaokeMotionStyleChoice = settingsKit.segmented(motionStyles, AiLyricsSettings.KARAOKE_MOTION_CLASSIC, style -> {
-            if (aiLyricsSettings == null) return;
-            aiLyricsSettings.setKaraokeMotionStyle(style);
-            setKaraokeExpressiveMotionOnViews(aiLyricsSettings.karaokeExpressiveMotionEnabled());
-            showSavedToast(ui("toast.settings_saved"));
+        karaokeMotionStyleRow = settingsChoice(group, ui("setting.karaoke_motion_style"), ui("setting.karaoke_motion_style_desc"), () -> {
+            List<SettingsKit.Option> styles = new ArrayList<>();
+            for (String style : new String[]{AiLyricsSettings.KARAOKE_MOTION_CLASSIC, AiLyricsSettings.KARAOKE_MOTION_EXPRESSIVE}) {
+                styles.add(new SettingsKit.Option(style, ui("karaoke.motion." + style)));
+            }
+            showSettingsChoiceSheet(ui("setting.karaoke_motion_style"), ui("setting.karaoke_motion_style_desc"), styles,
+                    aiLyricsSettings.karaokeMotionStyle(), style -> {
+                        aiLyricsSettings.setKaraokeMotionStyle(style);
+                        setKaraokeExpressiveMotionOnViews(aiLyricsSettings.karaokeExpressiveMotionEnabled());
+                        karaokeMotionStyleRow.setValue(ui("karaoke.motion." + style));
+                    });
         });
-        focusableItems(karaokeMotionStyleChoice);
         // Expressive motion is a style of the bounce, so it needs the bounce on.
-        settingsConditional(settingsStackRow(group, ui("setting.karaoke_motion_style"),
-                        ui("setting.karaoke_motion_style_desc"), karaokeMotionStyleChoice.view),
+        settingsConditional(karaokeMotionStyleRow,
                 () -> aiLyricsSettings == null || aiLyricsSettings.snapshot().karaokeBounceEffectEnabled,
                 ui("setting.karaoke_bounce_effect"));
         syncedPronunciationSwitch = settingsToggle(group, ui("setting.synced_pronunciation"),
-                ui("setting.synced_pronunciation_desc"));
+                ui("setting.synced_pronunciation_desc"), true);
         syncedPronunciationSwitch.setOnCheckedChangeListener((buttonView, isChecked) -> {
             if (suppressSettingsEvents || aiLyricsSettings == null) {
                 return;
             }
             setSyncedPronunciation(isChecked);
             refreshSettingsVisibility();
-            showSavedToast(ui("toast.settings_saved"));
         });
         pronunciationFillSwitch = settingsToggle(group, ui("setting.pronunciation_karaoke_fill"),
-                ui("setting.pronunciation_karaoke_fill_desc"));
+                ui("setting.pronunciation_karaoke_fill_desc"), true);
         pronunciationFillSwitch.setOnCheckedChangeListener((buttonView, isChecked) -> {
             if (suppressSettingsEvents || aiLyricsSettings == null) {
                 return;
             }
             setPronunciationKaraokeFill(isChecked);
-            showSavedToast(ui("toast.settings_saved"));
         });
         // The fill splits the pronunciation by sung unit, so it needs synced pronunciation.
         settingsConditional(pronunciationFillSwitch,
@@ -7565,8 +7938,8 @@ public class BaseLyricsActivity extends Activity implements
 
     // ------------------------------------------------------------------ 플레이어 (player)
 
-    private void buildPlayerSettingsMenu(LinearLayout content) {
-        LinearLayout page = settingsMenuPage(content, SETTINGS_TAB_PLAYER);
+    private void buildPlayerSettingsMenu() {
+        LinearLayout page = settingsMenuPage(SETTINGS_TAB_PLAYER);
         LinearLayout section = settingsSection(page, ui("section.player"), null, -1);
         LinearLayout group = settingsGroup(section);
         keepScreenOnSwitch = settingsToggle(group, ui("setting.keep_screen_on"), ui("setting.keep_screen_on_desc"));
@@ -7576,17 +7949,16 @@ public class BaseLyricsActivity extends Activity implements
             }
             aiLyricsSettings.setKeepScreenOn(isChecked);
             applyKeepScreenOnSetting(aiLyricsSettings.snapshot());
-            showSavedToast(isChecked ? ui("toast.keep_screen_on_on") : ui("toast.keep_screen_on_off"));
         });
+        // The rest belongs to the app's own player, which Spotify's lyrics sheet does not have.
+        if (IvLyricsBridge.isEmbedded(this)) return;
         albumArtOpenLpSwitch = settingsToggle(group, ui("setting.album_art_open_lp"),
                 ui("setting.album_art_open_lp_desc"));
         albumArtOpenLpSwitch.setOnCheckedChangeListener((button, checked) -> {
             if (suppressSettingsEvents || aiLyricsSettings == null) return;
             aiLyricsSettings.setAlbumArtOpenLp(checked);
             updateArtworkTapHint(artworkView);
-            showSavedToast(ui("toast.settings_saved"));
         });
-        if (IvLyricsBridge.isEmbedded(this)) return;
 
         section = settingsSection(page, ui("settings.section.landscape"), null, -1);
         group = settingsGroup(section);
@@ -7597,7 +7969,6 @@ public class BaseLyricsActivity extends Activity implements
             }
             aiLyricsSettings.setLandscapeAutoHideControls(isChecked);
             applyLandscapeControlsAutoHideSetting();
-            showSavedToast(isChecked ? ui("toast.landscape_auto_hide_on") : ui("toast.landscape_auto_hide_off"));
         });
         landscapeCenterNoLyricsSwitch = settingsToggle(group, ui("setting.landscape_center_no_lyrics"),
                 ui("setting.landscape_center_no_lyrics_desc"));
@@ -7607,9 +7978,6 @@ public class BaseLyricsActivity extends Activity implements
             }
             aiLyricsSettings.setLandscapeCenterNoLyrics(isChecked);
             applyLandscapeNoLyricsLayout(true);
-            showSavedToast(isChecked
-                    ? ui("toast.landscape_center_no_lyrics_on")
-                    : ui("toast.landscape_center_no_lyrics_off"));
         });
 
         section = settingsSection(page, ui("section.pip"), ui("section.pip_desc"), SettingsPreviewView.PIP);
@@ -7622,7 +7990,7 @@ public class BaseLyricsActivity extends Activity implements
             aiLyricsSettings.setPipShowArtwork(isChecked);
             rebuildPictureInPictureStageContent();
             updatePictureInPictureParamsIfNeeded();
-            showSavedToast(ui("toast.pip_settings_saved"));
+            onSettingsControlChanged();
         });
         List<SettingsKit.Option> orientations = new ArrayList<>();
         String[][] orientationIcons = {
@@ -7631,8 +7999,8 @@ public class BaseLyricsActivity extends Activity implements
                 {AiLyricsSettings.PIP_ORIENTATION_SQUARE, "square"}
         };
         for (String[] orientation : orientationIcons) {
-            orientations.add(new SettingsKit.Option(orientation[0], pipOrientationLabel(orientation[0]))
-                    .icon(settingsKit.icon(orientation[1], settingsKit.p.text3, 16f)));
+            orientations.add(new SettingsKit.Option(orientation[0], "", pipOrientationLabel(orientation[0]))
+                    .icon(settingsKit.icon(orientation[1], settingsKit.p.text3, 20f)));
         }
         pipOrientationChoice = settingsKit.segmented(orientations, AiLyricsSettings.PIP_ORIENTATION_SQUARE, orientation -> {
             if (aiLyricsSettings == null) return;
@@ -7641,85 +8009,78 @@ public class BaseLyricsActivity extends Activity implements
             rebuildPictureInPictureOrientationButtons(snapshot.pipOrientation);
             rebuildPictureInPictureStageContent();
             updatePictureInPictureParamsIfNeeded();
-            showSavedToast(ui("toast.pip_settings_saved"));
         });
-        focusableItems(pipOrientationChoice);
-        settingsStackRow(group, ui("setting.pip_orientation"), ui("setting.pip_orientation_desc"), pipOrientationChoice.view);
+        settingsInlineChoice(group, ui("setting.pip_orientation"), ui("setting.pip_orientation_desc"), pipOrientationChoice);
         pipLyricsAlignmentChoice = settingsKit.segmented(alignmentOptions(), AiLyricsSettings.LYRICS_ALIGN_CENTER, alignment -> {
             if (aiLyricsSettings == null) return;
             aiLyricsSettings.setPipLyricsTextAlignment(alignment);
             AiLyricsSettings.Snapshot snapshot = aiLyricsSettings.snapshot();
             rebuildPipLyricsAlignmentButtons(snapshot.pipLyricsTextAlignment);
             applyLyricsTextAlignmentSetting(snapshot);
-            showSavedToast(ui("toast.pip_settings_saved"));
         });
-        focusableItems(pipLyricsAlignmentChoice);
-        settingsStackRow(group, ui("setting.pip_lyrics_alignment"), ui("setting.pip_lyrics_alignment_desc"),
-                pipLyricsAlignmentChoice.view);
-        SettingsKit.Range pipSize = settingsRange(50, 180, 1, "%", ui("setting.pip_lyrics_size"));
+        settingsInlineChoice(group, ui("setting.pip_lyrics_alignment"), ui("setting.pip_lyrics_alignment_desc"),
+                pipLyricsAlignmentChoice);
+        SettingsKit.Range pipSize = settingsRange(50, 180, 1, "%", ui("setting.pip_lyrics_size"), 150);
         pipLyricsSizeSeekBar = pipSize.seekBar;
         pipSize.listener = (value, commit) -> {
-            if (commit) {
-                showSavedToast(ui("toast.pip_settings_saved"));
-                return;
-            }
-            if (suppressSettingsEvents || aiLyricsSettings == null) {
+            if (commit || suppressSettingsEvents || aiLyricsSettings == null) {
                 return;
             }
             aiLyricsSettings.setPipLyricsSizePercent(value);
             applyTypographySettings(aiLyricsSettings.snapshot());
         };
-        settingsStackRow(group, ui("setting.pip_lyrics_size"), ui("setting.pip_lyrics_size_desc"), pipSize.view);
+        settingsRangeRow(group, ui("setting.pip_lyrics_size"), ui("setting.pip_lyrics_size_desc"), pipSize);
+    }
 
-        section = settingsSection(page, ui("vinyl.mode"), ui("vinyl.settings.subtitle"), SettingsPreviewView.VINYL);
-        group = settingsGroup(section);
-        SettingsKit.Range albumSize = settingsRange(70, 140, 1, "%", ui("vinyl.settings.album_size"));
+    // ------------------------------------------------------------------ LP 모드 (LP mode)
+
+    private void buildVinylSettingsMenu() {
+        LinearLayout page = settingsMenuPage(SETTINGS_TAB_VINYL);
+        LinearLayout section = settingsSection(page, ui("vinyl.mode"), ui("vinyl.settings.subtitle"), SettingsPreviewView.VINYL);
+        LinearLayout group = settingsGroup(section);
+        SettingsKit.Range albumSize = settingsRange(70, 140, 1, "%", ui("vinyl.settings.album_size"), 100);
         vinylAlbumSizeSeekBar = albumSize.seekBar;
         albumSize.listener = vinylRangeListener(value -> aiLyricsSettings.setVinylAlbumSizePercent(value));
-        settingsStackRow(group, ui("vinyl.settings.album_size"), ui("vinyl.settings.album_size_desc"), albumSize.view);
-        SettingsKit.Range recordSize = settingsRange(70, 140, 1, "%", ui("vinyl.settings.record_size"));
+        settingsRangeRow(group, ui("vinyl.settings.album_size"), ui("vinyl.settings.album_size_desc"), albumSize);
+        SettingsKit.Range recordSize = settingsRange(70, 140, 1, "%", ui("vinyl.settings.record_size"), 100);
         vinylRecordSizeSeekBar = recordSize.seekBar;
         recordSize.listener = vinylRangeListener(value -> aiLyricsSettings.setVinylRecordSizePercent(value));
-        settingsStackRow(group, ui("vinyl.settings.record_size"), ui("vinyl.settings.record_size_desc"), recordSize.view);
+        settingsRangeRow(group, ui("vinyl.settings.record_size"), ui("vinyl.settings.record_size_desc"), recordSize);
         vinylAnimationsSwitch = settingsToggle(group, ui("vinyl.settings.animations"), ui("vinyl.settings.animations_desc"));
         vinylAnimationsSwitch.setOnCheckedChangeListener((buttonView, isChecked) -> {
             if (suppressSettingsEvents || aiLyricsSettings == null) return;
             aiLyricsSettings.setVinylAnimationsEnabled(isChecked);
             applyVinylSettings(aiLyricsSettings.snapshot());
-            showSavedToast(ui("toast.settings_saved"));
         });
         vinylTrackChangesSwitch = settingsToggle(group, ui("vinyl.track_changes"), ui("vinyl.track_changes_desc"));
         vinylTrackChangesSwitch.setOnCheckedChangeListener((button, checked) -> {
             if (suppressSettingsEvents || aiLyricsSettings == null) return;
             aiLyricsSettings.setVinylTrackChanges(checked);
             applyVinylSettings(aiLyricsSettings.snapshot());
-            showSavedToast(ui("toast.settings_saved"));
         });
-        SettingsKit.Range rotationSpeed = settingsRange(25, 200, 1, "%", ui("vinyl.rotation_speed"));
+        SettingsKit.Range rotationSpeed = settingsRange(25, 200, 1, "%", ui("vinyl.rotation_speed"), 100);
         vinylRotationSpeedSeekBar = rotationSpeed.seekBar;
         rotationSpeed.listener = vinylRangeListener(value -> aiLyricsSettings.setVinylRotationSpeed(value));
-        settingsStackRow(group, ui("vinyl.rotation_speed"), ui("vinyl.rotation_speed_desc"), rotationSpeed.view);
+        settingsRangeRow(group, ui("vinyl.rotation_speed"), ui("vinyl.rotation_speed_desc"), rotationSpeed);
         vinylCenterRotationSwitch = settingsToggle(group, ui("vinyl.settings.center_rotation"),
-                ui("vinyl.settings.center_rotation_desc"));
+                ui("vinyl.settings.center_rotation_desc"), true);
         vinylCenterRotationSwitch.setOnCheckedChangeListener((buttonView, isChecked) -> {
             if (suppressSettingsEvents || aiLyricsSettings == null) return;
             aiLyricsSettings.setVinylCenterRotationEnabled(isChecked);
             applyVinylSettings(aiLyricsSettings.snapshot());
-            showSavedToast(ui("toast.settings_saved"));
         });
         vinylLyricsSwitch = settingsToggle(group, ui("vinyl.settings.lyrics"), ui("vinyl.settings.lyrics_desc"));
         vinylLyricsSwitch.setOnCheckedChangeListener((buttonView, isChecked) -> {
             if (suppressSettingsEvents || aiLyricsSettings == null) return;
             aiLyricsSettings.setVinylLyricsEnabled(isChecked);
             applyVinylSettings(aiLyricsSettings.snapshot());
-            showSavedToast(ui("toast.settings_saved"));
+            onSettingsControlChanged();
         });
-        vinylSimplifiedTitleSwitch = settingsToggle(group, ui("vinyl.simple_title"), ui("vinyl.simple_title_desc"));
+        vinylSimplifiedTitleSwitch = settingsToggle(group, ui("vinyl.simple_title"), ui("vinyl.simple_title_desc"), true);
         vinylSimplifiedTitleSwitch.setOnCheckedChangeListener((button, checked) -> {
             if (suppressSettingsEvents || aiLyricsSettings == null) return;
             aiLyricsSettings.setVinylSimplifiedTitle(checked);
             applyVinylSettings(aiLyricsSettings.snapshot());
-            showSavedToast(ui("toast.settings_saved"));
         });
 
         section = settingsSection(page, ui("vinyl.settings.tonearm_title"), ui("vinyl.settings.tonearm_subtitle"),
@@ -7735,17 +8096,19 @@ public class BaseLyricsActivity extends Activity implements
         for (String[] arm : arms) {
             styles.add(new SettingsKit.Option(arm[0], vinylTonearmStyleLabel(arm[0])).visual(settingsKit.armVisual(arm[1])));
         }
-        vinylTonearmStyleChoice = settingsKit.cards(styles, AiLyricsSettings.VINYL_TONEARM_STYLE_S, 2, style -> {
+        vinylTonearmStyleChoice = settingsKit.tiles(styles, AiLyricsSettings.VINYL_TONEARM_STYLE_S, 4, style -> {
             if (aiLyricsSettings == null) return;
             aiLyricsSettings.setVinylTonearmStyle(style);
             AiLyricsSettings.Snapshot snapshot = aiLyricsSettings.snapshot();
             rebuildVinylTonearmStyleButtons();
             applyVinylSettings(snapshot);
-            showSavedToast(ui("toast.settings_saved"));
         });
         focusableItems(vinylTonearmStyleChoice);
-        settingsStackRow(group, ui("vinyl.settings.tonearm_style"), ui("vinyl.settings.tonearm_style_desc"),
-                vinylTonearmStyleChoice.view);
+        LinearLayout styleRow = settingsKit.vertical();
+        styleRow.setPaddingRelative(dp(12), dp(12), dp(12), dp(8));
+        styleRow.addView(vinylTonearmStyleChoice.view, matchWrap());
+        group.addView(styleRow, matchWrap());
+        registerSetting(styleRow, ui("vinyl.settings.tonearm_style"), ui("vinyl.settings.tonearm_style_desc"), null);
         List<SettingsKit.Option> finishes = new ArrayList<>();
         String[][] finishColors = {
                 {AiLyricsSettings.VINYL_TONEARM_FINISH_WHITE, "#f2f2f2"},
@@ -7754,7 +8117,7 @@ public class BaseLyricsActivity extends Activity implements
         };
         for (String[] finish : finishColors) {
             finishes.add(new SettingsKit.Option(finish[0], vinylTonearmFinishLabel(finish[0]))
-                    .icon(settingsKit.swatchMark(Color.parseColor(finish[1]), 12f)));
+                    .icon(settingsKit.swatchMark(Color.parseColor(finish[1]), 14f)));
         }
         vinylTonearmFinishChoice = settingsKit.segmented(finishes, AiLyricsSettings.VINYL_TONEARM_FINISH_WHITE, finish -> {
             if (aiLyricsSettings == null) return;
@@ -7762,15 +8125,14 @@ public class BaseLyricsActivity extends Activity implements
             AiLyricsSettings.Snapshot snapshot = aiLyricsSettings.snapshot();
             rebuildVinylTonearmFinishButtons();
             applyVinylSettings(snapshot);
-            showSavedToast(ui("toast.settings_saved"));
         });
         focusableItems(vinylTonearmFinishChoice);
         settingsStackRow(group, ui("vinyl.settings.tonearm_finish"), ui("vinyl.settings.tonearm_finish_desc"),
                 vinylTonearmFinishChoice.view);
-        SettingsKit.Range tonearmSize = settingsRange(80, 120, 1, "%", ui("vinyl.settings.tonearm_size"));
+        SettingsKit.Range tonearmSize = settingsRange(80, 120, 1, "%", ui("vinyl.settings.tonearm_size"), 100);
         vinylTonearmSizeSeekBar = tonearmSize.seekBar;
         tonearmSize.listener = vinylRangeListener(value -> aiLyricsSettings.setVinylTonearmSizePercent(value));
-        settingsStackRow(group, ui("vinyl.settings.tonearm_size"), ui("vinyl.settings.tonearm_size_desc"), tonearmSize.view);
+        settingsRangeRow(group, ui("vinyl.settings.tonearm_size"), ui("vinyl.settings.tonearm_size_desc"), tonearmSize);
 
         section = settingsSection(page, ui("section.typography"), ui("vinyl.settings.typography_desc"), SettingsPreviewView.VINYL);
         section.addView(buildTypographySettingsList(AiLyricsSettings.VINYL_TYPOGRAPHY_SLOTS), matchWrap());
@@ -7780,14 +8142,10 @@ public class BaseLyricsActivity extends Activity implements
         void set(int value);
     }
 
-    /** LP sizes and speed: applied while dragging, confirmed once the drag ends (as before). */
+    /** LP sizes and speed apply while the slider moves. */
     private SettingsKit.RangeListener vinylRangeListener(IntSetting setting) {
         return (value, commit) -> {
-            if (commit) {
-                showSavedToast(ui("toast.settings_saved"));
-                return;
-            }
-            if (suppressSettingsEvents || aiLyricsSettings == null) return;
+            if (commit || suppressSettingsEvents || aiLyricsSettings == null) return;
             setting.set(value);
             applyVinylSettings(aiLyricsSettings.snapshot());
         };
@@ -7795,8 +8153,8 @@ public class BaseLyricsActivity extends Activity implements
 
     // ------------------------------------------------------------------ 고급 (advanced)
 
-    private void buildSystemSettingsMenu(LinearLayout content) {
-        LinearLayout page = settingsMenuPage(content, SETTINGS_TAB_SYSTEM);
+    private void buildSystemSettingsMenu() {
+        LinearLayout page = settingsMenuPage(SETTINGS_TAB_SYSTEM);
         boolean embedded = IvLyricsBridge.isEmbedded(this);
         // The Google Play build has no Discord account (creator privacy, cloud settings), no GitHub
         // updater and no Spotify shortcut; see DistributionChannel.
@@ -7806,8 +8164,7 @@ public class BaseLyricsActivity extends Activity implements
             section = settingsSection(page, ui("creator_privacy.section"), ui("creator_privacy.section_desc"), -1);
             buildCreatorPrivacyControl(section);
 
-            section = settingsSection(page, ui("cloud_sync.section"),
-                    ui("cloud_sync.monthly_required") + "\n" + ui("cloud_sync.section_desc"), -1);
+            section = settingsSection(page, ui("cloud_sync.section"), ui("cloud_sync.section_desc"), -1, true);
             buildCloudSettingsControl(section);
         }
 
@@ -7823,7 +8180,7 @@ public class BaseLyricsActivity extends Activity implements
                 settingsAction(group, ui("button.open_release_page"), null, SettingsKit.ACTION_LINK,
                         view -> openExternalUrl("https://github.com/ivLis-Studio/ivLyrics-Android/releases"));
 
-                section = settingsSection(page, ui("section.spotify_shortcut"), ui("section.spotify_shortcut_desc"), -1);
+                section = settingsSection(page, ui("section.spotify_shortcut"), ui("section.spotify_shortcut_desc"), -1, true);
                 group = settingsGroup(section);
                 spotifyDetectionPermissionButton = settingsAction(group, ui("button.open_accessibility_permission"), null,
                         SettingsKit.ACTION_NORMAL, view -> openSpotifyDetectionPermissionSettings());
@@ -7832,18 +8189,19 @@ public class BaseLyricsActivity extends Activity implements
                 updateOverlayPermissionButton();
             }
 
-            section = settingsSection(page, ui("section.spotify_api"), ui("section.spotify_api_desc"), -1);
-            section.addView(buildSpotifyApiSetupInstructions(), matchWrap());
+            section = settingsSection(page, ui("section.spotify_api"), ui("section.spotify_api_desc"), -1, true);
             group = settingsGroup(section);
+            settingsAction(group, ui("onboarding.spotify_help"), null, SettingsKit.ACTION_NORMAL,
+                    view -> showSpotifyGuide(settingsKit));
             spotifyClientIdInput = settingsKit.field("", false, false);
-            settingsStackRow(group, "Client ID", ui("field.spotify_client_id_desc"), spotifyClientIdInput);
+            settingsStackRow(group, "Client ID", null, spotifyClientIdInput);
             spotifyClientSecretInput = settingsKit.field("", false, true);
-            settingsStackRow(group, "Client Secret", ui("field.spotify_client_secret_desc"),
+            settingsStackRow(group, "Client Secret", null,
                     settingsKit.secretField(spotifyClientSecretInput, ui("settings.show_secret"), ui("settings.hide_secret")));
             settingsAction(group, ui("button.spotify_save"), null, SettingsKit.ACTION_NORMAL, view -> applySpotifySettingsFromUi());
         }
 
-        section = settingsSection(page, ui("section.lyrics_cache"), ui("section.lyrics_cache_desc"), -1);
+        section = settingsSection(page, ui("section.lyrics_cache"), ui("section.lyrics_cache_desc"), -1, true);
         LinearLayout group = settingsGroup(section);
         settingsAction(group, ui("button.ai_cache_clear"), null, SettingsKit.ACTION_NORMAL,
                 view -> confirmSettingsAction(ui("button.ai_cache_clear"), ui("settings.confirm_irreversible"),
@@ -7926,10 +8284,10 @@ public class BaseLyricsActivity extends Activity implements
 
     private FrameLayout buildSpotifySetupPanel() {
         rememberSpotifySetupDraft();
-        onboardingKit = new SettingsKit(this, settingsPalette());
+        onboardingKit = newSettingsKit(settingsPalette());
         SettingsKit kit = onboardingKit;
         FrameLayout panel = new FrameLayout(this);
-        panel.setLayoutDirection(TextUtils.getLayoutDirectionFromLocale(Locale.forLanguageTag(aiLyricsSettings.snapshot().uiLang)));
+        SettingsKit.noAutofill(panel);
         panel.setBackgroundColor(kit.p.bg);
         panel.setVisibility(isInitialSetupComplete() ? View.GONE : View.VISIBLE);
         panel.setOnTouchListener((view, event) -> true);
@@ -7939,7 +8297,7 @@ public class BaseLyricsActivity extends Activity implements
         scrollView.setFillViewport(true);
         // Scrolled form controls must stay out of the system bars, cutout and keyboard insets.
         scrollView.setClipToPadding(true);
-        scrollView.setPadding(dp(20), dp(24), dp(20), dp(24));
+        scrollView.setPadding(dp(8), dp(8), dp(8), dp(16));
         scrollView.setOnApplyWindowInsetsListener((view, insets) -> {
             int left = insets.getSystemWindowInsetLeft();
             int right = insets.getSystemWindowInsetRight();
@@ -7953,7 +8311,7 @@ public class BaseLyricsActivity extends Activity implements
                 top = safe.top;
                 bottom = safe.bottom;
             }
-            scrollView.setPadding(left + dp(20), top + dp(24), right + dp(20), bottom + dp(24));
+            scrollView.setPadding(left + dp(8), top + dp(8), right + dp(8), bottom + dp(16));
             return insets;
         });
         panel.addView(scrollView, new FrameLayout.LayoutParams(
@@ -7966,58 +8324,79 @@ public class BaseLyricsActivity extends Activity implements
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         LinearLayout outer = new LinearLayout(this) {
             @Override protected void onMeasure(int widthSpec, int heightSpec) {
-                int width = Math.min(View.MeasureSpec.getSize(widthSpec), dp(520));
+                int width = Math.min(View.MeasureSpec.getSize(widthSpec), dp(520) + getPaddingLeft() + getPaddingRight());
                 super.onMeasure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY), heightSpec);
             }
         };
         outer.setOrientation(LinearLayout.VERTICAL);
+        // Together with the scroll view's own padding this keeps the form 20dp from the edges.
+        outer.setPadding(dp(12), 0, dp(12), 0);
+        outer.setClipToPadding(false);
         columnHost.addView(outer, new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP | Gravity.CENTER_HORIZONTAL));
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT, Gravity.TOP | Gravity.CENTER_HORIZONTAL));
 
-        outer.addView(kit.text("ivLyrics", 16f, kit.p.text, kit.semi), matchWrap());
-        onboardingStepLabel = kit.text("", 13f, kit.p.text2, kit.regular);
+        LinearLayout bar = kit.horizontal();
+        bar.setMinimumHeight(dp(56));
+        onboardingBackButton = kit.iconButton("arrowLeft", ui("button.previous"), 24f);
+        makeRemoteFocusable(onboardingBackButton);
+        onboardingBackButton.setOnClickListener(view -> showOnboardingStep(onboardingStep - 1));
+        bar.addView(onboardingBackButton, new LinearLayout.LayoutParams(dp(48), dp(48)));
+        onboardingBrand = kit.brandTitle();
+        onboardingBrand.setTextSize(20f);
+        onboardingBrand.setPadding(0, 0, 0, 0);
+        LinearLayout.LayoutParams brandParams = SettingsKit.wrap();
+        brandParams.setMarginStart(dp(12));
+        bar.addView(onboardingBrand, brandParams);
+        bar.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1f));
+        onboardingStepLabel = kit.text("", 14f, kit.p.text3, kit.regular);
         onboardingStepLabel.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
-        outer.addView(onboardingStepLabel, topMargin(matchWrap(), dp(24)));
+        bar.addView(onboardingStepLabel, SettingsKit.wrap());
+        // The arrow, not its touch target, stands in line with the text below. The bar reaches into the
+        // padding for that, because a button that sticks out of its parent is not touchable there.
+        LinearLayout.LayoutParams barParams = matchWrap();
+        barParams.setMarginStart(dp(-12));
+        outer.addView(bar, barParams);
         LinearLayout progress = kit.horizontal();
         onboardingProgress = new View[ONBOARDING_STEP_COUNT];
         for (int index = 0; index < ONBOARDING_STEP_COUNT; index++) {
             View segment = new View(this);
             onboardingProgress[index] = segment;
-            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0, dp(3), 1f);
+            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0, dp(4), 1f);
             if (index > 0) params.setMarginStart(dp(6));
             progress.addView(segment, params);
         }
         progress.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-        outer.addView(progress, topMargin(matchWrap(), dp(10)));
+        outer.addView(progress, topMargin(matchWrap(), dp(6)));
 
         onboardingBody = kit.vertical();
-        outer.addView(onboardingBody, topMargin(matchWrap(), dp(28)));
+        outer.addView(onboardingBody, topMargin(matchWrap(), dp(32)));
 
-        // Actions scroll with the form, including on a short window or with very large text.
+        // The actions stand at the bottom while there is room and scroll with a form that is taller than the window.
+        outer.addView(new View(this), new LinearLayout.LayoutParams(1, 0, 1f));
         LinearLayout actionRow = kit.vertical();
-        outer.addView(actionRow, topMargin(matchWrap(), dp(24)));
+        outer.addView(actionRow, topMargin(matchWrap(), dp(28)));
         onboardingNextButton = kit.button(ui("button.next"), SettingsKit.BUTTON_PRIMARY, null);
+        onboardingNextButton.setTextSize(16f);
+        onboardingNextButton.setMinHeight(dp(54));
+        onboardingNextButton.setMinimumHeight(dp(54));
         makeRemoteFocusable(onboardingNextButton);
         onboardingNextButton.setOnClickListener(view -> handleOnboardingNextAction());
         actionRow.addView(onboardingNextButton, matchWrap());
-        onboardingBackButton = kit.button(ui("button.previous"), SettingsKit.BUTTON_NORMAL, null);
-        makeRemoteFocusable(onboardingBackButton);
-        onboardingBackButton.setOnClickListener(view -> showOnboardingStep(onboardingStep - 1));
-        actionRow.addView(onboardingBackButton, topMargin(matchWrap(), dp(8)));
         if (!IvLyricsBridge.isEmbedded(this)) {
             // Spotify is optional: every step can leave setup for lyrics search.
-            Button withoutSpotify = kit.button(ui("onboarding.without_spotify"), SettingsKit.BUTTON_NORMAL, null);
+            Button withoutSpotify = kit.button(ui("onboarding.without_spotify"), SettingsKit.BUTTON_TEXT, null);
             makeRemoteFocusable(withoutSpotify);
             withoutSpotify.setTag("onboarding-without-spotify");
             withoutSpotify.setOnClickListener(view -> continueWithoutSpotify());
-            actionRow.addView(withoutSpotify, topMargin(matchWrap(), dp(8)));
+            actionRow.addView(withoutSpotify, topMargin(matchWrap(), dp(6)));
             TextView withoutSpotifyNote = kit.text(ui("onboarding.without_spotify_desc"), 13f, kit.p.text3, kit.regular);
             withoutSpotifyNote.setTextAlignment(View.TEXT_ALIGNMENT_CENTER);
             withoutSpotifyNote.setLineSpacing(dp(2), 1f);
-            actionRow.addView(withoutSpotifyNote, topMargin(matchWrap(), dp(6)));
+            actionRow.addView(withoutSpotifyNote, matchWrap());
         }
 
         showOnboardingStep(initialOnboardingStep());
+        applyUiDirection(panel);
         return panel;
     }
 
@@ -8031,6 +8410,7 @@ public class BaseLyricsActivity extends Activity implements
 
     private void showOnboardingStep(int step) {
         rememberSpotifySetupDraft();
+        int previousStep = onboardingBody == null || onboardingBody.getChildCount() == 0 ? -1 : onboardingStep;
         int nextStep = Math.max(0, Math.min(ONBOARDING_STEP_COUNT - 1, step));
         if (onboardingGreetingRotation != null) {
             // Leaving welcome settles in the selected UI language for the rest of this flow.
@@ -8055,10 +8435,14 @@ public class BaseLyricsActivity extends Activity implements
                         index <= onboardingStep ? onboardingKit.p.ink : onboardingKit.p.surface4, 2f));
             }
         }
-        if (onboardingBackButton != null) onboardingBackButton.setVisibility(onboardingStep > 0 ? View.VISIBLE : View.GONE);
+        if (onboardingBackButton != null) {
+            onboardingBackButton.setVisibility(onboardingStep > 0 ? View.VISIBLE : View.GONE);
+            onboardingBrand.setVisibility(onboardingStep > 0 ? View.GONE : View.VISIBLE);
+        }
 
         onboardingUiLanguageSelectButton = null;
         onboardingPermissionStatusView = null;
+        onboardingPermissionHint = null;
         spotifySetupClientIdInput = null;
         spotifySetupClientSecretInput = null;
         spotifySetupStatusView = null;
@@ -8068,6 +8452,10 @@ public class BaseLyricsActivity extends Activity implements
             buildOnboardingPermissionStep(onboardingBody);
         } else {
             buildOnboardingSpotifyStep(onboardingBody);
+        }
+        applyUiDirection(onboardingBody);
+        if (previousStep >= 0 && previousStep != onboardingStep) {
+            SettingsMotion.enterPage(onboardingBody, onboardingStep > previousStep);
         }
         updateOnboardingActionState();
         if (spotifySetupScrollView != null) spotifySetupScrollView.post(() -> spotifySetupScrollView.scrollTo(0, 0));
@@ -8128,8 +8516,8 @@ public class BaseLyricsActivity extends Activity implements
             }
         };
         // Both labels participate in measurement, so a crossfade never moves the form.
-        onboardingGreetingEnglish = kit.largeTitle("Hello");
-        onboardingGreetingKorean = kit.largeTitle("안녕하세요");
+        onboardingGreetingEnglish = onboardingTitle("Hello");
+        onboardingGreetingKorean = onboardingTitle("안녕하세요");
         onboardingGreetingEnglish.setTextLocale(Locale.ENGLISH);
         onboardingGreetingKorean.setTextLocale(Locale.KOREAN);
         onboardingGreetingEnglish.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
@@ -8143,8 +8531,8 @@ public class BaseLyricsActivity extends Activity implements
         TextView description = kit.text(ui("onboarding.welcome_desc"), 15f, kit.p.text2, kit.regular);
         description.setLineSpacing(dp(4), 1f);
         body.addView(description, matchWrap());
-        body.addView(buildOnboardingUiLanguageSelect(), topMargin(matchWrap(), dp(24)));
         LinearLayout display = kit.group();
+        display.addView(buildOnboardingUiLanguageSelect(), matchWrap());
         Switch darkMode = kit.toggle(ui("onboarding.dark_mode"), null);
         darkMode.setChecked(kit.p.dark);
         darkMode.setOnCheckedChangeListener((button, checked) -> {
@@ -8155,7 +8543,7 @@ public class BaseLyricsActivity extends Activity implements
         });
         makeRemoteFocusable(darkMode);
         display.addView(darkMode, matchWrap());
-        body.addView(display, topMargin(matchWrap(), dp(12)));
+        body.addView(display, topMargin(matchWrap(), dp(28)));
     }
 
     private void renderOnboardingGreeting(boolean korean, boolean animate) {
@@ -8187,10 +8575,8 @@ public class BaseLyricsActivity extends Activity implements
                 && !aiLyricsSettings.snapshot().background.reduceMotion);
     }
 
-    private LinearLayout buildOnboardingUiLanguageSelect() {
-        SettingsKit kit = onboardingKit;
-        LinearLayout group = kit.group();
-        onboardingUiLanguageSelectButton = kit.picker("");
+    private View buildOnboardingUiLanguageSelect() {
+        onboardingUiLanguageSelectButton = onboardingKit.valueRow(ui("onboarding.app_language_native"));
         makeRemoteFocusable(onboardingUiLanguageSelectButton);
         onboardingUiLanguageSelectButton.setOnTouchListener((view, event) -> {
             if (event.getActionMasked() == MotionEvent.ACTION_DOWN) {
@@ -8199,22 +8585,26 @@ public class BaseLyricsActivity extends Activity implements
             return false;
         });
         onboardingUiLanguageSelectButton.setOnClickListener(view -> showOnboardingUiLanguagePopup(onboardingUiLanguageSelectButton));
-        group.addView(kit.stackRow(ui("onboarding.app_language_native"), null, onboardingUiLanguageSelectButton), matchWrap());
         updateOnboardingUiLanguageSelect();
-        return group;
+        return onboardingUiLanguageSelectButton;
     }
 
     private void buildOnboardingPermissionStep(LinearLayout body) {
         SettingsKit kit = onboardingKit;
         addOnboardingHeading(body, "onboarding.permission_title", "onboarding.permission_desc");
-        onboardingPermissionStatusView = kit.text("", 15f, kit.p.text, kit.semi);
-        onboardingPermissionStatusView.setPaddingRelative(dp(16), dp(16), dp(16), dp(16));
-        onboardingPermissionStatusView.setBackground(kit.rect(kit.p.surface, 12f, kit.p.line, 1f));
+        LinearLayout group = kit.group();
+        onboardingPermissionStatusView = kit.text("", 16f, kit.p.text, kit.semi);
+        onboardingPermissionStatusView.setGravity(Gravity.CENTER_VERTICAL);
+        onboardingPermissionStatusView.setLineSpacing(dp(4), 1f);
+        onboardingPermissionStatusView.setCompoundDrawablePadding(dp(12));
+        onboardingPermissionStatusView.setMinHeight(dp(64));
+        onboardingPermissionStatusView.setPaddingRelative(dp(20), dp(14), dp(20), dp(14));
         onboardingPermissionStatusView.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
-        body.addView(onboardingPermissionStatusView, topMargin(matchWrap(), dp(24)));
-        TextView hint = kit.text(ui("onboarding.permission_hint"), 14f, kit.p.text2, kit.regular);
-        hint.setLineSpacing(dp(3), 1f);
-        body.addView(hint, topMargin(matchWrap(), dp(12)));
+        group.addView(onboardingPermissionStatusView, matchWrap());
+        body.addView(group, topMargin(matchWrap(), dp(28)));
+        onboardingPermissionHint = kit.text(ui("onboarding.permission_hint"), 14f, kit.p.text2, kit.regular);
+        onboardingPermissionHint.setLineSpacing(dp(4), 1f);
+        body.addView(onboardingPermissionHint, topMargin(matchWrap(), dp(16)));
         updateOnboardingPermissionState();
     }
 
@@ -8222,7 +8612,12 @@ public class BaseLyricsActivity extends Activity implements
         SettingsKit kit = onboardingKit;
         addOnboardingHeading(body, "onboarding.spotify_title", "onboarding.spotify_desc");
         LinearLayout fields = kit.group();
-        body.addView(fields, topMargin(matchWrap(), dp(24)));
+        body.addView(fields, topMargin(matchWrap(), dp(28)));
+        Button help = kit.actionRow(ui("onboarding.spotify_help"), null, SettingsKit.ACTION_NORMAL);
+        help.setTag("onboarding-spotify-help");
+        makeRemoteFocusable(help);
+        help.setOnClickListener(view -> showSpotifyGuide(kit));
+        fields.addView(help, matchWrap());
         spotifySetupClientIdInput = kit.field("", false, false);
         spotifySetupClientIdInput.setSaveEnabled(false);
         attachSpotifySetupKeyboardScroll(spotifySetupClientIdInput);
@@ -8238,45 +8633,22 @@ public class BaseLyricsActivity extends Activity implements
         spotifySetupStatusView.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         body.addView(spotifySetupStatusView, topMargin(matchWrap(), dp(12)));
 
-        Button help = kit.button(ui("onboarding.spotify_help"), SettingsKit.BUTTON_NORMAL,
-                onboardingSpotifyHelpExpanded ? "down" : "right");
-        makeRemoteFocusable(help);
-        help.setAccessibilityDelegate(new View.AccessibilityDelegate() {
-            @Override public void onInitializeAccessibilityNodeInfo(View host, android.view.accessibility.AccessibilityNodeInfo info) {
-                super.onInitializeAccessibilityNodeInfo(host, info);
-                info.addAction(onboardingSpotifyHelpExpanded
-                        ? android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction.ACTION_COLLAPSE
-                        : android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction.ACTION_EXPAND);
-            }
-            @Override public boolean performAccessibilityAction(View host, int action, Bundle arguments) {
-                if (action == android.view.accessibility.AccessibilityNodeInfo.ACTION_EXPAND
-                        || action == android.view.accessibility.AccessibilityNodeInfo.ACTION_COLLAPSE) return help.performClick();
-                return super.performAccessibilityAction(host, action, arguments);
-            }
-        });
-        body.addView(help, topMargin(matchWrap(), dp(16)));
-        LinearLayout guide = kit.vertical();
-        guide.setVisibility(onboardingSpotifyHelpExpanded ? View.VISIBLE : View.GONE);
-        if (onboardingSpotifyHelpExpanded) guide.addView(buildSpotifyApiSetupInstructions(), matchWrap());
-        body.addView(guide, topMargin(matchWrap(), dp(12)));
-        help.setOnClickListener(view -> {
-            onboardingSpotifyHelpExpanded = !onboardingSpotifyHelpExpanded;
-            help.setCompoundDrawablesRelativeWithIntrinsicBounds(
-                    kit.icon(onboardingSpotifyHelpExpanded ? "down" : "right", kit.p.text, 17f), null, null, null);
-            if (onboardingSpotifyHelpExpanded && guide.getChildCount() == 0) {
-                guide.addView(buildSpotifyApiSetupInstructions(), matchWrap());
-            }
-            guide.setVisibility(onboardingSpotifyHelpExpanded ? View.VISIBLE : View.GONE);
-        });
         populateSpotifyCredentialInputs(aiLyricsSettings == null ? null : aiLyricsSettings.snapshot());
     }
 
     private void addOnboardingHeading(LinearLayout body, String titleKey, String descriptionKey) {
         SettingsKit kit = onboardingKit;
-        body.addView(kit.largeTitle(ui(titleKey)), matchWrap());
+        body.addView(onboardingTitle(ui(titleKey)), matchWrap());
         TextView description = kit.text(ui(descriptionKey), 15f, kit.p.text2, kit.regular);
         description.setLineSpacing(dp(4), 1f);
         body.addView(description, matchWrap());
+    }
+
+    /** A title in line with the edge of the form. */
+    private TextView onboardingTitle(String value) {
+        TextView title = onboardingKit.largeTitle(value);
+        title.setPaddingRelative(0, 0, 0, dp(12));
+        return title;
     }
 
     private void rememberSpotifySetupDraft() {
@@ -8362,7 +8734,7 @@ public class BaseLyricsActivity extends Activity implements
             return;
         }
         String lang = aiLyricsSettings.snapshot().uiLang;
-        onboardingUiLanguageSelectButton.setText(AppI18n.label(lang));
+        onboardingUiLanguageSelectButton.setValue(nativeLanguageName(AppI18n.label(lang)));
     }
 
     private void showOnboardingUiLanguagePopup(View anchor) {
@@ -8371,190 +8743,18 @@ public class BaseLyricsActivity extends Activity implements
         }
         String selected = aiLyricsSettings.snapshot().uiLang;
         onboardingGreetingRotation.interactWithLanguage(selected);
-        showSettingsChoicePopup(anchor, uiLanguageChoices(), selected, code -> {
+        SettingsSheet sheet = new SettingsSheet(this, onboardingKit, ui("setting.ui_language"), null);
+        sheet.setChoices(sheetOptions(uiLanguageChoices()), selected, code -> {
             onboardingGreetingRotation.interactWithLanguage(code);
             aiLyricsSettings.setUiLang(code);
             applyUiLanguageChange();
-            showSavedToast(ui("toast.ui_language_saved"));
         });
-    }
-
-    private void showLanguageSelectPopup(
-            View anchor,
-            List<LanguageChoice> choices,
-            String selected,
-            ChoiceHandler handler
-    ) {
-        if (anchor == null || choices == null || choices.isEmpty() || handler == null) {
-            return;
-        }
-
-        LinearLayout content = new LinearLayout(this);
-        content.setOrientation(LinearLayout.VERTICAL);
-        content.setFocusable(true);
-        content.setFocusableInTouchMode(true);
-        content.setPadding(dp(8), dp(8), dp(8), dp(8));
-        content.setBackground(roundDrawable(Color.rgb(30, 32, 42), dp(14)));
-
-        int visibleCount = Math.min(7, choices.size());
-        PopupWindow popup = new PopupWindow(
-                content,
-                Math.max(1, Math.min(visibleSettingsWindowBounds().width() - dp(16), Math.max(anchor.getWidth(), dp(220)))),
-                Math.max(1, Math.min(visibleSettingsWindowBounds().height() - dp(16), dp(48) * visibleCount + dp(16))),
-                true
-        );
-        popup.setOutsideTouchable(true);
-        popup.setBackgroundDrawable(roundDrawable(Color.rgb(30, 32, 42), dp(14)));
-        content.setOnKeyListener((view, keyCode, event) -> {
-            if (event != null
-                    && event.getAction() == KeyEvent.ACTION_DOWN
-                    && (keyCode == KeyEvent.KEYCODE_ESCAPE || keyCode == KeyEvent.KEYCODE_DEL)) {
-                popup.dismiss();
-                return true;
-            }
-            return false;
-        });
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
-            popup.setElevation(dp(10));
-        }
-
-        ScrollView scroll = new ScrollView(this);
-        scroll.setFillViewport(false);
-        LinearLayout list = new LinearLayout(this);
-        list.setOrientation(LinearLayout.VERTICAL);
-        scroll.addView(list, new ScrollView.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-        ));
-        content.addView(scroll, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.MATCH_PARENT
-        ));
-
-        for (LanguageChoice choice : choices) {
-            boolean active = sameChoice(choice.code, selected);
-            TextView item = SettingsAppearance.button(this, choice.label, 14f);
-            item.setSelected(active);
-            item.setTextColor(active ? SettingsAppearance.BACKGROUND : SettingsAppearance.TEXT);
-            makeRemoteFocusable(item);
-            item.setGravity(Gravity.CENTER_VERTICAL);
-            item.setBackground(roundDrawable(
-                    active ? Color.argb(238, 255, 255, 255) : Color.TRANSPARENT,
-                    dp(10)
-            ));
-            item.setOnClickListener(view -> {
-                popup.dismiss();
-                handler.onChoice(choice.code);
-            });
-            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT
-            );
-            if (list.getChildCount() > 0) {
-                params.topMargin = dp(4);
-            }
-            list.addView(item, params);
-            if (active) {
-                item.post(item::requestFocus);
-            }
-        }
-
-        popup.showAsDropDown(anchor, 0, dp(6));
-    }
-
-    /** The settings screen's choice list: the language popup in the settings palette. */
-    private void showSettingsChoicePopup(
-            View anchor,
-            List<LanguageChoice> choices,
-            String selected,
-            ChoiceHandler handler
-    ) {
-        if (settingsKit == null) {
-            showLanguageSelectPopup(anchor, choices, selected, handler);
-            return;
-        }
-        if (anchor == null || choices == null || choices.isEmpty() || handler == null) {
-            return;
-        }
-        SettingsKit kit = settingsKit;
-        LinearLayout content = kit.vertical();
-        content.setFocusable(true);
-        content.setFocusableInTouchMode(true);
-        content.setPadding(dp(6), dp(6), dp(6), dp(6));
-        content.setBackground(kit.rect(kit.p.surface, 12f, kit.p.line2, 1f));
-
-        int visibleCount = Math.min(7, choices.size());
-        PopupWindow popup = new PopupWindow(
-                content,
-                Math.max(1, Math.min(visibleSettingsWindowBounds().width() - dp(16), Math.max(anchor.getWidth(), dp(220)))),
-                Math.max(1, Math.min(visibleSettingsWindowBounds().height() - dp(16), dp(50) * visibleCount + dp(12))),
-                true
-        );
-        popup.setOutsideTouchable(true);
-        popup.setBackgroundDrawable(kit.rect(kit.p.surface, 12f));
-        popup.setElevation(dp(10));
-        content.setOnKeyListener((view, keyCode, event) -> {
-            if (event != null
-                    && event.getAction() == KeyEvent.ACTION_DOWN
-                    && (keyCode == KeyEvent.KEYCODE_ESCAPE || keyCode == KeyEvent.KEYCODE_DEL)) {
-                popup.dismiss();
-                return true;
-            }
-            return false;
-        });
-
-        ScrollView scroll = new ScrollView(this);
-        scroll.setFillViewport(false);
-        LinearLayout list = kit.vertical();
-        scroll.addView(list, new ScrollView.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-        ));
-        content.addView(scroll, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.MATCH_PARENT
-        ));
-
-        for (LanguageChoice choice : choices) {
-            boolean active = sameChoice(choice.code, selected);
-            TextView item = kit.text(choice.label, 15.5f, active ? kit.p.accentText : kit.p.text,
-                    active ? kit.semi : kit.regular);
-            makeRemoteFocusable(item);
-            item.setSelected(active);
-            item.setGravity(Gravity.CENTER_VERTICAL);
-            item.setMinHeight(dp(48));
-            item.setPaddingRelative(dp(12), dp(10), dp(12), dp(10));
-            item.setBackground(kit.pressable(kit.rect(active ? kit.p.accentSoft : 0x00000000, 8f), 8f));
-            if (active) {
-                item.setCompoundDrawablePadding(dp(10));
-                item.setCompoundDrawablesRelativeWithIntrinsicBounds(null, null, kit.icon("check", kit.p.accentText, 18f), null);
-            }
-            item.setOnClickListener(view -> {
-                popup.dismiss();
-                handler.onChoice(choice.code);
-            });
-            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT
-            );
-            if (list.getChildCount() > 0) {
-                params.topMargin = dp(2);
-            }
-            list.addView(item, params);
-            if (active) {
-                item.post(() -> {
-                    item.requestFocus();
-                    scroll.scrollTo(0, Math.max(0, item.getTop() - dp(48)));
-                });
-            }
-        }
-
-        popup.showAsDropDown(anchor, 0, dp(6));
+        sheet.show();
     }
 
     private void applyUiLanguageChange() {
         boolean wasSettingsVisible = isSettingsPanelVisible();
-        boolean wasDebugVisible = debugPanel != null && debugPanel.getVisibility() == View.VISIBLE;
+        boolean wasDebugVisible = isDebugPanelVisible();
         boolean wasLyricsVisible = lyricsPageVisible;
         // The language is changed from a settings menu: come back to it at the same scroll position.
         String previousSettingsRoute = settingsRoute;
@@ -8573,6 +8773,8 @@ public class BaseLyricsActivity extends Activity implements
         if (vinylPlayerModeView != null) {
             vinylPlayerModeView.release();
         }
+        // The new lyrics page is closed until it is shown again below.
+        lyricsPageVisible = false;
         setContentView(buildContentView());
         settingsScrollMemory.putAll(previousSettingsScroll);
         settingsRoute = previousSettingsRoute;
@@ -8593,7 +8795,7 @@ public class BaseLyricsActivity extends Activity implements
         restoreNowPlayingViewsAfterUiLanguageChange();
         syncYouTubeBackgroundState();
 
-        if (!isInitialSetupComplete()) {
+        if (!isSetupFinished()) {
             onboardingStep = Math.max(0, Math.min(ONBOARDING_STEP_COUNT - 1, previousOnboardingStep));
             showOnboardingStep(onboardingStep);
             updateSpotifySetupGate(false);
@@ -8616,7 +8818,7 @@ public class BaseLyricsActivity extends Activity implements
     private void rebuildContentViewAfterConfigurationChange() {
         // Opening motion lyrics from settings closes them and turns the window in the same moment.
         boolean wasSettingsVisible = isSettingsPanelVisible() && !settingsPanelClosing;
-        boolean wasDebugVisible = debugPanel != null && debugPanel.getVisibility() == View.VISIBLE;
+        boolean wasDebugVisible = isDebugPanelVisible();
         boolean wasLyricsVisible = lyricsPageVisible;
         int previousOnboardingStep = onboardingStep;
         dismissLyricsMetaTip();
@@ -8639,7 +8841,7 @@ public class BaseLyricsActivity extends Activity implements
         }
         syncYouTubeBackgroundState();
 
-        if (!isInitialSetupComplete()) {
+        if (!isSetupFinished()) {
             onboardingStep = Math.max(0, Math.min(ONBOARDING_STEP_COUNT - 1, previousOnboardingStep));
             showOnboardingStep(onboardingStep);
             updateSpotifySetupGate(false);
@@ -8736,142 +8938,169 @@ public class BaseLyricsActivity extends Activity implements
 
     private List<LanguageChoice> uiLanguageChoices() {
         List<LanguageChoice> choices = new ArrayList<>();
-        for (AiLyricsSettings.Language language : AppI18n.UI_LANGUAGES) {
-            choices.add(new LanguageChoice(language.code, language.nativeName + " · " + language.name));
-        }
+        addLanguages(choices, AppI18n.UI_LANGUAGES);
         return choices;
     }
 
-    private TextView sectionTitle(String text) {
-        TextView title = label(text, 17f, Color.WHITE, AppFonts.bold(this));
-        title.setTag(SettingsAppearance.SECTION_TITLE);
-        return title;
+    /** Languages in their own words, then in those of the app. The English name finds them too. */
+    private void addLanguages(List<LanguageChoice> choices, List<AiLyricsSettings.Language> languages) {
+        ULocale app = ULocale.forLanguageTag(aiLyricsSettings.snapshot().uiLang);
+        LocaleDisplayNames names = LocaleDisplayNames.getInstance(app,
+                DisplayContext.CAPITALIZATION_FOR_UI_LIST_OR_MENU, DisplayContext.DIALECT_NAMES);
+        for (AiLyricsSettings.Language language : languages) {
+            // The two kinds of Chinese differ in their script. Their countries would not name it.
+            String id = "zh-CN".equals(language.code) ? "zh_Hans" : "zh-TW".equals(language.code) ? "zh_Hant" : language.code;
+            String name = "en".equals(app.getLanguage()) ? language.name : names.localeDisplayName(id);
+            choices.add(new LanguageChoice(language.code, language.nativeName + " · " + name, language.name));
+        }
     }
 
-    private TextView sectionDescription(String text) {
-        TextView view = label(text, 12f, Color.argb(160, 255, 255, 255), AppFonts.regular(this));
-        view.setLineSpacing(dp(2), 1f);
-        view.setTag(SettingsAppearance.SECTION_NOTE);
-        return view;
+    private SettingsProviderList settingsProviderList(boolean separate, SettingsProviderList.Listener listener) {
+        return new SettingsProviderList(this, settingsKit, separate, ui("label.off"),
+                ui("accessibility.move_up"), ui("accessibility.move_down"), listener);
     }
 
     private void rebuildLyricsProviderSettingsUi() {
-        if (lyricsProviderSettingsContainer == null || lyricsProviderSettings == null || settingsKit == null) {
+        if (lyricsProviderList == null || lyricsProviderSettings == null) {
             return;
         }
         LyricsProviderSettings.Snapshot snapshot = lyricsProviderSettings.snapshot();
-        lyricsProviderSettingsContainer.removeAllViews();
-        lyricsProviderTypeChips.clear();
-        for (int index = 0; index < snapshot.order.size(); index++) {
-            LyricsProviderSettings.ProviderConfig config = snapshot.config(snapshot.order.get(index));
-            if (config == null) {
-                continue;
-            }
-            View card = buildLyricsProviderSettingsCard(config, index, snapshot.order.size());
-            LinearLayout.LayoutParams params = matchWrap();
-            if (lyricsProviderSettingsContainer.getChildCount() > 0) params.topMargin = dp(8);
-            lyricsProviderSettingsContainer.addView(card, params);
+        List<SettingsProviderList.Item> items = new ArrayList<>();
+        for (String providerId : snapshot.order) {
+            LyricsProviderSettings.ProviderConfig config = snapshot.config(providerId);
+            if (config == null) continue;
+            items.add(new SettingsProviderList.Item(config.provider.id, config.provider.label, lyricsProviderTypes(config),
+                    false, config.enabled, config.provider.label + ", " + ui("lyrics_provider.enabled")));
         }
-        updateLyricsProviderOwners();
+        lyricsProviderList.show(items, settingsMenuPages.get(SETTINGS_TAB_PROVIDERS));
         updateLyricsLookupChain();
     }
 
-    /** One provider: rank, name, move up/down and on/off, then the lyric types it may return. */
-    private View buildLyricsProviderSettingsCard(
-            LyricsProviderSettings.ProviderConfig config,
-            int index,
-            int providerCount
-    ) {
-        SettingsKit kit = settingsKit;
-        LinearLayout card = kit.vertical();
-        card.setBackground(kit.rect(kit.p.surface, 12f, kit.p.line, 1f));
-        card.setPaddingRelative(dp(14), dp(12), dp(12), dp(12));
-
-        SettingsKit.AdaptiveRow top = new SettingsKit.AdaptiveRow(this, dp(120), dp(8));
-        LinearLayout identity = kit.horizontal();
-        identity.addView(settingsRank(index + 1, config.enabled), new LinearLayout.LayoutParams(dp(24), dp(24)));
-        LinearLayout names = kit.vertical();
-        names.addView(kit.text(config.provider.label, 16f, kit.p.text, kit.semi), matchWrap());
-        TextView author = kit.text(uiFormat("lyrics_provider.author_format", config.provider.author), 12.5f,
-                kit.p.text3, kit.regular);
-        names.addView(author, topMargin(matchWrap(), dp(3)));
-        names.setAlpha(config.enabled ? 1f : 0.5f);
-        LinearLayout.LayoutParams namesParams = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        namesParams.setMarginStart(dp(10));
-        identity.addView(names, namesParams);
-        top.addView(identity);
-
-        LinearLayout order = providerOrderControls(
-                index, providerCount, config.provider.label,
-                () -> {
-                    lyricsProviderSettings.moveProvider(config.provider.id, -1);
-                    onLyricsProviderSettingsChanged(true);
-                },
-                () -> {
-                    lyricsProviderSettings.moveProvider(config.provider.id, 1);
-                    onLyricsProviderSettingsChanged(true);
-                });
-        top.addView(order);
-
-        Switch enabledSwitch = new Switch(this);
-        kit.styleSwitch(enabledSwitch);
-        makeRemoteFocusable(enabledSwitch);
-        enabledSwitch.setContentDescription(config.provider.label + ", " + ui("lyrics_provider.enabled"));
-        enabledSwitch.setChecked(config.enabled);
-        enabledSwitch.setOnCheckedChangeListener((buttonView, isChecked) -> {
-            if (suppressSettingsEvents || lyricsProviderSettings == null) return;
-            lyricsProviderSettings.setProviderEnabled(config.provider.id, isChecked);
-            onLyricsProviderSettingsChanged(true);
-        });
-        top.addView(enabledSwitch);
-        card.addView(top, matchWrap());
-
-        SettingsKit.FlowLayout types = kit.flow(8f, 0f);
-        String[] typeIds = {LyricsProviderSettings.TYPE_KARAOKE, LyricsProviderSettings.TYPE_SYNCED, LyricsProviderSettings.TYPE_PLAIN};
-        String[] typeLabels = {ui("lyrics_provider.karaoke"), ui("lyrics_provider.synced"), ui("lyrics_provider.plain")};
-        String[] typeIcons = {"karaoke", "synced", "plain"};
-        Map<String, CheckBox> chips = new HashMap<>();
-        for (int typeIndex = 0; typeIndex < typeIds.length; typeIndex++) {
-            CheckBox chip = buildLyricsProviderTypeSwitch(config, typeIds[typeIndex], typeLabels[typeIndex], typeIcons[typeIndex]);
-            chips.put(typeIds[typeIndex], chip);
-            types.addView(chip);
-        }
-        lyricsProviderTypeChips.put(config.provider.id, chips);
-        card.addView(types, topMargin(matchWrap(), dp(6)));
-
-        Button project = kit.button(config.provider.label, SettingsKit.BUTTON_NORMAL, "external");
-        makeRemoteFocusable(project);
-        project.setContentDescription(config.provider.label + ", " + ui("lyrics_provider.project"));
-        project.setOnClickListener(view -> openExternalUrl(config.provider.projectUrl));
-        card.addView(project, topMargin(SettingsKit.wrap(), dp(4)));
-        return card;
+    /** The kinds of lyrics a provider may return. */
+    private String lyricsProviderTypes(LyricsProviderSettings.ProviderConfig config) {
+        List<String> types = new ArrayList<>();
+        for (String[] type : lyricsProviderTypeLabels()) if (config.allows(type[0])) types.add(type[1]);
+        return types.isEmpty() ? ui("settings.owner_none") : TextUtils.join(" · ", types);
     }
 
-    private TextView settingsRank(int rank, boolean enabled) {
+    private String[][] lyricsProviderTypeLabels() {
+        String[][] types = {
+                {LyricsProviderSettings.TYPE_KARAOKE, ui("lyrics_provider.karaoke")},
+                {LyricsProviderSettings.TYPE_SYNCED, ui("lyrics_provider.synced")},
+                {LyricsProviderSettings.TYPE_PLAIN, ui("lyrics_provider.plain")}
+        };
+        // The names carry their English term in brackets, which a list row has no room for.
+        for (String[] type : types) type[1] = type[1].replaceAll("\\s*\\([^)]*\\)", "");
+        return types;
+    }
+
+    private void setLyricsProviderEnabledFromSettings(String providerId, boolean enabled) {
+        if (suppressSettingsEvents || lyricsProviderSettings == null) return;
+        lyricsProviderSettings.setProviderEnabled(providerId, enabled);
+        onLyricsProviderSettingsChanged(true);
+    }
+
+    private List<String> enabledLyricsProviders() {
+        List<String> enabled = new ArrayList<>();
+        if (lyricsProviderSettings == null) return enabled;
+        LyricsProviderSettings.Snapshot snapshot = lyricsProviderSettings.snapshot();
+        for (String providerId : snapshot.order) {
+            LyricsProviderSettings.ProviderConfig config = snapshot.config(providerId);
+            if (config != null && config.enabled) enabled.add(providerId);
+        }
+        return enabled;
+    }
+
+    /** Places are counted among the providers in use; the ones that are off keep their stored order. */
+    private void moveLyricsProviderInSettings(int from, int to) {
+        List<String> enabled = enabledLyricsProviders();
+        if (from == to || from < 0 || to < 0 || from >= enabled.size() || to >= enabled.size()) return;
+        lyricsProviderSettings.moveProvider(enabled.get(from), enabled.get(to), to > from);
+        onLyricsProviderSettingsChanged(true);
+    }
+
+    private void openLyricsProviderPage(String providerId) {
+        settingsLyricsProviderId = providerId;
+        settingsPage(SETTINGS_ROUTE_LYRICS_PROVIDER);
+        renderLyricsProviderPage();
+        showSettingsRoute(SETTINGS_ROUTE_LYRICS_PROVIDER, false);
+    }
+
+    private void buildLyricsProviderPage() {
+        settingsLyricsProviderBody = settingsKit.vertical();
+        settingsMenuPage(SETTINGS_ROUTE_LYRICS_PROVIDER).addView(settingsLyricsProviderBody, matchWrap());
+    }
+
+    private void renderLyricsProviderPage() {
+        LinearLayout body = settingsLyricsProviderBody;
+        LyricsProviderSettings.ProviderConfig config = lyricsProviderSettings == null ? null
+                : lyricsProviderSettings.snapshot().config(settingsLyricsProviderId);
+        if (body == null || config == null) return;
         SettingsKit kit = settingsKit;
-        TextView view = kit.text(String.valueOf(rank), 12f, enabled ? kit.p.text : kit.p.text3, kit.semi);
-        view.setGravity(Gravity.CENTER);
-        view.setTextAlignment(View.TEXT_ALIGNMENT_CENTER);
-        view.setBackground(kit.rect(enabled ? kit.p.surface4 : kit.p.surface3, 4f));
-        view.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-        return view;
+        LyricsProviderSettings.Provider provider = config.provider;
+        ((TextView) ((ViewGroup) body.getParent()).getChildAt(0)).setText(provider.label);
+        SettingsMotion.layoutChange(settingsMenuPages.get(settingsRoute));
+        body.removeAllViews();
+        LinearLayout use = kit.group();
+        Switch enabled = kit.toggle(ui("lyrics_provider.enabled"), null);
+        enabled.setChecked(config.enabled);
+        makeRemoteFocusable(enabled);
+        enabled.setOnCheckedChangeListener((button, checked) -> {
+            setLyricsProviderEnabledFromSettings(provider.id, checked);
+            renderLyricsProviderPage();
+        });
+        use.addView(enabled, matchWrap());
+        List<String> order = enabledLyricsProviders();
+        int place = order.indexOf(provider.id);
+        if (place >= 0 && order.size() > 1) {
+            use.addView(kit.inlineRow(providerPlace(place, order.size()), null,
+                    providerOrderControls(place, order.size(), provider.label,
+                            () -> { moveLyricsProviderInSettings(place, place - 1); renderLyricsProviderPage(); },
+                            () -> { moveLyricsProviderInSettings(place, place + 1); renderLyricsProviderPage(); })), matchWrap());
+        }
+        body.addView(use, matchWrap());
+        LinearLayout types = kit.group();
+        for (String[] type : lyricsProviderTypeLabels()) {
+            Switch allowed = kit.toggle(type[1], null);
+            allowed.setContentDescription(provider.label + ", " + type[1]);
+            allowed.setChecked(config.allows(type[0]));
+            allowed.setEnabled(config.enabled);
+            makeRemoteFocusable(allowed);
+            allowed.setOnCheckedChangeListener((button, checked) -> {
+                if (suppressSettingsEvents || lyricsProviderSettings == null) return;
+                lyricsProviderSettings.setTypeAllowed(provider.id, type[0], checked);
+                onLyricsProviderSettingsChanged(true);
+            });
+            types.addView(allowed, matchWrap());
+        }
+        body.addView(kit.sectionHeader(ui("lyrics_provider.types"), null), topMargin(matchWrap(), dp(28)));
+        body.addView(types, matchWrap());
+        LinearLayout links = kit.group();
+        Button project = kit.actionRow(ui("lyrics_provider.project"), null, SettingsKit.ACTION_LINK);
+        makeRemoteFocusable(project);
+        project.setOnClickListener(view -> openExternalUrl(provider.projectUrl));
+        links.addView(project, matchWrap());
+        body.addView(links, topMargin(matchWrap(), dp(10)));
+    }
+
+    private String providerPlace(int index, int total) {
+        return ui("section.provider") + " " + (index + 1) + " / " + total;
     }
 
     private LinearLayout providerOrderControls(int index, int total, String providerName, Runnable moveUp, Runnable moveDown) {
         LinearLayout order = settingsKit.horizontal();
         ImageButton up = providerOrderButton("up", ui("lyrics_provider.move_up"), providerName, index > 0, moveUp);
         ImageButton down = providerOrderButton("down", ui("lyrics_provider.move_down"), providerName, index < total - 1, moveDown);
-        order.addView(up, new LinearLayout.LayoutParams(dp(44), dp(44)));
-        LinearLayout.LayoutParams downParams = new LinearLayout.LayoutParams(dp(44), dp(44));
+        order.addView(up, new LinearLayout.LayoutParams(dp(48), dp(48)));
+        LinearLayout.LayoutParams downParams = new LinearLayout.LayoutParams(dp(48), dp(48));
         downParams.setMarginStart(dp(8));
         order.addView(down, downParams);
         return order;
     }
 
     private ImageButton providerOrderButton(String icon, String action, String providerName, boolean enabled, Runnable callback) {
-        ImageButton button = settingsKit.iconButton(icon, providerName + ", " + action, 18f);
-        button.setImageDrawable(settingsKit.icon(icon, settingsKit.p.text2, 18f));
-        button.setBackground(settingsKit.pressable(settingsKit.rect(settingsKit.p.surface2, 8f, settingsKit.p.line2, 1f), 8f));
+        ImageButton button = settingsKit.iconButton(icon, providerName + ", " + action, 20f);
+        button.setBackground(settingsKit.pressable(settingsKit.rect(settingsKit.p.surface2, 14f), 14f));
         makeRemoteFocusable(button);
         button.setEnabled(enabled);
         button.setAlpha(enabled ? 1f : 0.3f);
@@ -8880,98 +9109,30 @@ public class BaseLyricsActivity extends Activity implements
         return button;
     }
 
-    private CheckBox buildLyricsProviderTypeSwitch(
-            LyricsProviderSettings.ProviderConfig config,
-            String type,
-            String label,
-            String icon
-    ) {
-        CheckBox chip = settingsKit.chip(label.replaceAll("\\s*\\([^)]*\\)", ""),
-                settingsKit.icon(icon, settingsKit.p.text3, 15f));
-        makeRemoteFocusable(chip);
-        chip.setContentDescription(config.provider.label + ", " + label);
-        chip.setChecked(config.allows(type));
-        chip.setEnabled(config.enabled);
-        chip.setAlpha(config.enabled ? 1f : 0.5f);
-        chip.setOnCheckedChangeListener((buttonView, isChecked) -> {
-            if (suppressSettingsEvents || lyricsProviderSettings == null) return;
-            lyricsProviderSettings.setTypeAllowed(config.provider.id, type, isChecked);
-            onLyricsProviderSettingsChanged(false);
-        });
-        return chip;
-    }
-
-    /** Fills the chip of the provider that is tried first for each lyric type. */
-    private void updateLyricsProviderOwners() {
-        if (lyricsProviderSettings == null || settingsKit == null) return;
-        LyricsProviderSettings.Snapshot snapshot = lyricsProviderSettings.snapshot();
-        for (String type : new String[]{LyricsProviderSettings.TYPE_KARAOKE, LyricsProviderSettings.TYPE_SYNCED,
-                LyricsProviderSettings.TYPE_PLAIN}) {
-            String owner = null;
-            for (String providerId : snapshot.order) {
-                LyricsProviderSettings.ProviderConfig config = snapshot.config(providerId);
-                if (config != null && config.enabled && config.allows(type)) {
-                    owner = providerId;
-                    break;
-                }
-            }
-            for (Map.Entry<String, Map<String, CheckBox>> entry : lyricsProviderTypeChips.entrySet()) {
-                CheckBox chip = entry.getValue().get(type);
-                if (chip != null) settingsKit.paintChip(chip, entry.getKey().equals(owner));
-            }
-        }
-    }
-
-    /** The lookup order as a chain: ivLyrics Sync first when preferred, then lyric types or providers. */
+    /** The resulting lookup order in words: ivLyrics Sync first when preferred, then lyric types or providers. */
     private void updateLyricsLookupChain() {
-        if (lyricsLookupChain == null || lyricsProviderSettings == null || settingsKit == null) return;
-        SettingsKit kit = settingsKit;
-        lyricsLookupChain.removeAllViews();
+        if (lyricsLookupChain == null || lyricsProviderSettings == null) return;
         LyricsProviderSettings.Snapshot snapshot = lyricsProviderSettings.snapshot();
         List<String> steps = new ArrayList<>();
         if (snapshot.preferSyncDataProvider) steps.add("ivLyrics Sync");
         if (snapshot.typeFirst) {
-            for (String key : new String[]{"lyrics_provider.karaoke", "lyrics_provider.synced", "lyrics_provider.plain"}) {
-                steps.add(ui(key).replaceAll("\\s*\\([^)]*\\)", ""));
-            }
+            for (String[] type : lyricsProviderTypeLabels()) steps.add(type[1]);
         } else {
-            for (String providerId : snapshot.order) {
-                LyricsProviderSettings.ProviderConfig config = snapshot.config(providerId);
-                if (config != null && config.enabled) steps.add(config.provider.label);
-            }
+            for (String providerId : enabledLyricsProviders()) steps.add(snapshot.config(providerId).provider.label);
         }
-        StringBuilder description = new StringBuilder();
-        for (int index = 0; index < steps.size(); index++) {
-            if (index > 0) {
-                ImageView arrow = new ImageView(this);
-                arrow.setImageDrawable(kit.icon("right", kit.p.text4, 14f));
-                arrow.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-                lyricsLookupChain.addView(arrow);
-                description.append(" → ");
-            }
-            boolean sync = index == 0 && snapshot.preferSyncDataProvider;
-            TextView step = kit.text(steps.get(index), 13f, sync ? kit.p.accentText : kit.p.text, kit.semi);
-            step.setPaddingRelative(dp(10), dp(6), dp(10), dp(6));
-            step.setBackground(sync ? kit.rect(kit.p.accentSoft, 6f, kit.p.accentLine, 1f)
-                    : kit.rect(kit.p.surface2, 6f, kit.p.line2, 1f));
-            step.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-            lyricsLookupChain.addView(step);
-            description.append(steps.get(index));
-        }
-        lyricsLookupChain.setContentDescription(description.toString());
+        lyricsLookupChain.setText(settingsKit.steps(steps));
+        lyricsLookupChain.setContentDescription(TextUtils.join(", ", steps));
     }
 
     private void onLyricsProviderSettingsChanged(boolean rebuildProviderCards) {
         if (rebuildProviderCards) {
             rebuildLyricsProviderSettingsUi();
         } else {
-            updateLyricsProviderOwners();
             updateLyricsLookupChain();
         }
         if (lyricsRepository != null) {
             lyricsRepository.invalidateProviderSelection();
         }
-        showSavedToast(ui("toast.lyrics_provider_settings_saved"));
         if (pendingLyricsProviderReload != null) {
             handler.removeCallbacks(pendingLyricsProviderReload);
         }
@@ -8998,170 +9159,57 @@ public class BaseLyricsActivity extends Activity implements
         }
     }
 
-    /** The six-step Spotify developer dashboard guide as one card with progress, copy rows and navigation. */
-    private LinearLayout buildSpotifyApiSetupInstructions() {
-        SettingsKit kit = settingsKit;
-        LinearLayout group = kit.group();
-        LinearLayout card = kit.vertical();
-        card.setPaddingRelative(dp(16), dp(14), dp(16), dp(16));
-        group.addView(card, matchWrap());
-
-        LinearLayout header = kit.horizontal();
-        TextView heading = kit.text(ui("section.spotify_api") + " · " + ui("settings.title"), 13.5f, kit.p.text, kit.semi);
-        header.addView(heading, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        TextView stepCounter = kit.pill("", SettingsKit.TONE_NEUTRAL);
-        stepCounter.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
-        LinearLayout.LayoutParams counterParams = SettingsKit.wrap();
-        counterParams.setMarginStart(dp(8));
-        header.addView(stepCounter, counterParams);
-        card.addView(header, matchWrap());
-
-        final int stepCount = 6;
-        LinearLayout progress = kit.horizontal();
-        View[] segments = new View[stepCount];
-        for (int index = 0; index < stepCount; index++) {
-            segments[index] = new View(this);
-            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0, dp(3), 1f);
-            if (index > 0) params.setMarginStart(dp(4));
-            progress.addView(segments[index], params);
+    /** How to register an app on Spotify's dashboard: numbered steps with the values to copy. */
+    private void showSpotifyGuide(SettingsKit kit) {
+        if (spotifyGuideSheet != null) return;
+        String[][] values = {{"Dashboard URL", SPOTIFY_DASHBOARD_URL}, {"App name", "trackinfo"},
+                {"App description", "trackinfo"}, {"Redirect URIs", "https://localhost/"}, null, null};
+        SettingsSheet sheet = new SettingsSheet(this, kit, ui("onboarding.spotify_help"), null);
+        LinearLayout list = sheet.body();
+        list.setPaddingRelative(dp(24), dp(4), dp(24), dp(8));
+        for (int step = 0; step < values.length; step++) {
+            LinearLayout row = kit.horizontal();
+            row.setGravity(Gravity.TOP);
+            row.addView(kit.text(String.valueOf(step + 1), 15.5f, kit.p.accentText, kit.semi),
+                    new LinearLayout.LayoutParams(dp(28), ViewGroup.LayoutParams.WRAP_CONTENT));
+            LinearLayout texts = kit.vertical();
+            TextView title = kit.text(ui("spotify.step" + step + ".title"), 15.5f, kit.p.text, kit.semi);
+            title.setLineSpacing(dp(3), 1f);
+            texts.addView(title, matchWrap());
+            TextView description = kit.text(ui("spotify.step" + step + ".desc"), 14f, kit.p.text2, kit.regular);
+            description.setLineSpacing(dp(4), 1f);
+            texts.addView(description, topMargin(matchWrap(), dp(6)));
+            if (values[step] != null) {
+                texts.addView(copyRow(kit, values[step][0], values[step][1]), topMargin(matchWrap(), dp(10)));
+            }
+            row.addView(texts, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            list.addView(row, topMargin(matchWrap(), dp(step == 0 ? 0 : 24)));
         }
-        progress.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-        card.addView(progress, topMargin(matchWrap(), dp(10)));
-
-        TextView title = kit.text("", 16f, kit.p.text, kit.semi);
-        title.setLineSpacing(dp(2), 1f);
-        card.addView(title, topMargin(matchWrap(), dp(14)));
-        LinearLayout body = kit.vertical();
-        card.addView(body, topMargin(matchWrap(), dp(8)));
-
-        SettingsKit.AdaptiveRow nav = new SettingsKit.AdaptiveRow(this, dp(120), dp(8));
-        LinearLayout lead = kit.horizontal();
-        Button openButton = kit.button(ui("button.open_browser"), SettingsKit.BUTTON_NORMAL, "external");
-        makeRemoteFocusable(openButton);
-        openButton.setOnClickListener(view -> startActivity(new Intent(
-                Intent.ACTION_VIEW,
-                Uri.parse("https://developer.spotify.com/dashboard")
-        )));
-        lead.addView(openButton, SettingsKit.wrap());
-        nav.addView(lead);
-        Button previousButton = kit.button(ui("button.previous"), SettingsKit.BUTTON_NORMAL, null);
-        makeRemoteFocusable(previousButton);
-        nav.addView(previousButton);
-        Button nextButton = kit.button(ui("button.next"), SettingsKit.BUTTON_PRIMARY, null);
-        makeRemoteFocusable(nextButton);
-        nav.addView(nextButton);
-        card.addView(nav, topMargin(matchWrap(), dp(14)));
-
-        final int[] currentStep = {Math.max(0, Math.min(stepCount - 1, spotifyInstructionStep))};
-        final Runnable[] refresh = new Runnable[1];
-        refresh[0] = () -> {
-            body.removeAllViews();
-            int step = currentStep[0];
-            spotifyInstructionStep = step;
-            stepCounter.setText(uiFormat("onboarding.step_format", step + 1, stepCount));
-            for (int index = 0; index < stepCount; index++) {
-                int color = index == step ? kit.p.accent : index < step ? kit.p.accentLine : kit.p.surface4;
-                segments[index].setBackground(kit.rect(color, 2f));
-            }
-            switch (step) {
-                case 0:
-                    title.setText(ui("spotify.step0.title"));
-                    addSpotifyInstructionText(body, ui("spotify.step0.desc"));
-                    body.addView(copyableInstructionRow("Dashboard URL", "https://developer.spotify.com/dashboard"), topMargin(matchWrap(), dp(10)));
-                    break;
-                case 1:
-                    title.setText(ui("spotify.step1.title"));
-                    addSpotifyInstructionText(body, ui("spotify.step1.desc"));
-                    body.addView(copyableInstructionRow("App name", "trackinfo"), topMargin(matchWrap(), dp(10)));
-                    break;
-                case 2:
-                    title.setText(ui("spotify.step2.title"));
-                    addSpotifyInstructionText(body, ui("spotify.step2.desc"));
-                    body.addView(copyableInstructionRow("App description", "trackinfo"), topMargin(matchWrap(), dp(10)));
-                    break;
-                case 3:
-                    title.setText(ui("spotify.step3.title"));
-                    addSpotifyInstructionText(body, ui("spotify.step3.desc"));
-                    body.addView(copyableInstructionRow("Redirect URIs", "https://localhost/"), topMargin(matchWrap(), dp(10)));
-                    break;
-                case 4:
-                    title.setText(ui("spotify.step4.title"));
-                    addSpotifyInstructionText(body, ui("spotify.step4.desc"));
-                    break;
-                default:
-                    title.setText(ui("spotify.step5.title"));
-                    addSpotifyInstructionText(body, ui("spotify.step5.desc"));
-                    break;
-            }
-            openButton.setVisibility(step == 0 ? View.VISIBLE : View.GONE);
-            previousButton.setEnabled(step > 0);
-            previousButton.setAlpha(step > 0 ? 1f : 0.45f);
-            nextButton.setText(step == stepCount - 1 ? ui("button.restart") : ui("button.next"));
-        };
-        previousButton.setOnClickListener(view -> {
-            if (currentStep[0] > 0) {
-                currentStep[0]--;
-                refresh[0].run();
-            }
+        makeRemoteFocusable(sheet.addAction(ui("button.open_browser"), SettingsKit.BUTTON_PRIMARY,
+                () -> openExternalUrl(SPOTIFY_DASHBOARD_URL)));
+        spotifyGuideSheet = sheet;
+        sheet.setOnDismissListener(ignored -> {
+            if (spotifyGuideSheet == sheet) spotifyGuideSheet = null;
         });
-        nextButton.setOnClickListener(view -> {
-            currentStep[0] = currentStep[0] >= stepCount - 1 ? 0 : currentStep[0] + 1;
-            refresh[0].run();
-        });
-        refresh[0].run();
-        registerSetting(group, ui("spotify.step0.title"), ui("spotify.step0.desc"), null);
-        return group;
+        sheet.show();
     }
 
-    private void addSpotifyInstructionText(LinearLayout parent, String text) {
-        TextView view = settingsKit.text(text, 14f, settingsKit.p.text2, settingsKit.regular);
-        view.setLineSpacing(dp(3), 1f);
-        parent.addView(view, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-        ));
-    }
-
-    private LinearLayout copyableInstructionRow(String title, String value) {
-        SettingsKit kit = settingsKit;
-        LinearLayout box = kit.vertical();
-        box.setBackground(kit.rect(kit.p.surface2, 8f, kit.p.line, 1f));
-        box.setPaddingRelative(dp(12), dp(10), dp(8), dp(10));
-        SettingsKit.AdaptiveRow row = new SettingsKit.AdaptiveRow(this, dp(140), dp(10));
-        LinearLayout textColumn = kit.vertical();
-        TextView titleView = kit.text(title, 12f, kit.p.text3, kit.regular);
-        textColumn.addView(titleView, matchWrap());
-        TextView valueView = kit.text(value, 13.5f, kit.p.text, Typeface.MONOSPACE);
-        valueView.setLineSpacing(dp(2), 1f);
-        valueView.setTextIsSelectable(true);
-        textColumn.addView(valueView, topMargin(matchWrap(), dp(4)));
-        row.addView(textColumn);
-        Button copyButton = kit.button(ui("button.copy"), SettingsKit.BUTTON_NORMAL, "copy");
-        makeRemoteFocusable(copyButton);
-        copyButton.setContentDescription(ui("button.copy") + ", " + title);
-        copyButton.setOnClickListener(view -> copyTextToClipboard(title, value));
-        row.addView(copyButton);
-        box.addView(row, matchWrap());
-        return box;
-    }
-
-    /**
-     * One of a dialog's side-by-side actions. It keeps its former fixed height for one line at the
-     * default font size and grows with wrapped translations or a large system font instead of clipping;
-     * MATCH_PARENT in the wrap-content row gives both actions the height of the taller one.
-     */
-    private LinearLayout.LayoutParams dialogActionParams(TextView button, int minHeightDp, float weight) {
-        keepActionMinimumSize(button, 48, minHeightDp);
-        return new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, weight);
-    }
-
-    /** Replaces the 48dp settings minimum with a compact control's own minimum; content can still grow. */
-    private void keepActionMinimumSize(TextView button, int minWidthDp, int minHeightDp) {
-        button.setMinWidth(dp(minWidthDp));
-        button.setMinimumWidth(dp(minWidthDp));
-        button.setMinHeight(dp(minHeightDp));
-        button.setMinimumHeight(dp(minHeightDp));
-        button.setPadding(button.getPaddingLeft(), dp(8), button.getPaddingRight(), dp(8));
+    /** A value to paste elsewhere; pressing anywhere on it copies it. */
+    private View copyRow(SettingsKit kit, String title, String value) {
+        Button row = kit.actionRow(value, null, SettingsKit.ACTION_NORMAL);
+        row.setTextSize(14.5f);
+        row.setTypeface(Typeface.MONOSPACE);
+        row.setTextColor(kit.p.text);
+        row.setPaddingRelative(dp(16), dp(10), dp(14), dp(10));
+        row.setMinHeight(dp(48));
+        row.setMinimumHeight(dp(48));
+        row.setBackground(kit.pressable(kit.rect(kit.p.surface2, 14f), 14f));
+        row.setCompoundDrawablePadding(dp(12));
+        row.setCompoundDrawablesRelativeWithIntrinsicBounds(null, null, kit.icon("copy", kit.p.text3, 20f), null);
+        row.setContentDescription(ui("button.copy") + ", " + title + ", " + value);
+        makeRemoteFocusable(row);
+        row.setOnClickListener(view -> copyTextToClipboard(title, value));
+        return row;
     }
 
     private void copyTextToClipboard(String label, String value) {
@@ -9170,20 +9218,6 @@ public class BaseLyricsActivity extends Activity implements
             clipboard.setPrimaryClip(ClipData.newPlainText(label, value));
             showSavedToast(uiFormat("toast.copied_format", value));
         }
-    }
-
-    private Switch settingSwitch(String title, String subtitle) {
-        Switch view = new Switch(this);
-        view.setText(SettingsAppearance.switchLabel(this, title, subtitle));
-        view.setTextColor(SettingsAppearance.TEXT);
-        view.setTextSize(15f);
-        view.setTypeface(AppFonts.semiBold(this));
-        view.setPadding(dp(16), dp(14), dp(16), dp(14));
-        view.setMinHeight(dp(56));
-        view.setBackground(SettingsAppearance.surface(this, SettingsAppearance.SURFACE, 18, false));
-        view.setLineSpacing(dp(2), 1f);
-        SettingsAppearance.styleSwitch(view);
-        return view;
     }
 
     private void buildCloudSettingsControl(LinearLayout section) {
@@ -9226,20 +9260,22 @@ public class BaseLyricsActivity extends Activity implements
                 status = uiFormat("cloud_sync.status_found_format", cloudSettingsRecord.revision, updated);
             }
             cloudSettingsStatusView.setText(status);
+            SettingsKit.setBusy(cloudSettingsStatusView, cloudSettingsRequestInFlight);
         }
         boolean enabled = authenticated && !cloudSettingsRequestInFlight;
-        if (cloudSettingsRefreshButton != null) cloudSettingsRefreshButton.setEnabled(enabled);
-        if (cloudSettingsUploadButton != null) cloudSettingsUploadButton.setEnabled(enabled);
-        if (cloudSettingsApplyButton != null) {
-            boolean canApply = enabled && cloudSettingsLoaded && cloudSettingsRecord.exists;
-            cloudSettingsApplyButton.setEnabled(canApply);
-            cloudSettingsApplyButton.setAlpha(canApply ? 1f : 0.45f);
-        }
-        if (cloudSettingsDeleteButton != null) cloudSettingsDeleteButton.setEnabled(enabled);
-        float alpha = enabled ? 1f : 0.45f;
-        if (cloudSettingsRefreshButton != null) cloudSettingsRefreshButton.setAlpha(alpha);
-        if (cloudSettingsUploadButton != null) cloudSettingsUploadButton.setAlpha(alpha);
-        if (cloudSettingsDeleteButton != null) cloudSettingsDeleteButton.setAlpha(alpha);
+        boolean canApply = enabled && cloudSettingsLoaded && cloudSettingsRecord.exists;
+        showSettingsAccountAction(cloudSettingsRefreshButton, authenticated, enabled);
+        showSettingsAccountAction(cloudSettingsUploadButton, authenticated, enabled);
+        showSettingsAccountAction(cloudSettingsApplyButton, authenticated, canApply);
+        showSettingsAccountAction(cloudSettingsDeleteButton, authenticated, enabled);
+        tidySettingsSections();
+    }
+
+    private void showSettingsAccountAction(View action, boolean shown, boolean enabled) {
+        if (action == null) return;
+        action.setVisibility(shown ? View.VISIBLE : View.GONE);
+        action.setEnabled(enabled);
+        action.setAlpha(enabled ? 1f : 0.45f);
     }
 
     private void refreshCloudSettings() {
@@ -9273,12 +9309,8 @@ public class BaseLyricsActivity extends Activity implements
 
     private void confirmApplyCloudSettings() {
         if (!cloudSettingsLoaded || !cloudSettingsRecord.exists) return;
-        new AlertDialog.Builder(this)
-                .setTitle(ui("cloud_sync.apply"))
-                .setMessage(ui("cloud_sync.confirm_apply"))
-                .setNegativeButton(android.R.string.cancel, null)
-                .setPositiveButton(android.R.string.ok, (dialog, which) -> applyCloudSettings())
-                .show();
+        SettingsSheet.confirm(this, settingsKit, ui("cloud_sync.apply"), ui("cloud_sync.confirm_apply"),
+                ui("button.cancel"), false, this::applyCloudSettings);
     }
 
     private void applyCloudSettings() {
@@ -9308,12 +9340,8 @@ public class BaseLyricsActivity extends Activity implements
 
     private void confirmDeleteCloudSettings() {
         if (!prepareCloudSettingsOperation()) return;
-        new AlertDialog.Builder(this)
-                .setTitle(ui("cloud_sync.delete"))
-                .setMessage(ui("cloud_sync.confirm_delete"))
-                .setNegativeButton(android.R.string.cancel, null)
-                .setPositiveButton(android.R.string.ok, (dialog, which) -> deleteCloudSettings())
-                .show();
+        SettingsSheet.confirm(this, settingsKit, ui("cloud_sync.delete"), ui("cloud_sync.confirm_delete"),
+                ui("button.cancel"), true, this::deleteCloudSettings);
     }
 
     private void deleteCloudSettings() {
@@ -9411,30 +9439,20 @@ public class BaseLyricsActivity extends Activity implements
         cloudSettingsStatusOverride = key;
         updateCloudSettingsControls();
         appendLog("cloud settings failed: " + error.getMessage());
-        showSavedToast(ui(key));
-        if ("cloud_sync.monthly_required".equals(key) && !isFinishing()) {
-            new AlertDialog.Builder(this)
-                    .setTitle(ui("cloud_sync.section"))
-                    .setMessage(ui("cloud_sync.monthly_required"))
-                    .setPositiveButton(android.R.string.ok, null)
-                    .show();
+        if ("cloud_sync.monthly_required".equals(key) && !isFinishing() && settingsKit != null) {
+            SettingsSheet sheet = new SettingsSheet(this, settingsKit, ui("cloud_sync.section"), ui(key));
+            sheet.addAction(ui("button.ok"), SettingsKit.BUTTON_PRIMARY, sheet::dismiss);
+            sheet.show();
+        } else {
+            showSavedToast(ui(key));
         }
     }
 
     private void buildCreatorPrivacyControl(LinearLayout section) {
         LinearLayout group = settingsGroup(section);
-        LinearLayout noteRow = settingsKit.vertical();
-        noteRow.setPaddingRelative(dp(16), dp(14), dp(16), dp(14));
-        LinearLayout note = settingsKit.note("", SettingsKit.TONE_INFO);
-        creatorPrivacyNoteText = (TextView) note.getChildAt(1);
-        creatorPrivacyNoteText.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
-        noteRow.addView(note, matchWrap());
-        creatorPrivacyNoteRow = noteRow;
-        group.addView(noteRow, matchWrap());
         creatorPrivacyStatusView = settingsKit.text("", 14f, settingsKit.p.text2, settingsKit.regular);
         creatorPrivacyStatusView.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
-        creatorPrivacyStatusRow = settingsKit.statusLine(creatorPrivacyStatusView);
-        group.addView(creatorPrivacyStatusRow, matchWrap());
+        group.addView(settingsKit.statusLine(creatorPrivacyStatusView), matchWrap());
 
         creatorPrivacyAccountButton = settingsAction(group, ui("creator_privacy.login"), null, SettingsKit.ACTION_NORMAL, view -> {
             if (creatorPrivacyRepository == null || creatorPrivacyRequestInFlight) {
@@ -9450,7 +9468,7 @@ public class BaseLyricsActivity extends Activity implements
         creatorPrivacyRefreshButton = settingsAction(group, ui("creator_privacy.refresh"), null, SettingsKit.ACTION_NORMAL,
                 view -> refreshCreatorPrivacy(true));
 
-        creatorProfilePrivacySwitch = settingsToggle(group, ui("creator_privacy.private_title"), ui("creator_privacy.private_desc"));
+        creatorProfilePrivacySwitch = settingsToggle(group, ui("creator_privacy.private_title"), ui("creator_privacy.private_desc"), true);
         creatorProfilePrivacySwitch.setOnCheckedChangeListener((buttonView, isChecked) -> {
             if (suppressSettingsEvents || creatorPrivacyRepository == null) {
                 return;
@@ -9475,7 +9493,7 @@ public class BaseLyricsActivity extends Activity implements
         if (creatorProfilePrivacySwitch != null) {
             setCreatorPrivacySwitchChecked(authenticated && creatorPrivacyLoaded && creatorProfilePrivate);
             creatorProfilePrivacySwitch.setEnabled(controlsEnabled);
-            creatorProfilePrivacySwitch.setAlpha(authenticated ? 1f : 0.58f);
+            creatorProfilePrivacySwitch.setVisibility(authenticated ? View.VISIBLE : View.GONE);
         }
         if (creatorPrivacyStatusView != null) {
             String status;
@@ -9491,11 +9509,7 @@ public class BaseLyricsActivity extends Activity implements
                         : ui("creator_privacy.status_public");
             }
             creatorPrivacyStatusView.setText(status);
-            // Signed out, the status is the lab's sign-in note; signed in, a plain status line.
-            boolean note = !authenticated && !creatorPrivacyRequestInFlight;
-            if (creatorPrivacyNoteText != null) creatorPrivacyNoteText.setText(status);
-            if (creatorPrivacyNoteRow != null) creatorPrivacyNoteRow.setVisibility(note ? View.VISIBLE : View.GONE);
-            if (creatorPrivacyStatusRow != null) creatorPrivacyStatusRow.setVisibility(note ? View.GONE : View.VISIBLE);
+            SettingsKit.setBusy(creatorPrivacyStatusView, creatorPrivacyRequestInFlight);
         }
         if (creatorPrivacyAccountButton != null) {
             creatorPrivacyAccountButton.setText(authenticated
@@ -9710,63 +9724,6 @@ public class BaseLyricsActivity extends Activity implements
         return aiLyricsSettings == null ? "en" : aiLyricsSettings.snapshot().uiLang;
     }
 
-    private LinearLayout settingField(String title, String subtitle, EditText input) {
-        LinearLayout field = new LinearLayout(this);
-        field.setOrientation(LinearLayout.VERTICAL);
-        field.setPadding(dp(14), dp(12), dp(14), dp(12));
-        field.setBackground(SettingsAppearance.surface(this, SettingsAppearance.SURFACE, 18, false));
-
-        TextView label = label(title, 15f, SettingsAppearance.TEXT, AppFonts.semiBold(this));
-        field.addView(label, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-
-        if (subtitle != null && !subtitle.trim().isEmpty()) {
-            TextView helper = label(subtitle, 12.5f, SettingsAppearance.MUTED, AppFonts.regular(this));
-            helper.setLineSpacing(dp(2), 1f);
-            field.addView(helper, topMargin(matchWrap(), dp(5)));
-        }
-
-        if (input.getId() == View.NO_ID) input.setId(View.generateViewId());
-        label.setLabelFor(input.getId());
-        field.addView(input, topMargin(matchWrap(), dp(9)));
-        return field;
-    }
-
-    private LinearLayout settingGroup(String title, String subtitle, View body) {
-        LinearLayout field = new LinearLayout(this);
-        field.setOrientation(LinearLayout.VERTICAL);
-        field.setPadding(dp(14), dp(12), dp(14), dp(12));
-        trackPanelSurface(field, 18, false);
-
-        TextView label = trackPanelLabel(title, 15f, false, AppFonts.semiBold(this));
-        field.addView(label, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-
-        if (subtitle != null && !subtitle.trim().isEmpty()) {
-            TextView helper = trackPanelLabel(subtitle, 12.5f, true, AppFonts.regular(this));
-            helper.setLineSpacing(dp(2), 1f);
-            field.addView(helper, topMargin(matchWrap(), dp(5)));
-        }
-
-        field.addView(body, topMargin(matchWrap(), dp(10)));
-        return field;
-    }
-
-    private LinearLayout buildSliderRow(SeekBar seekBar, TextView valueView) {
-        LinearLayout container = new LinearLayout(this);
-        container.setOrientation(LinearLayout.HORIZONTAL);
-        container.setGravity(Gravity.CENTER_VERTICAL);
-        SettingsAppearance.styleSlider(seekBar);
-        trackPanelStyle(seekBar, kit -> {
-            seekBar.setProgressTintList(ColorStateList.valueOf(kit.p.accent));
-            seekBar.setProgressBackgroundTintList(ColorStateList.valueOf(kit.p.switchOff));
-            seekBar.setThumbTintList(ColorStateList.valueOf(kit.p.accent));
-        });
-        container.addView(seekBar, new LinearLayout.LayoutParams(0, dp(44), 1f));
-        LinearLayout.LayoutParams valueParams = new LinearLayout.LayoutParams(dp(48), ViewGroup.LayoutParams.WRAP_CONTENT);
-        valueParams.leftMargin = dp(8);
-        container.addView(valueView, valueParams);
-        return container;
-    }
-
     private LinearLayout buildPollinationsAuthControl() {
         SettingsKit kit = settingsKit;
         LinearLayout container = kit.vertical();
@@ -9821,83 +9778,56 @@ public class BaseLyricsActivity extends Activity implements
         return list;
     }
 
-    /** Vocal colour swatches grouped by voice (Normal, Duet, Male, Female) with a reset action. */
+    /** Vocal colours by voice (Normal, Duet, Male, Female), each a round swatch that opens the picker. */
     private void buildSpeakerColorSettingsList(LinearLayout group) {
         SettingsKit kit = settingsKit;
-        speakerColorValueViews.clear();
         speakerColorSwatches.clear();
-        LinearLayout body = kit.vertical();
-        body.setPaddingRelative(dp(16), dp(14), dp(16), dp(16));
         AiLyricsSettings.SpeakerColorSettings settings = aiLyricsSettings == null
                 ? AiLyricsSettings.SpeakerColorSettings.defaults() : aiLyricsSettings.snapshot().speakerColors;
-        // Each cell must fit its 12sp hex caption at the system font size, so narrow screens use fewer columns.
-        // SettingsKit.columns scales the minimum width by the font scale itself, so it is divided out here.
-        android.text.TextPaint hexProbe = new android.text.TextPaint();
-        hexProbe.setTypeface(Typeface.MONOSPACE);
-        hexProbe.setTextSize(android.util.TypedValue.applyDimension(android.util.TypedValue.COMPLEX_UNIT_SP, 12f,
-                getResources().getDisplayMetrics()));
-        float columnScale = Math.max(1f, Math.min(2f, getResources().getConfiguration().fontScale));
-        float cellMinDp = Math.max(50f, (hexProbe.measureText("#FFFFFF") / getResources().getDisplayMetrics().density + 9f)
-                / columnScale);
-        String previousCategory = "";
-        SettingsKit.ColumnsLayout cells = null;
+        String category = "";
+        LinearLayout swatches = null;
         for (AiLyricsSettings.SpeakerColorSlot slot : AiLyricsSettings.SPEAKER_COLOR_SLOTS) {
-            if (!slot.titleKey.equals(previousCategory) || cells == null) {
-                previousCategory = slot.titleKey;
-                TextView heading = kit.text(ui(slot.titleKey), 13f, kit.p.text2, kit.semi);
-                body.addView(heading, topMargin(matchWrap(), body.getChildCount() == 0 ? 0 : dp(14)));
-                cells = kit.columns(5, cellMinDp, 6f);
-                body.addView(cells, topMargin(matchWrap(), dp(8)));
+            if (!slot.titleKey.equals(category) || swatches == null) {
+                category = slot.titleKey;
+                swatches = kit.horizontal();
+                group.addView(kit.inlineRow(ui(slot.titleKey), null, swatches), matchWrap());
             }
             String color = settings.hex(slot.id);
-            LinearLayout cell = kit.vertical();
-            cell.setGravity(Gravity.CENTER_HORIZONTAL);
-            cell.setPadding(dp(4), dp(5), dp(4), dp(6));
-            cell.setMinimumHeight(dp(48));
-            cell.setBackground(kit.pressable(kit.rect(kit.p.surface2, 8f, kit.p.line, 1f), 8f));
+            FrameLayout cell = new FrameLayout(this);
+            cell.setBackground(kit.pressable(kit.rect(0x00000000, 24f), 24f));
             cell.setClickable(true);
+            SettingsKit.buttonRole(cell);
             makeRemoteFocusable(cell);
             View swatch = new View(this);
             swatch.setBackground(speakerSwatchDrawable(color, slot));
             swatch.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-            cell.addView(swatch, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(30)));
-            TextView hex = kit.text(color.toUpperCase(Locale.ROOT), 12f, kit.p.text3, Typeface.MONOSPACE);
-            hex.setGravity(Gravity.CENTER);
-            hex.setTextAlignment(View.TEXT_ALIGNMENT_CENTER);
-            hex.setSingleLine(true);
-            hex.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-            cell.addView(hex, topMargin(matchWrap(), dp(5)));
+            cell.addView(swatch, new FrameLayout.LayoutParams(dp(30), dp(30), Gravity.CENTER));
             cell.setContentDescription(speakerColorSlotLabel(slot) + ", " + color);
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 cell.setTooltipText(speakerColorSlotLabel(slot) + " · " + color);
             }
             cell.setOnClickListener(view -> showSpeakerColorPicker(slot));
-            cells.addView(cell);
+            swatches.addView(cell, new LinearLayout.LayoutParams(dp(48), dp(48)));
             speakerColorSwatches.put(slot.id, cell);
-            speakerColorValueViews.put(slot.id, hex);
             registerSetting(cell, speakerColorSlotLabel(slot), null, null);
         }
-        group.addView(body, matchWrap());
-        LinearLayout footer = kit.horizontal();
-        footer.setGravity(Gravity.CENTER_VERTICAL | Gravity.END);
-        footer.setPaddingRelative(dp(16), dp(10), dp(16), dp(12));
-        Button reset = kit.button(ui("button.reset_colors"), SettingsKit.BUTTON_NORMAL, "reset");
+        Button reset = kit.actionRow(ui("button.reset_colors"), null, SettingsKit.ACTION_NORMAL);
         makeRemoteFocusable(reset);
         reset.setOnClickListener(view -> resetSpeakerColorSettingsFromUi());
-        footer.addView(reset, SettingsKit.wrap());
-        group.addView(footer, matchWrap());
+        group.addView(reset, matchWrap());
         registerSetting(reset, ui("button.reset_colors"), ui("section.speaker_colors"), null);
     }
 
     private android.graphics.drawable.Drawable speakerSwatchDrawable(String color, AiLyricsSettings.SpeakerColorSlot slot) {
-        GradientDrawable swatch = roundDrawable(parseColor(color, slot == null ? Color.WHITE : slot.defaultColorInt()), dp(4));
-        swatch.setStroke(Math.max(1, dp(1)), 0x40808080);
+        GradientDrawable swatch = roundDrawable(parseColor(color, slot == null ? Color.WHITE : slot.defaultColorInt()), dp(15));
+        // Keeps white on white and black on black visible.
+        swatch.setStroke(Math.max(1, dp(1)), 0x33808080);
         return swatch;
     }
 
     private GradientDrawable solidSwatchDrawable(String color) {
-        GradientDrawable swatch = roundDrawable(parseColor(color, Color.rgb(30, 58, 138)), dp(5));
-        swatch.setStroke(Math.max(1, dp(1)), 0x40808080);
+        GradientDrawable swatch = roundDrawable(parseColor(color, Color.rgb(30, 58, 138)), dp(14));
+        swatch.setStroke(Math.max(1, dp(1)), 0x33808080);
         return swatch;
     }
 
@@ -9907,10 +9837,11 @@ public class BaseLyricsActivity extends Activity implements
                 ? "#1e3a8a"
                 : aiLyricsSettings.snapshot().background.solidColor;
         LinearLayout button = kit.horizontal();
-        button.setPaddingRelative(dp(7), dp(7), dp(12), dp(7));
+        button.setPaddingRelative(dp(10), dp(8), dp(14), dp(8));
         button.setMinimumHeight(dp(48));
-        button.setBackground(kit.pressable(kit.rect(kit.p.surface2, 8f, kit.p.line2, 1f), 8f));
+        button.setBackground(kit.pressable(kit.rect(kit.p.surface2, 14f), 14f));
         button.setClickable(true);
+        SettingsKit.buttonRole(button);
         makeRemoteFocusable(button);
         backgroundSolidColorSwatch = new View(this);
         backgroundSolidColorSwatch.setBackground(solidSwatchDrawable(color));
@@ -9924,47 +9855,27 @@ public class BaseLyricsActivity extends Activity implements
         return button;
     }
 
-    private LinearLayout buildLyricsBackgroundSolidColorControl() {
-        LinearLayout row = new LinearLayout(this);
-        row.setOrientation(LinearLayout.HORIZONTAL);
-        row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setPadding(0, dp(2), 0, 0);
-
+    private View buildLyricsBackgroundSolidColorControl() {
+        SettingsKit kit = trackPanelKit;
         AiLyricsSettings.BackgroundSettings background = editableTrackBackgroundSettings();
         String color = background == null ? "#1e3a8a" : background.solidColor;
+        LinearLayout button = kit.horizontal();
+        button.setPaddingRelative(dp(10), dp(8), dp(14), dp(8));
+        button.setMinimumHeight(dp(48));
+        button.setBackground(kit.pressable(kit.rect(kit.p.surface2, 14f), 14f));
+        button.setClickable(true);
+        SettingsKit.buttonRole(button);
+        makeRemoteFocusable(button);
         lyricsBackgroundSolidColorSwatch = new View(this);
-        lyricsBackgroundSolidColorSwatch.setBackground(roundDrawable(parseColor(color, Color.rgb(30, 58, 138)), dp(10)));
-        row.addView(lyricsBackgroundSolidColorSwatch, new LinearLayout.LayoutParams(dp(42), dp(42)));
-
-        TextView label = trackPanelLabel(ui("speaker_color.hex_hint"), 12f, true, AppFonts.regular(this));
-        LinearLayout.LayoutParams labelParams = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        labelParams.leftMargin = dp(10);
-        row.addView(label, labelParams);
-
-        lyricsBackgroundSolidColorValueView = colorValueButton(color);
-        TextView value = lyricsBackgroundSolidColorValueView;
-        trackPanelStyle(value, kit -> {
-            value.setTextColor(kit.p.text);
-            value.setBackground(trackPanelAction(kit, kit.p.surface3, 9));
-        });
-        row.addView(value, new LinearLayout.LayoutParams(dp(112), dp(42)));
-
-        View.OnClickListener pickerListener = view -> showLyricsBackgroundSolidColorPicker();
-        row.setOnClickListener(pickerListener);
-        lyricsBackgroundSolidColorSwatch.setOnClickListener(pickerListener);
-        label.setOnClickListener(pickerListener);
-        lyricsBackgroundSolidColorValueView.setOnClickListener(pickerListener);
-        return row;
-    }
-
-    private TextView colorValueButton(String color) {
-        TextView value = label(color, 12f, Color.WHITE, AppFonts.semiBold(this));
-        makeRemoteFocusable(value);
-        value.setGravity(Gravity.CENTER);
-        value.setMinHeight(dp(42));
-        value.setBackground(roundDrawable(Color.argb(38, 255, 255, 255), dp(9)));
-        value.setPadding(dp(8), 0, dp(8), 0);
-        return value;
+        lyricsBackgroundSolidColorSwatch.setBackground(solidSwatchDrawable(color));
+        button.addView(lyricsBackgroundSolidColorSwatch, new LinearLayout.LayoutParams(dp(28), dp(28)));
+        lyricsBackgroundSolidColorValueView = kit.text(color.toUpperCase(Locale.ROOT), 14f, kit.p.text2, Typeface.MONOSPACE);
+        LinearLayout.LayoutParams valueParams = SettingsKit.wrap();
+        valueParams.setMarginStart(dp(10));
+        button.addView(lyricsBackgroundSolidColorValueView, valueParams);
+        button.setContentDescription(ui("field.solid_color"));
+        button.setOnClickListener(view -> showLyricsBackgroundSolidColorPicker());
+        return button;
     }
 
     private void showSpeakerColorPicker(AiLyricsSettings.SpeakerColorSlot slot) {
@@ -9976,7 +9887,7 @@ public class BaseLyricsActivity extends Activity implements
                 speakerColorSlotLabel(slot),
                 color,
                 slot.defaultColorInt(),
-                selectedColor -> saveSpeakerColor(slot, hexColor(selectedColor), true)
+                selectedColor -> saveSpeakerColor(slot, hexColor(selectedColor))
         );
     }
 
@@ -9994,7 +9905,7 @@ public class BaseLyricsActivity extends Activity implements
                     AiLyricsSettings.Snapshot snapshot = aiLyricsSettings.snapshot();
                     updateBackgroundSettingsUi(snapshot, false);
                     applyBackgroundSettings(snapshot);
-                    showSavedToast(ui("toast.background_saved"));
+                    onSettingsControlChanged();
                 }
         );
     }
@@ -10030,48 +9941,41 @@ public class BaseLyricsActivity extends Activity implements
     }
 
     private void showColorPickerDialog(String title, String initialHex, int fallbackColor, ColorPickedCallback callback) {
+        SettingsKit kit = settingsKit == null || isLyricsMetaMenuPopupVisible() ? trackPanelKit : settingsKit;
         int initialColor = parseColor(initialHex, fallbackColor);
-
-        LinearLayout content = new LinearLayout(this);
-        content.setOrientation(LinearLayout.VERTICAL);
-        content.setPadding(dp(18), dp(14), dp(18), dp(6));
-
+        SettingsSheet sheet = new SettingsSheet(this, kit, title, null);
+        LinearLayout content = kit.vertical();
+        content.setPaddingRelative(dp(16), 0, dp(16), dp(8));
         ColorPickerView picker = new ColorPickerView(this);
         picker.setColor(initialColor);
-        content.addView(picker, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(286)));
+        content.addView(picker, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+                dp(isLandscapeLayout() ? 180 : 260)));
 
-        LinearLayout previewRow = new LinearLayout(this);
-        previewRow.setOrientation(LinearLayout.HORIZONTAL);
-        previewRow.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout previewRow = kit.horizontal();
+        previewRow.setPaddingRelative(dp(8), dp(8), dp(8), 0);
         View swatch = new View(this);
-        swatch.setBackground(roundDrawable(initialColor, dp(10)));
-        previewRow.addView(swatch, new LinearLayout.LayoutParams(dp(42), dp(42)));
-        EditText value = new EditText(this);
-        value.setSingleLine(true);
+        swatch.setBackground(roundDrawable(initialColor, dp(14)));
+        previewRow.addView(swatch, new LinearLayout.LayoutParams(dp(50), dp(50)));
+        EditText value = kit.field("#000000", false, false);
         value.setSelectAllOnFocus(true);
         value.setText(hexColor(initialColor));
-        value.setTextColor(Color.WHITE);
-        value.setHintTextColor(Color.argb(125, 255, 255, 255));
-        value.setTextSize(12f);
-        value.setTypeface(AppFonts.semiBold(this));
-        value.setGravity(Gravity.CENTER_VERTICAL);
+        value.setTypeface(Typeface.MONOSPACE);
+        value.setTextDirection(View.TEXT_DIRECTION_LTR);
         value.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
-        value.setBackground(roundDrawable(Color.argb(38, 255, 255, 255), dp(9)));
-        value.setPadding(dp(12), 0, dp(12), 0);
-        value.setHint("#000000");
+        value.setContentDescription(title);
         LinearLayout.LayoutParams valueParams = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        valueParams.leftMargin = dp(10);
+        valueParams.setMarginStart(dp(12));
         previewRow.addView(value, valueParams);
-        content.addView(previewRow, topMargin(matchWrap(), dp(12)));
+        content.addView(previewRow, matchWrap());
+        sheet.body().addView(content, matchWrap());
 
         final boolean[] updatingColorInput = {false};
         picker.setOnColorChangedListener(color -> {
-            String hex = hexColor(color);
-            swatch.setBackground(roundDrawable(color, dp(10)));
+            swatch.setBackground(roundDrawable(color, dp(14)));
             updatingColorInput[0] = true;
-            value.setText(hex);
+            value.setText(hexColor(color));
             value.setSelection(value.getText().length());
-            value.setTextColor(Color.WHITE);
+            value.setTextColor(kit.p.text);
             updatingColorInput[0] = false;
         });
         value.addTextChangedListener(new TextWatcher() {
@@ -10090,48 +9994,35 @@ public class BaseLyricsActivity extends Activity implements
                 }
                 String normalized = normalizeColorInput(editable == null ? "" : editable.toString());
                 if (normalized == null) {
-                    value.setTextColor(editable == null || editable.toString().trim().isEmpty()
-                            ? Color.WHITE
-                            : Color.rgb(255, 171, 171));
+                    value.setTextColor(editable == null || editable.toString().trim().isEmpty() ? kit.p.text : kit.p.danger);
                     return;
                 }
                 int color = parseColor(normalized, fallbackColor);
                 picker.setColor(color);
-                swatch.setBackground(roundDrawable(color, dp(10)));
-                value.setTextColor(Color.WHITE);
+                swatch.setBackground(roundDrawable(color, dp(14)));
+                value.setTextColor(kit.p.text);
             }
         });
-
-        android.app.AlertDialog dialog = new android.app.AlertDialog.Builder(this)
-                .setTitle(title)
-                .setView(content)
-                .setNegativeButton(ui("button.close"), null)
-                .setPositiveButton(ui("button.apply_colors"), null)
-                .create();
-        dialog.setOnShowListener(dialogInterface -> {
-            dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).setTextColor(Color.rgb(37, 99, 235));
-            dialog.getButton(android.app.AlertDialog.BUTTON_NEGATIVE).setTextColor(Color.rgb(84, 91, 110));
-            dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener(button -> {
-                String normalized = normalizeColorInput(value.getText().toString());
-                if (normalized == null) {
-                    value.setTextColor(Color.rgb(255, 171, 171));
-                    showSavedToast(uiFormat("toast.invalid_color_format", title));
-                    return;
-                }
-                if (callback != null) {
-                    callback.onColorPicked(parseColor(normalized, fallbackColor));
-                }
-                dialog.dismiss();
-            });
+        sheet.setActions(ui("button.close"), ui("button.apply_colors"), false, () -> {
+            String normalized = normalizeColorInput(value.getText().toString());
+            if (normalized == null) {
+                value.setTextColor(kit.p.danger);
+                showSavedToast(uiFormat("toast.invalid_color_format", title));
+                return;
+            }
+            if (callback != null) {
+                callback.onColorPicked(parseColor(normalized, fallbackColor));
+            }
+            sheet.dismiss();
         });
-        dialog.show();
+        sheet.show();
     }
 
     private interface ColorPickedCallback {
         void onColorPicked(int color);
     }
 
-    private void saveSpeakerColor(AiLyricsSettings.SpeakerColorSlot changedSlot, String color, boolean showToast) {
+    private void saveSpeakerColor(AiLyricsSettings.SpeakerColorSlot changedSlot, String color) {
         if (aiLyricsSettings == null || changedSlot == null) {
             return;
         }
@@ -10145,9 +10036,7 @@ public class BaseLyricsActivity extends Activity implements
         AiLyricsSettings.Snapshot snapshot = aiLyricsSettings.snapshot();
         updateSpeakerColorSettingsUi(snapshot);
         applySpeakerColorSettings(snapshot);
-        if (showToast) {
-            showSavedToast(ui("toast.speaker_colors_saved"));
-        }
+        onSettingsControlChanged();
     }
 
     private void resetSpeakerColorSettingsFromUi() {
@@ -10172,10 +10061,6 @@ public class BaseLyricsActivity extends Activity implements
         }
         for (AiLyricsSettings.SpeakerColorSlot slot : AiLyricsSettings.SPEAKER_COLOR_SLOTS) {
             String color = settings.hex(slot.id);
-            TextView valueView = speakerColorValueViews.get(slot.id);
-            if (valueView != null) {
-                valueView.setText(color.toUpperCase(Locale.ROOT));
-            }
             updateSpeakerColorSwatch(slot.id, color);
         }
     }
@@ -10243,37 +10128,48 @@ public class BaseLyricsActivity extends Activity implements
         return (value.startsWith("#") ? value : "#" + value).toLowerCase(Locale.ROOT);
     }
 
-    /** One typography item: layer mark, label and summary, a size slider with a % field and the weight. */
+    /** One typography item: a header with its layer colour and current values, and the size and weight under it. */
     private View buildTypographySlotControl(AiLyricsSettings.TypographySlot slot) {
         SettingsKit kit = settingsKit;
         LinearLayout row = kit.vertical();
-        row.setPaddingRelative(dp(16), dp(14), dp(16), dp(15));
         LinearLayout head = kit.horizontal();
+        head.setPaddingRelative(dp(20), dp(12), dp(18), dp(12));
+        head.setMinimumHeight(dp(60));
+        head.setClickable(true);
+        head.setBackground(kit.rowPress());
+        makeRemoteFocusable(head);
         View mark = new View(this);
-        mark.setBackground(kit.rect(typographyRoleColor(slot.id), 2f));
+        mark.setBackground(kit.oval(typographyRoleColor(slot.id), dp(8)));
         mark.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         head.addView(mark, new LinearLayout.LayoutParams(dp(8), dp(8)));
-        TextView title = kit.text(ui(slot.titleKey), 15.5f, kit.p.text, kit.semi);
-        title.setLineSpacing(dp(2), 1f);
-        title.setContentDescription(ui(slot.titleKey) + ". " + ui(slot.descriptionKey));
-        LinearLayout.LayoutParams titleParams = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        titleParams.setMarginStart(dp(10));
-        titleParams.setMarginEnd(dp(8));
-        head.addView(title, titleParams);
-        TextView value = kit.text("", 13f, kit.p.text3, kit.regular);
-        head.addView(value, SettingsKit.wrap());
+        SettingsKit.AdaptiveRow texts = new SettingsKit.AdaptiveRow(this, dp(96), dp(8));
+        TextView title = kit.rowLabel(ui(slot.titleKey));
+        texts.addView(title);
+        TextView value = kit.text("", 14f, kit.p.accentText, kit.regular);
+        texts.addView(value);
         typographyValueViews.put(slot.id, value);
+        LinearLayout.LayoutParams textParams = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        textParams.setMarginStart(dp(14));
+        textParams.setMarginEnd(dp(10));
+        head.addView(texts, textParams);
+        ImageView chevron = new ImageView(this);
+        chevron.setImageDrawable(kit.icon("down", kit.p.text3, 20f));
+        chevron.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        head.addView(chevron, new LinearLayout.LayoutParams(dp(20), dp(20)));
+        head.setOnClickListener(view -> openTypographyRow(row.getChildAt(1).getVisibility() == View.VISIBLE ? null : slot.id));
+        SettingsKit.buttonRole(head, () -> row.getChildAt(1).getVisibility() == View.VISIBLE);
         row.addView(head, matchWrap());
+        typographyRows.put(slot.id, row);
 
+        LinearLayout details = kit.vertical();
+        details.setVisibility(View.GONE);
+        details.setPadding(0, 0, 0, dp(6));
         AiLyricsSettings.TypographyStyle initial = aiLyricsSettings.snapshot().typography.style(slot.id);
-        SettingsKit.Range size = settingsRange(70, 160, 1, "%", ui(slot.titleKey) + ", " + ui("typography.size"));
+        SettingsKit.Range size = settingsRange(70, 160, 1, "%", ui(slot.titleKey) + ", " + ui("typography.size"),
+                slot.defaultStyle().sizePercent);
         size.setValue(initial.sizePercent);
         size.listener = (sizePercent, commit) -> {
-            if (commit) {
-                showSavedToast(ui("toast.typography_saved"));
-                return;
-            }
-            if (suppressSettingsEvents || aiLyricsSettings == null) {
+            if (commit || suppressSettingsEvents || aiLyricsSettings == null) {
                 return;
             }
             AiLyricsSettings.TypographyStyle current = aiLyricsSettings.snapshot().typography.style(slot.id);
@@ -10282,7 +10178,7 @@ public class BaseLyricsActivity extends Activity implements
             updateTypographyValue(slot.id);
         };
         typographySizeRanges.put(slot.id, size);
-        row.addView(size.view, topMargin(matchWrap(), dp(8)));
+        details.addView(kit.rangeRow(ui("typography.size"), null, size), matchWrap());
 
         String[] weights = {
                 AiLyricsSettings.TYPO_WEIGHT_REGULAR,
@@ -10290,26 +10186,43 @@ public class BaseLyricsActivity extends Activity implements
                 AiLyricsSettings.TYPO_WEIGHT_BOLD
         };
         List<SettingsKit.Option> options = new ArrayList<>();
-        for (String weight : weights) options.add(new SettingsKit.Option(weight, typographyWeightLabel(weight)));
+        for (String weight : weights) {
+            options.add(new SettingsKit.Option(weight, typographyWeightLabel(weight),
+                    ui(slot.titleKey) + ", " + typographyWeightLabel(weight)));
+        }
         SettingsKit.Choice weightChoice = kit.segmented(options, AiLyricsSettings.normalizeTypographyWeight(initial.weight), weight -> {
             if (aiLyricsSettings == null) return;
             AiLyricsSettings.TypographyStyle current = aiLyricsSettings.snapshot().typography.style(slot.id);
             aiLyricsSettings.setTypographyStyle(slot.id, current.sizePercent, weight);
             applyTypographySettings(aiLyricsSettings.snapshot());
             updateTypographyValue(slot.id);
-            showSavedToast(ui("toast.typography_saved"));
         });
-        for (int index = 0; index < weights.length; index++) {
-            weightChoice.items.get(index).setContentDescription(ui(slot.titleKey) + ", " + typographyWeightLabel(weights[index]));
-        }
         focusableItems(weightChoice);
         typographyWeightChoices.put(slot.id, weightChoice);
-        row.addView(weightChoice.view, topMargin(matchWrap(), dp(10)));
+        LinearLayout weightRow = kit.vertical();
+        weightRow.setPaddingRelative(dp(20), dp(4), dp(20), dp(12));
+        weightRow.addView(weightChoice.view, matchWrap());
+        details.addView(weightRow, matchWrap());
+        row.addView(details, matchWrap());
         updateTypographyValue(slot.id);
-        Runnable reveal = slot.id.startsWith("vinyl_") ? null
-                : () -> showTypographyGroup(slot.id.startsWith("lyrics_") ? "lyrics" : "main");
-        registerSetting(row, ui(slot.titleKey), ui(slot.descriptionKey), reveal);
+        registerSetting(row, ui(slot.titleKey), ui(slot.descriptionKey), () -> {
+            if (!slot.id.startsWith("vinyl_")) showTypographyGroup(slot.id.startsWith("lyrics_") ? "lyrics" : "main");
+            openTypographyRow(slot.id);
+        });
         return row;
+    }
+
+    /** Opens one item's controls and closes the others; null closes them all. */
+    private void openTypographyRow(String slotId) {
+        SettingsMotion.layoutChange(settingsMenuPages.get(settingsRoute));
+        for (Map.Entry<String, LinearLayout> entry : typographyRows.entrySet()) {
+            boolean open = entry.getKey().equals(slotId);
+            LinearLayout row = entry.getValue();
+            row.getChildAt(1).setVisibility(open ? View.VISIBLE : View.GONE);
+            ViewGroup head = (ViewGroup) row.getChildAt(0);
+            head.getChildAt(head.getChildCount() - 1).animate().rotation(open ? 180f : 0f)
+                    .setDuration(SettingsMotion.EXPAND_MS).setInterpolator(SettingsMotion.EMPHASIZED).start();
+        }
     }
 
     private int typographyRoleColor(String slotId) {
@@ -10338,22 +10251,20 @@ public class BaseLyricsActivity extends Activity implements
         }
     }
 
-    /** Explanation style for the standard lyrics view and, in the app, LP mode (switched like the lab's columns). */
+    /** Explanation style for the standard lyrics view and, in the app, LP mode. */
     private View buildCulturalAnnotationStyleControl() {
         SettingsKit kit = settingsKit;
         LinearLayout body = kit.vertical();
-        culturalAnnotationStyleGroup = body;
         boolean embedded = IvLyricsBridge.isEmbedded(this);
         culturalAnnotationColumnChoice = null;
         if (!embedded) {
             List<SettingsKit.Option> columns = new ArrayList<>();
-            columns.add(new SettingsKit.Option("standard", ui("settings.annotation_standard"))
-                    .icon(kit.layerMark(kit.p.layerOriginal, 8f)));
-            columns.add(new SettingsKit.Option("vinyl", ui("vinyl.mode")).icon(kit.layerMark(kit.p.text3, 8f)));
+            columns.add(new SettingsKit.Option("standard", ui("settings.annotation_standard")));
+            columns.add(new SettingsKit.Option("vinyl", ui("vinyl.mode")));
             culturalAnnotationColumnChoice = kit.segmented(columns, "standard", this::showCulturalAnnotationColumn);
             focusableItems(culturalAnnotationColumnChoice);
             LinearLayout switchRow = kit.vertical();
-            switchRow.setPaddingRelative(dp(16), dp(12), dp(16), dp(4));
+            switchRow.setPaddingRelative(dp(20), dp(14), dp(20), dp(2));
             switchRow.addView(culturalAnnotationColumnChoice.view, matchWrap());
             body.addView(switchRow, matchWrap());
         }
@@ -10373,31 +10284,14 @@ public class BaseLyricsActivity extends Activity implements
         LinearLayout column = kit.dividedList();
         String prefix = vinyl ? ui("vinyl.mode") + " · " : "";
         Runnable reveal = vinyl ? () -> showCulturalAnnotationColumn("vinyl") : () -> showCulturalAnnotationColumn("standard");
-        String[][] fonts = {
-                {AiLyricsSettings.CULTURAL_FONT_PRETENDARD, "font.pretendard"},
-                {AiLyricsSettings.CULTURAL_FONT_SYSTEM, "font.system"},
-                {AiLyricsSettings.CULTURAL_FONT_SERIF, "font.serif"},
-                {AiLyricsSettings.CULTURAL_FONT_MONOSPACE, "font.monospace"}
-        };
-        List<SettingsKit.Option> options = new ArrayList<>();
-        for (String[] font : fonts) options.add(new SettingsKit.Option(font[0], ui(font[1])));
-        SettingsKit.Choice font = kit.segmented(options, AiLyricsSettings.CULTURAL_FONT_PRETENDARD, family -> {
-            if (aiLyricsSettings == null) return;
-            if (vinyl) {
-                aiLyricsSettings.setCulturalAnnotationsVinylFontFamily(family);
-                applyCulturalAnnotationsToVinylView();
-            } else {
-                aiLyricsSettings.setCulturalAnnotationsFontFamily(family);
-                applyCulturalAnnotationsToViews();
-            }
-        });
-        focusableItems(font);
-        if (vinyl) culturalAnnotationVinylFontChoice = font; else culturalAnnotationFontChoice = font;
-        LinearLayout fontRow = kit.stackRow(ui("setting.cultural_font_family"), null, font.view);
-        column.addView(fontRow, matchWrap());
-        registerSetting(fontRow, prefix + ui("setting.cultural_font_family"), null, reveal);
+        SettingsKit.ValueRow font = kit.valueRow(ui("setting.cultural_font_family"));
+        makeRemoteFocusable(font);
+        font.setOnClickListener(view -> showCulturalFontSheet(vinyl));
+        if (vinyl) culturalAnnotationVinylFontRow = font; else culturalAnnotationFontRow = font;
+        column.addView(font, matchWrap());
+        registerSetting(font, prefix + ui("setting.cultural_font_family"), null, reveal);
 
-        SettingsKit.Range size = settingsRange(10, 28, 1, "px", prefix + ui("setting.cultural_font_size"));
+        SettingsKit.Range size = settingsRange(10, 28, 1, "px", prefix + ui("setting.cultural_font_size"), vinyl ? 12 : 14);
         size.listener = (value, commit) -> {
             if (commit || suppressSettingsEvents || aiLyricsSettings == null) return;
             if (vinyl) {
@@ -10409,11 +10303,11 @@ public class BaseLyricsActivity extends Activity implements
             }
         };
         if (vinyl) culturalAnnotationVinylFontSizeSeekBar = size.seekBar; else culturalAnnotationFontSizeSeekBar = size.seekBar;
-        LinearLayout sizeRow = kit.stackRow(ui("setting.cultural_font_size"), null, size.view);
+        LinearLayout sizeRow = kit.rangeRow(ui("setting.cultural_font_size"), null, size);
         column.addView(sizeRow, matchWrap());
         registerSetting(sizeRow, prefix + ui("setting.cultural_font_size"), null, reveal);
 
-        SettingsKit.Range weight = settingsRange(100, 900, 100, "", prefix + ui("setting.cultural_font_weight"));
+        SettingsKit.Range weight = settingsRange(100, 900, 100, "", prefix + ui("setting.cultural_font_weight"), 300);
         weight.listener = (value, commit) -> {
             if (commit || suppressSettingsEvents || aiLyricsSettings == null) return;
             if (vinyl) {
@@ -10425,11 +10319,11 @@ public class BaseLyricsActivity extends Activity implements
             }
         };
         if (vinyl) culturalAnnotationVinylFontWeightSeekBar = weight.seekBar; else culturalAnnotationFontWeightSeekBar = weight.seekBar;
-        LinearLayout weightRow = kit.stackRow(ui("setting.cultural_font_weight"), null, weight.view);
+        LinearLayout weightRow = kit.rangeRow(ui("setting.cultural_font_weight"), null, weight);
         column.addView(weightRow, matchWrap());
         registerSetting(weightRow, prefix + ui("setting.cultural_font_weight"), null, reveal);
 
-        SettingsKit.Range opacity = settingsRange(20, 100, 1, "%", prefix + ui("setting.cultural_opacity"));
+        SettingsKit.Range opacity = settingsRange(20, 100, 1, "%", prefix + ui("setting.cultural_opacity"), 60);
         opacity.listener = (value, commit) -> {
             if (commit || suppressSettingsEvents || aiLyricsSettings == null) return;
             if (vinyl) {
@@ -10441,14 +10335,42 @@ public class BaseLyricsActivity extends Activity implements
             }
         };
         if (vinyl) culturalAnnotationVinylOpacitySeekBar = opacity.seekBar; else culturalAnnotationOpacitySeekBar = opacity.seekBar;
-        LinearLayout opacityRow = kit.stackRow(ui("setting.cultural_opacity"), null, opacity.view);
+        LinearLayout opacityRow = kit.rangeRow(ui("setting.cultural_opacity"), null, opacity);
         column.addView(opacityRow, matchWrap());
         registerSetting(opacityRow, prefix + ui("setting.cultural_opacity"), null, reveal);
         return column;
     }
 
+    private List<SettingsKit.Option> culturalFontOptions() {
+        List<SettingsKit.Option> options = new ArrayList<>();
+        options.add(new SettingsKit.Option(AiLyricsSettings.CULTURAL_FONT_PRETENDARD, ui("font.pretendard")));
+        options.add(new SettingsKit.Option(AiLyricsSettings.CULTURAL_FONT_SYSTEM, ui("font.system")));
+        options.add(new SettingsKit.Option(AiLyricsSettings.CULTURAL_FONT_SERIF, ui("font.serif")));
+        options.add(new SettingsKit.Option(AiLyricsSettings.CULTURAL_FONT_MONOSPACE, ui("font.monospace")));
+        return options;
+    }
+
+    private void showCulturalFontSheet(boolean vinyl) {
+        if (aiLyricsSettings == null) return;
+        AiLyricsSettings.Snapshot snapshot = aiLyricsSettings.snapshot();
+        showSettingsChoiceSheet(ui("setting.cultural_font_family"), null, culturalFontOptions(),
+                AiLyricsSettings.normalizeCulturalFontFamily(vinyl
+                        ? snapshot.culturalAnnotationsVinylFontFamily : snapshot.culturalAnnotationsFontFamily), family -> {
+                    if (vinyl) {
+                        aiLyricsSettings.setCulturalAnnotationsVinylFontFamily(family);
+                        applyCulturalAnnotationsToVinylView();
+                        rebuildCulturalAnnotationVinylFontButtons();
+                    } else {
+                        aiLyricsSettings.setCulturalAnnotationsFontFamily(family);
+                        applyCulturalAnnotationsToViews();
+                        rebuildCulturalAnnotationFontButtons();
+                    }
+                });
+    }
+
     private void showCulturalAnnotationColumn(String column) {
         boolean vinyl = "vinyl".equals(column) && culturalAnnotationVinylColumn != null;
+        SettingsMotion.layoutChange(settingsMenuPages.get(settingsRoute));
         if (culturalAnnotationStandardColumn != null) culturalAnnotationStandardColumn.setVisibility(vinyl ? View.GONE : View.VISIBLE);
         if (culturalAnnotationVinylColumn != null) culturalAnnotationVinylColumn.setVisibility(vinyl ? View.VISIBLE : View.GONE);
         if (culturalAnnotationColumnChoice != null && !column.equals(culturalAnnotationColumnChoice.selected)) {
@@ -10457,27 +10379,20 @@ public class BaseLyricsActivity extends Activity implements
         updateSettingsPreviewKind();
     }
 
-    /** With explanations off their style stays visible but inactive, as in the lab. */
-    private void setCulturalAnnotationStyleEnabled(boolean enabled) {
-        if (culturalAnnotationStyleGroup == null) return;
-        culturalAnnotationStyleGroup.setAlpha(enabled ? 1f : 0.42f);
-        setSubtreeEnabled(culturalAnnotationStyleGroup, enabled);
-    }
-
     private void rebuildCulturalAnnotationFontButtons() {
-        if (culturalAnnotationFontChoice == null || aiLyricsSettings == null) {
+        if (culturalAnnotationFontRow == null || aiLyricsSettings == null) {
             return;
         }
-        culturalAnnotationFontChoice.select(AiLyricsSettings.normalizeCulturalFontFamily(
-                aiLyricsSettings.snapshot().culturalAnnotationsFontFamily));
+        culturalAnnotationFontRow.setValue(optionLabel(culturalFontOptions(), AiLyricsSettings.normalizeCulturalFontFamily(
+                aiLyricsSettings.snapshot().culturalAnnotationsFontFamily)));
     }
 
     private void rebuildCulturalAnnotationVinylFontButtons() {
-        if (culturalAnnotationVinylFontChoice == null || aiLyricsSettings == null) {
+        if (culturalAnnotationVinylFontRow == null || aiLyricsSettings == null) {
             return;
         }
-        culturalAnnotationVinylFontChoice.select(AiLyricsSettings.normalizeCulturalFontFamily(
-                aiLyricsSettings.snapshot().culturalAnnotationsVinylFontFamily));
+        culturalAnnotationVinylFontRow.setValue(optionLabel(culturalFontOptions(), AiLyricsSettings.normalizeCulturalFontFamily(
+                aiLyricsSettings.snapshot().culturalAnnotationsVinylFontFamily)));
     }
 
     private String typographyWeightLabel(String weight) {
@@ -10491,400 +10406,73 @@ public class BaseLyricsActivity extends Activity implements
         return ui("typography.weight.semibold");
     }
 
-    private EditText settingEditText(String hint, boolean multiLine, boolean secret) {
-        EditText input = new EditText(this);
-        input.setHint(hint);
-        input.setHintTextColor(SettingsAppearance.MUTED);
-        input.setTextColor(SettingsAppearance.TEXT);
-        input.setTextSize(13f);
-        input.setTypeface(AppFonts.regular(this));
-        input.setSingleLine(!multiLine);
-        input.setMinHeight(dp(multiLine ? 72 : 42));
-        input.setPadding(dp(12), 0, dp(12), 0);
-        input.setBackground(SettingsAppearance.surface(this, SettingsAppearance.CONTROL, 11, true));
-        int type = InputType.TYPE_CLASS_TEXT;
-        if (multiLine) {
-            type |= InputType.TYPE_TEXT_FLAG_MULTI_LINE;
-            input.setGravity(Gravity.TOP | Gravity.START);
-            input.setMinLines(2);
-            input.setMaxLines(4);
-            input.setPadding(dp(12), dp(10), dp(12), dp(10));
-        }
-        if (secret) {
-            type |= InputType.TYPE_TEXT_VARIATION_PASSWORD;
-        }
-        input.setInputType(type);
-        input.setMinHeight(dp(multiLine ? 72 : 48));
-        input.setMinimumHeight(dp(multiLine ? 72 : 48));
-        input.setPadding(dp(12), dp(12), dp(12), dp(12));
-        return input;
-    }
-
-    private TextView primaryButton(String label) {
-        TextView view = SettingsAppearance.button(this, label, 13.5f);
-        view.setTag(SettingsAppearance.PRIMARY_ACTION);
-        makeRemoteFocusable(view);
-        SettingsAppearance.styleControls(view);
-        return view;
-    }
-
-    private LinearLayout addChoiceGridRow(LinearLayout container) {
-        LinearLayout row = new SettingsControlRow(this);
-        row.setOrientation(LinearLayout.HORIZONTAL);
-        LinearLayout.LayoutParams rowParams = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-        );
-        if (container.getChildCount() > 0) {
-            rowParams.topMargin = dp(8);
-        }
-        container.addView(row, rowParams);
-        return row;
-    }
-
-    private LinearLayout.LayoutParams choiceGridButtonParams(int index, int heightDp) {
-        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        params.leftMargin = index % 2 == 0 ? 0 : dp(8);
-        return params;
-    }
-
+    /** Brings the provider list and the open provider's fields in line with the settings. */
     private void buildProviderButtons() {
-        if (providerButtonsContainer == null || aiLyricsSettings == null || settingsKit == null) {
+        if (aiLyricsSettings == null || settingsKit == null) {
             return;
         }
-        if (providerDetailsContainer != null && providerDetailsContainer.getParent() instanceof ViewGroup) {
-            ((ViewGroup) providerDetailsContainer.getParent()).removeView(providerDetailsContainer);
-        }
-        if (localAiSettingsView != null && localAiSettingsView.getParent() instanceof ViewGroup) {
-            ((ViewGroup) localAiSettingsView.getParent()).removeView(localAiSettingsView);
-        }
-        providerButtonsContainer.removeAllViews();
         AiLyricsSettings.Snapshot snapshot = aiLyricsSettings.snapshot();
         updateAiProviderOwners(snapshot);
-        for (int index = 0; index < snapshot.aiProviderOrder.size(); index++) {
-            AiLyricsSettings.Provider provider = AiLyricsSettings.aiProviderById(snapshot.aiProviderOrder.get(index));
-            if (provider == null) {
-                continue;
+        if (aiProviderList != null) {
+            List<SettingsProviderList.Item> items = new ArrayList<>();
+            for (String providerId : snapshot.aiProviderOrder) {
+                AiLyricsSettings.Provider provider = AiLyricsSettings.aiProviderById(providerId);
+                if (provider == null) {
+                    continue;
+                }
+                boolean enabled = snapshot.isAiProviderEnabled(provider.id);
+                String missing = enabled ? aiProviderMissing(provider, snapshot) : null;
+                items.add(new SettingsProviderList.Item(provider.id, provider.label,
+                        missing == null ? aiProviderAbilities(provider) : missing, missing != null, enabled,
+                        uiFormat("setting.ai_provider_toggle_format", provider.label)));
             }
-            View card = providerButton(provider, snapshot, index);
-            LinearLayout.LayoutParams params = matchWrap();
-            if (providerButtonsContainer.getChildCount() > 0) params.topMargin = dp(8);
-            providerButtonsContainer.addView(card, params);
+            aiProviderList.show(items, settingsMenuPages.get(SETTINGS_TAB_AI));
         }
-        rebuildAiConnectionsUi(snapshot);
-        int aiControlsVisibility = snapshot.provider.translationOnly() ? View.GONE : View.VISIBLE;
+        AiLyricsSettings.Snapshot open = openProviderSnapshot();
+        int aiControlsVisibility = open.provider.translationOnly() ? View.GONE : View.VISIBLE;
         if (providerBaseUrlGroup != null) providerBaseUrlGroup.setVisibility(aiControlsVisibility);
         if (providerModelGroup != null) providerModelGroup.setVisibility(aiControlsVisibility);
         if (providerAdvancedGroup != null) providerAdvancedGroup.setVisibility(aiControlsVisibility);
-        updatePollinationsAuthUi(snapshot);
-        updateAiModelPickerUi(snapshot);
+        updatePollinationsAuthUi();
+        updateAiModelPickerUi(open);
         rebuildOpenAIConnectionsUi();
     }
 
-    /** One provider in try order: rank, name, move up/down, on/off and what it can do (translation, pronunciation). */
-    private View providerButton(
-            AiLyricsSettings.Provider provider,
-            AiLyricsSettings.Snapshot snapshot,
-            int providerIndex
-    ) {
-        SettingsKit kit = settingsKit;
-        boolean enabled = snapshot.isAiProviderEnabled(provider.id);
-        LinearLayout card = kit.vertical();
-        card.setTag(provider.id);
-        card.setBackground(kit.rect(kit.p.surface, 12f, kit.p.line, 1f));
-        card.setPaddingRelative(dp(14), dp(12), dp(12), dp(12));
-
-        SettingsKit.AdaptiveRow top = new SettingsKit.AdaptiveRow(this, dp(120), dp(8));
-        LinearLayout identity = kit.horizontal();
-        identity.setGravity(Gravity.TOP);
-        LinearLayout.LayoutParams rankParams = new LinearLayout.LayoutParams(dp(24), dp(24));
-        rankParams.topMargin = dp(1);
-        identity.addView(settingsRank(providerIndex + 1, enabled), rankParams);
-        LinearLayout textColumn = kit.vertical();
-        textColumn.setMinimumHeight(dp(44));
-        textColumn.addView(kit.text(provider.label, 16f, kit.p.text, kit.semi), matchWrap());
-        TextView description = kit.text(providerDescription(provider), 12.5f, kit.p.text3, kit.regular);
-        description.setLineSpacing(dp(2), 1f);
-        textColumn.addView(description, topMargin(matchWrap(), dp(3)));
-        if (provider.localModel) {
-            // Translation runs on the phone itself, so the card says up front that it needs a high-end device.
-            TextView performanceNote = kit.text(ui("local_ai.performance_note"), 12f, kit.p.warn, kit.regular);
-            performanceNote.setLineSpacing(dp(2), 1f);
-            textColumn.addView(performanceNote, topMargin(matchWrap(), dp(5)));
-        }
-        textColumn.setAlpha(enabled ? 1f : 0.5f);
-        if (!provider.keyless) {
-            // The provider's connection details (API key, model, local model) live in its card below.
-            makeRemoteFocusable(textColumn);
-            textColumn.setBackground(kit.pressable(kit.rect(0x00000000, 6f), 6f));
-            textColumn.setContentDescription(provider.label + ", " + providerDescription(provider)
-                    + (provider.localModel ? ", " + ui("local_ai.performance_note") : ""));
-            textColumn.setOnClickListener(view -> revealAiConnection(provider));
-        }
-        LinearLayout.LayoutParams textParams = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        textParams.setMarginStart(dp(10));
-        identity.addView(textColumn, textParams);
-        top.addView(identity);
-
-        LinearLayout order = providerOrderControls(providerIndex, snapshot.aiProviderOrder.size(), provider.label,
-                () -> moveAiProviderFromSettings(provider.id, -1),
-                () -> moveAiProviderFromSettings(provider.id, 1));
-        order.setContentDescription(uiFormat("setting.ai_provider_drag_format", provider.label));
-        View.OnLongClickListener startProviderDrag = view -> {
-            ClipData data = ClipData.newPlainText("ivlyrics-ai-provider", provider.id);
-            view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-                view.startDragAndDrop(data, new View.DragShadowBuilder(card), provider.id, 0);
-            } else {
-                view.startDrag(data, new View.DragShadowBuilder(card), provider.id, 0);
-            }
-            return true;
-        };
-        order.setOnLongClickListener(startProviderDrag);
-        for (int index = 0; index < order.getChildCount(); index++) {
-            order.getChildAt(index).setOnLongClickListener(startProviderDrag);
-        }
-        installProviderAccessibilityActions(order, provider, providerIndex, snapshot.aiProviderOrder.size());
-        top.addView(order);
-
-        Switch enabledSwitch = new Switch(this);
-        kit.styleSwitch(enabledSwitch);
-        makeRemoteFocusable(enabledSwitch);
-        enabledSwitch.setChecked(enabled);
-        enabledSwitch.setContentDescription(uiFormat("setting.ai_provider_toggle_format", provider.label));
-        enabledSwitch.setOnCheckedChangeListener((buttonView, isChecked) -> {
-            if (suppressSettingsEvents || aiLyricsSettings == null) return;
-            aiLyricsSettings.setAiProviderEnabled(provider.id, isChecked);
-            buildProviderButtons();
-            requestAiLyrics(true);
-            showSavedToast(ui("toast.translation_provider_saved"));
-        });
-        top.addView(enabledSwitch);
-        card.addView(top, matchWrap());
-
-        SettingsKit.FlowLayout capabilities = kit.flow(8f, 6f);
-        if (provider.canTranslate()) {
-            capabilities.addView(kit.tag(ui("preview.translation"), kit.icon("translate", kit.p.text3, 15f),
-                    provider.id.equals(aiTranslationOwnerId)));
-        }
-        if (provider.canPronounce()) {
-            capabilities.addView(kit.tag(ui("preview.pronunciation"), kit.icon("pronunciation", kit.p.text3, 15f),
-                    provider.id.equals(aiPronunciationOwnerId)));
-        }
-        capabilities.setAlpha(enabled ? 1f : 0.5f);
-        capabilities.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
-        card.addView(capabilities, topMargin(matchWrap(), dp(10)));
-        card.setOnDragListener((view, event) -> handleProviderDrag(card, provider.id, event));
-        return card;
+    /** What keeps a provider in use from answering, or null when it is ready. */
+    private String aiProviderMissing(AiLyricsSettings.Provider provider, AiLyricsSettings.Snapshot snapshot) {
+        AiLyricsSettings.Snapshot own = snapshot.forProvider(provider.id);
+        if (own == null) return null;
+        if (!own.hasApiKey()) return ui("status.ai_key_needed");
+        return provider.translationOnly() || own.hasModel() ? null : ui("status.ai_model_needed");
     }
 
-    /** "Translation: X · Pronunciation: Y" — the first enabled provider that can do each, in try order. */
+    private String aiProviderAbilities(AiLyricsSettings.Provider provider) {
+        List<String> abilities = new ArrayList<>();
+        if (provider.canTranslate()) abilities.add(ui("preview.translation"));
+        if (provider.canPronounce()) abilities.add(ui("preview.pronunciation"));
+        return TextUtils.join(" · ", abilities);
+    }
+
+    /** The provider that answers first for each kind of text: in use, able to write it, and ready. */
     private void updateAiProviderOwners(AiLyricsSettings.Snapshot snapshot) {
-        aiTranslationOwnerId = "";
-        aiPronunciationOwnerId = "";
+        if (aiTranslationOwnerView == null || aiPronunciationOwnerView == null) return;
         AiLyricsSettings.Provider translation = null;
         AiLyricsSettings.Provider pronunciation = null;
-        for (String providerId : snapshot.aiProviderOrder) {
-            if (!snapshot.isAiProviderEnabled(providerId)) continue;
+        for (String providerId : enabledAiProviders()) {
             AiLyricsSettings.Provider provider = AiLyricsSettings.aiProviderById(providerId);
-            if (provider == null) continue;
+            if (aiProviderMissing(provider, snapshot) != null) continue;
             if (translation == null && provider.canTranslate()) translation = provider;
             if (pronunciation == null && provider.canPronounce()) pronunciation = provider;
         }
-        if (translation != null) aiTranslationOwnerId = translation.id;
-        if (pronunciation != null) aiPronunciationOwnerId = pronunciation.id;
-        if (aiProviderOwnerLine == null || settingsKit == null) return;
-        aiProviderOwnerLine.removeAllViews();
-        aiProviderOwnerLine.addView(aiOwnerPill(ui("preview.translation"), translation, settingsKit.p.layerTranslation));
-        aiProviderOwnerLine.addView(aiOwnerPill(ui("preview.pronunciation"), pronunciation, settingsKit.p.layerPhonetic));
-    }
-
-    private View aiOwnerPill(String label, AiLyricsSettings.Provider provider, int color) {
-        SettingsKit kit = settingsKit;
-        LinearLayout pill = kit.horizontal();
-        pill.setBackground(kit.rect(kit.p.surface, 8f, kit.p.line2, 1f));
-        pill.setPaddingRelative(dp(10), dp(7), dp(11), dp(7));
-        pill.setMinimumHeight(dp(34));
-        View mark = new View(this);
-        mark.setBackground(kit.rect(color, 2f));
-        pill.addView(mark, new LinearLayout.LayoutParams(dp(7), dp(7)));
-        TextView name = kit.text(label, 13f, kit.p.text3, kit.semi);
-        LinearLayout.LayoutParams nameParams = SettingsKit.wrap();
-        nameParams.setMarginStart(dp(7));
-        pill.addView(name, nameParams);
-        String value = provider == null ? ui("settings.owner_none") : provider.label;
-        TextView valueView = kit.text(value, 13f, provider == null ? kit.p.text3 : kit.p.text,
-                provider == null ? kit.regular : kit.semi);
-        LinearLayout.LayoutParams valueParams = SettingsKit.wrap();
-        valueParams.setMarginStart(dp(6));
-        pill.addView(valueView, valueParams);
-        pill.setContentDescription(label + ": " + value);
-        pill.setFocusable(true);
-        return pill;
-    }
-
-    private void rebuildAiConnectionsUi(AiLyricsSettings.Snapshot snapshot) {
-        if (aiConnectionsContainer == null) return;
-        aiConnectionsContainer.removeAllViews();
-        for (String providerId : snapshot.aiProviderOrder) {
-            AiLyricsSettings.Provider provider = AiLyricsSettings.aiProviderById(providerId);
-            if (provider == null || provider.keyless) continue;
-            View card = aiConnectionCard(provider, snapshot);
-            LinearLayout.LayoutParams params = matchWrap();
-            if (aiConnectionsContainer.getChildCount() > 0) params.topMargin = dp(8);
-            aiConnectionsContainer.addView(card, params);
-        }
-    }
-
-    /** A provider's connection: opening it selects the provider for editing and shows its fields. */
-    private View aiConnectionCard(AiLyricsSettings.Provider provider, AiLyricsSettings.Snapshot snapshot) {
-        SettingsKit kit = settingsKit;
-        boolean selected = !provider.localModel && provider.id.equals(snapshot.provider.id);
-        boolean expanded = provider.localModel ? localAiDetailsExpanded : selected && providerDetailsExpanded;
-        boolean enabled = snapshot.isAiProviderEnabled(provider.id);
-        LinearLayout card = kit.vertical();
-        card.setTag("connection:" + provider.id);
-        card.setBackground(kit.rect(kit.p.surface, 12f, expanded ? kit.p.line2 : kit.p.line, 1f));
-        card.setClipToOutline(true);
-
-        SettingsKit.AdaptiveRow summary = new SettingsKit.AdaptiveRow(this, dp(150), dp(8));
-        summary.setPaddingRelative(dp(14), dp(11), dp(10), dp(11));
-        summary.setMinimumHeight(dp(64));
-        summary.setClickable(true);
-        makeRemoteFocusable(summary);
-        summary.setBackground(kit.pressable(kit.rect(0x00000000, 0f), 0f));
-        LinearLayout identity = kit.horizontal();
-        identity.setGravity(Gravity.TOP);
-        TextView avatar = kit.text(connectionInitials(provider.label), 12f, kit.p.text2, kit.semi);
-        avatar.setGravity(Gravity.CENTER);
-        avatar.setTextAlignment(View.TEXT_ALIGNMENT_CENTER);
-        avatar.setBackground(kit.rect(kit.p.surface3, 7f, kit.p.line, 1f));
-        identity.addView(avatar, new LinearLayout.LayoutParams(dp(34), dp(34)));
-        LinearLayout texts = kit.vertical();
-        texts.addView(kit.text(provider.label, 15.5f, kit.p.text, kit.semi), matchWrap());
-        TextView description = kit.text(providerDescription(provider), 12.5f, kit.p.text3, kit.regular);
-        description.setLineSpacing(dp(2), 1f);
-        texts.addView(description, topMargin(matchWrap(), dp(3)));
-        if (selected) {
-            TextView badge = kit.pill(ui("setting.ai_provider_selected"), SettingsKit.TONE_ACCENT);
-            badge.setSingleLine(false);
-            texts.addView(badge, topMargin(SettingsKit.wrap(), dp(7)));
-        }
-        LinearLayout.LayoutParams textParams = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        textParams.setMarginStart(dp(12));
-        identity.addView(texts, textParams);
-        summary.addView(identity);
-        String state = ui(enabled ? "label.on" : "label.off");
-        summary.addView(kit.pill(state, enabled ? SettingsKit.TONE_OK : SettingsKit.TONE_NEUTRAL));
-        ImageView chevron = new ImageView(this);
-        chevron.setImageDrawable(kit.icon(expanded ? "up" : "down", kit.p.text3, 18f));
-        summary.addView(chevron);
-        summary.setContentDescription(provider.label + ", " + providerDescription(provider) + ", " + state
-                + (selected ? ", " + ui("setting.ai_provider_selected") : ""));
-        summary.setOnClickListener(view -> toggleAiConnection(provider));
-        card.addView(summary, matchWrap());
-
-        if (expanded) {
-            View divider = new View(this);
-            divider.setBackgroundColor(kit.p.line);
-            card.addView(divider, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, dp(1))));
-            if (provider.localModel) {
-                if (localAiSettingsView == null) {
-                    localAiSettingsView = new LocalAiSettingsView(this, aiLyricsSettings, kit.p);
-                } else if (localAiSettingsView.getParent() instanceof ViewGroup) {
-                    ((ViewGroup) localAiSettingsView.getParent()).removeView(localAiSettingsView);
-                }
-                LinearLayout body = kit.vertical();
-                body.setPaddingRelative(dp(16), dp(14), dp(16), dp(16));
-                body.addView(localAiSettingsView, matchWrap());
-                card.addView(body, matchWrap());
-            } else if (providerDetailsContainer != null) {
-                card.addView(providerDetailsContainer, matchWrap());
-            }
-        }
-        return card;
-    }
-
-    private static String connectionInitials(String label) {
-        String[] words = label.replaceAll("[^\\p{L}\\p{N} ]", " ").trim().split("\\s+");
-        if (words.length > 1 && !words[0].isEmpty() && !words[1].isEmpty()) {
-            return (words[0].substring(0, 1) + words[1].substring(0, 1)).toUpperCase(Locale.ROOT);
-        }
-        String compact = label.trim();
-        return compact.substring(0, Math.min(2, compact.length())).toUpperCase(Locale.ROOT);
-    }
-
-    private void moveAiProviderFromSettings(String providerId, int offset) {
-        if (aiLyricsSettings == null) return;
-        aiLyricsSettings.moveAiProviderByOffset(providerId, offset);
-        buildProviderButtons();
-        showSavedToast(ui("toast.translation_provider_saved"));
-    }
-
-    private boolean handleProviderDrag(View card, String targetId, DragEvent event) {
-        if (aiLyricsSettings == null || event == null) {
-            return false;
-        }
-        switch (event.getAction()) {
-            case DragEvent.ACTION_DRAG_STARTED:
-                return event.getLocalState() instanceof String;
-            case DragEvent.ACTION_DRAG_ENTERED:
-                card.setAlpha(0.68f);
-                return true;
-            case DragEvent.ACTION_DRAG_EXITED:
-            case DragEvent.ACTION_DRAG_ENDED:
-                card.setAlpha(1f);
-                return true;
-            case DragEvent.ACTION_DROP:
-                card.setAlpha(1f);
-                String sourceId = event.getLocalState() instanceof String
-                        ? (String) event.getLocalState()
-                        : "";
-                boolean after = event.getY() > card.getHeight() / 2f;
-                aiLyricsSettings.moveAiProvider(sourceId, targetId, after);
-                buildProviderButtons();
-                showSavedToast(ui("toast.translation_provider_saved"));
-                return true;
-            default:
-                return true;
-        }
-    }
-
-    private void installProviderAccessibilityActions(
-            View grip,
-            AiLyricsSettings.Provider provider,
-            int index,
-            int total
-    ) {
-        final int moveUpAction = 0x01021001;
-        final int moveDownAction = 0x01021002;
-        grip.setAccessibilityDelegate(new View.AccessibilityDelegate() {
-            @Override
-            public void onInitializeAccessibilityNodeInfo(View host, AccessibilityNodeInfo info) {
-                super.onInitializeAccessibilityNodeInfo(host, info);
-                if (index > 0) {
-                    info.addAction(new AccessibilityNodeInfo.AccessibilityAction(moveUpAction, ui("accessibility.move_up")));
-                }
-                if (index < total - 1) {
-                    info.addAction(new AccessibilityNodeInfo.AccessibilityAction(moveDownAction, ui("accessibility.move_down")));
-                }
-            }
-
-            @Override
-            public boolean performAccessibilityAction(View host, int action, Bundle args) {
-                if (action == moveUpAction || action == moveDownAction) {
-                    aiLyricsSettings.moveAiProviderByOffset(provider.id, action == moveUpAction ? -1 : 1);
-                    buildProviderButtons();
-                    host.announceForAccessibility(ui("toast.translation_provider_saved"));
-                    return true;
-                }
-                return super.performAccessibilityAction(host, action, args);
-            }
-        });
+        aiTranslationOwnerView.setText(translation == null ? ui("settings.owner_none") : translation.label);
+        aiPronunciationOwnerView.setText(pronunciation == null ? ui("settings.owner_none") : pronunciation.label);
+        List<AiLyricsSettings.Snapshot> research = snapshot.researchSnapshots();
+        aiResearchRow.setValue(research.isEmpty() ? ui("settings.owner_none") : snapshot.forResearch().provider.label);
+        aiResearchRow.setChoosable(research.size() > 1);
     }
 
     private void updateProviderButtons() {
-        if (providerButtonsContainer == null || aiLyricsSettings == null) {
+        if (aiProviderList == null && providerDetailsContainer == null) {
             return;
         }
         buildProviderButtons();
@@ -10892,15 +10480,18 @@ public class BaseLyricsActivity extends Activity implements
 
     private void updateAiModelPickerUi(AiLyricsSettings.Snapshot snapshot) {
         if (aiModelPickerButton == null) return;
+        aiModelPickerButton.setVisibility(snapshot.provider.translationOnly() ? View.GONE : View.VISIBLE);
+        // One button serves every provider; a request for this one's models goes on.
+        if (snapshot.provider.id.equals(aiModelPickerButton.getTag())) return;
+        aiModelPickerButton.setTag(snapshot.provider.id);
         aiModelRequestId++;
-        aiModelPickerButton.setVisibility(snapshot != null && !snapshot.provider.translationOnly() ? View.VISIBLE : View.GONE);
         aiModelPickerButton.setEnabled(true);
         aiModelPickerButton.setText(ui("button.choose_model"));
     }
 
     private boolean isCurrentModelRequest(int requestId, AiLyricsSettings.Snapshot snapshot) {
         if (isFinishing() || isDestroyed() || requestId != aiModelRequestId) return false;
-        AiLyricsSettings.Snapshot current = aiLyricsSettings.snapshot();
+        AiLyricsSettings.Snapshot current = openProviderSnapshot();
         String baseUrl = textOf(baseUrlInput);
         if (baseUrl.isEmpty()) baseUrl = current.provider.defaultBaseUrl;
         return current.provider.id.equals(snapshot.provider.id)
@@ -10912,7 +10503,7 @@ public class BaseLyricsActivity extends Activity implements
     private void loadAiModels() {
         if (aiLyricsSettings == null || aiModelPickerButton == null) return;
         applyAiSettingsFromUi(false);
-        AiLyricsSettings.Snapshot snapshot = aiLyricsSettings.snapshot();
+        AiLyricsSettings.Snapshot snapshot = openProviderSnapshot();
         if (snapshot.provider.translationOnly()) return;
         String accessToken = snapshot.pollinationsAccessToken == null ? "" : snapshot.pollinationsAccessToken.trim();
         String apiKey = "pollinations".equals(snapshot.provider.id) && !accessToken.isEmpty()
@@ -10951,26 +10542,24 @@ public class BaseLyricsActivity extends Activity implements
 
     private void showAiModelDialog(List<AiProviderModels.Model> models, int requestId, AiLyricsSettings.Snapshot snapshot) {
         if (models == null || models.isEmpty() || isFinishing()) return;
-        String[] labels = new String[models.size()];
-        int selected = -1;
-        for (int index = 0; index < models.size(); index++) {
-            labels[index] = models.get(index).displayLabel();
-            if (models.get(index).id.equals(textOf(modelInput))) selected = index;
+        SettingsSheet sheet = new SettingsSheet(this, settingsKit, ui("dialog.select_model"), null);
+        sheet.setChoices(modelOptions(models), textOf(modelInput), modelId -> {
+            if (!isCurrentModelRequest(requestId, snapshot)) return;
+            modelInput.setText(modelId);
+            modelInput.setSelection(modelId.length());
+            if (aiSettingsStatusView != null) aiSettingsStatusView.setText(ui("toast.settings_saved"));
+            buildProviderButtons();
+        });
+        sheet.show();
+    }
+
+    private List<SettingsKit.Option> modelOptions(List<AiProviderModels.Model> models) {
+        List<SettingsKit.Option> options = new ArrayList<>();
+        for (AiProviderModels.Model model : models) {
+            String label = model.displayLabel();
+            options.add(new SettingsKit.Option(model.id, label, label.equals(model.id) ? null : model.id));
         }
-        new AlertDialog.Builder(this)
-                .setTitle(ui("dialog.select_model"))
-                .setSingleChoiceItems(labels, selected, (dialog, which) -> {
-                    if (which < 0 || which >= models.size() || !isCurrentModelRequest(requestId, snapshot)) return;
-                    String modelId = models.get(which).id;
-                    modelInput.setText(modelId);
-                    modelInput.setSelection(modelId.length());
-                    aiLyricsSettings.setModel(modelId);
-                    if (aiSettingsStatusView != null) aiSettingsStatusView.setText(ui("toast.settings_saved"));
-                    showSavedToast(ui("toast.settings_saved"));
-                    dialog.dismiss();
-                })
-                .setNegativeButton(ui("button.close"), null)
-                .show();
+        return options;
     }
 
     private String firstApiKey(String rawValue) {
@@ -11001,104 +10590,99 @@ public class BaseLyricsActivity extends Activity implements
 
     private void rebuildOpenAIConnectionsUi() {
         if (openAIConnectionsContainer == null || aiLyricsSettings == null || settingsKit == null) return;
-        openAIConnectionsContainer.removeAllViews();
-        boolean visible = "chatgpt".equals(aiLyricsSettings.snapshot().provider.id);
+        boolean visible = "chatgpt".equals(openProviderSnapshot().provider.id);
         openAIConnectionsContainer.setVisibility(visible ? View.VISIBLE : View.GONE);
         if (!visible) return;
         SettingsKit kit = settingsKit;
-        openAIConnectionsContainer.addView(kit.rowLabel(ui("openai.connections")), matchWrap());
-        openAIConnectionsContainer.addView(kit.rowDescription(ui("openai.connections_desc")), topMargin(matchWrap(), dp(4)));
-        List<OpenAIConnection> connections = aiLyricsSettings.openAIConnections();
-        for (int index = 0; index < connections.size(); index++) {
-            OpenAIConnection connection = connections.get(index);
-            final int position = index;
-            String name = (index + 2) + ". " + (connection.name.isEmpty() ? "API" : connection.name);
-            LinearLayout item = kit.vertical();
-            item.setBackground(kit.rect(kit.p.surface2, 10f, kit.p.line, 1f));
-            item.setPaddingRelative(dp(10), dp(8), dp(8), dp(8));
-            SettingsKit.AdaptiveRow head = new SettingsKit.AdaptiveRow(this, dp(110), dp(8));
-            Button edit = kit.button(name, SettingsKit.BUTTON_NORMAL, null);
-            edit.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
-            edit.setTextAlignment(View.TEXT_ALIGNMENT_VIEW_START);
-            makeRemoteFocusable(edit);
-            edit.setContentDescription(name + ", " + ui("openai.connection"));
-            edit.setOnClickListener(view -> editOpenAIConnection(connection));
-            head.addView(edit);
-            for (int delta : new int[]{-1, 1}) {
-                ImageButton move = providerOrderButton(delta < 0 ? "up" : "down",
-                        ui(delta < 0 ? "openai.move_up" : "openai.move_down"), name,
-                        index + delta >= 0 && index + delta < connections.size(), () -> {
-                            List<OpenAIConnection> next = new ArrayList<>(aiLyricsSettings.openAIConnections());
-                            if (position + delta < 0 || position + delta >= next.size()) return;
-                            Collections.swap(next, position, position + delta);
-                            saveOpenAIConnections(next);
-                        });
-                head.addView(move);
-            }
-            ImageButton remove = providerOrderButton("trash", ui("openai.remove_connection"), name, true, () -> {
-                List<OpenAIConnection> next = new ArrayList<>(aiLyricsSettings.openAIConnections());
-                next.removeIf(entry -> entry.id.equals(connection.id));
-                saveOpenAIConnections(next);
-            });
-            remove.setImageDrawable(kit.icon("trash", kit.p.danger, 18f));
-            head.addView(remove);
-            Switch enabled = new Switch(this);
-            kit.styleSwitch(enabled);
-            makeRemoteFocusable(enabled);
-            enabled.setContentDescription(name);
-            enabled.setChecked(connection.enabled);
-            enabled.setOnCheckedChangeListener((button, checked) -> {
-                List<OpenAIConnection> next = new ArrayList<>(aiLyricsSettings.openAIConnections());
-                for (int i = 0; i < next.size(); i++) if (next.get(i).id.equals(connection.id)) {
-                    next.set(i, new OpenAIConnection(connection.id, connection.name, connection.baseUrl,
-                            connection.apiKeys, connection.model, checked));
+        if (openAIConnectionList == null) {
+            openAIConnectionList = settingsProviderList(false, new SettingsProviderList.Listener() {
+                @Override public void onOpen(String id) {
+                    for (OpenAIConnection connection : aiLyricsSettings.openAIConnections()) {
+                        if (connection.id.equals(id)) editOpenAIConnection(connection);
+                    }
                 }
-                saveOpenAIConnections(next);
+
+                @Override public void onToggle(String id, boolean enabled) {
+                    List<OpenAIConnection> next = new ArrayList<>(aiLyricsSettings.openAIConnections());
+                    next.replaceAll(entry -> !entry.id.equals(id) ? entry : new OpenAIConnection(entry.id, entry.name,
+                            entry.baseUrl, entry.apiKeys, entry.model, enabled));
+                    saveOpenAIConnections(next);
+                }
+
+                @Override public void onMove(int from, int to) {
+                    List<OpenAIConnection> next = new ArrayList<>(aiLyricsSettings.openAIConnections());
+                    if (from < 0 || to < 0 || from >= next.size() || to >= next.size()) return;
+                    next.add(to, next.remove(from));
+                    saveOpenAIConnections(next);
+                }
             });
-            head.addView(enabled);
-            item.addView(head, matchWrap());
-            openAIConnectionsContainer.addView(item, topMargin(matchWrap(), dp(10)));
+            openAIConnectionsContainer.removeAllViews();
+            openAIConnectionsContainer.addView(kit.sectionHeader(ui("openai.connections"), ui("openai.connections_desc")), matchWrap());
+            openAIConnectionsContainer.addView(openAIConnectionList.view, matchWrap());
+            Button add = kit.actionRow(ui("openai.add_connection"), null, SettingsKit.ACTION_NORMAL);
+            makeRemoteFocusable(add);
+            add.setOnClickListener(view -> editOpenAIConnection(new OpenAIConnection("", "API", "", "", "", true)));
+            LinearLayout addGroup = kit.group();
+            addGroup.addView(add, matchWrap());
+            openAIConnectionsContainer.addView(addGroup, topMargin(matchWrap(), dp(10)));
         }
-        Button add = kit.button(ui("openai.add_connection"), SettingsKit.BUTTON_NORMAL, "plus");
-        makeRemoteFocusable(add);
-        add.setOnClickListener(view -> editOpenAIConnection(new OpenAIConnection("", "API", "", "", "", true)));
-        openAIConnectionsContainer.addView(add, topMargin(SettingsKit.wrap(), dp(12)));
+        List<SettingsProviderList.Item> items = new ArrayList<>();
+        for (OpenAIConnection connection : aiLyricsSettings.openAIConnections()) {
+            String name = connection.name.isEmpty() ? "API" : connection.name;
+            items.add(new SettingsProviderList.Item(connection.id, name,
+                    connection.model.isEmpty() ? ui("status.ai_model_needed") : connection.model,
+                    connection.enabled && !connection.isReady(), connection.enabled, name));
+        }
+        openAIConnectionList.show(items, settingsMenuPages.get(SETTINGS_ROUTE_AI_PROVIDER));
     }
 
     private void editOpenAIConnection(OpenAIConnection connection) {
         applyAiSettingsFromUi(false);
-        LinearLayout form = new LinearLayout(this);
-        form.setOrientation(LinearLayout.VERTICAL);
-        form.setPadding(dp(18), dp(8), dp(18), dp(8));
-        EditText name = settingEditText("API", false, false);
+        SettingsKit kit = settingsKit;
+        SettingsSheet editor = new SettingsSheet(this, kit, ui("openai.connection"), null);
+        LinearLayout form = editor.body();
+        EditText name = kit.field("API", false, false);
         name.setText(connection.name);
-        form.addView(settingField(ui("openai.connection_name"), "", name), matchWrap());
-        EditText baseUrl = settingEditText("https://api.openai.com/v1", false, false);
+        form.addView(sheetField(ui("openai.connection_name"), name), matchWrap());
+        EditText baseUrl = kit.field("https://api.openai.com/v1", false, false);
+        baseUrl.setTextDirection(View.TEXT_DIRECTION_LTR);
         baseUrl.setText(connection.baseUrl);
-        form.addView(settingField(ui("field.base_url"), "", baseUrl), topMargin(matchWrap(), dp(8)));
-        EditText keys = settingEditText("", true, true);
+        form.addView(sheetField(ui("field.base_url"), baseUrl), matchWrap());
+        EditText keys = kit.field("", true, true);
         keys.setText(connection.apiKeys);
-        form.addView(settingField(ui("field.api_key"), "", keys), topMargin(matchWrap(), dp(8)));
-        EditText model = settingEditText("", false, false);
+        form.addView(sheetField(ui("field.api_key"), keys), matchWrap());
+        EditText model = kit.field("", false, false);
         model.setText(connection.model);
-        form.addView(settingField(ui("field.model"), "", model), topMargin(matchWrap(), dp(8)));
-        TextView choose = debugButton(ui("button.choose_model"));
-        form.addView(choose, topMargin(matchWrap(), dp(8)));
-        ScrollView scroll = new ScrollView(this);
-        scroll.addView(form);
-        AlertDialog editor = new AlertDialog.Builder(this)
-                .setTitle(ui("openai.connection"))
-                .setView(scroll)
-                .setPositiveButton(ui("openai.save_connection"), (dialog, which) -> {
-                    OpenAIConnection saved = new OpenAIConnection(connection.id, textOf(name), textOf(baseUrl),
-                            textOf(keys), textOf(model), connection.enabled);
-                    List<OpenAIConnection> next = new ArrayList<>(aiLyricsSettings.openAIConnections());
-                    int existing = -1;
-                    for (int i = 0; i < next.size(); i++) if (next.get(i).id.equals(saved.id)) existing = i;
-                    if (existing >= 0) next.set(existing, saved); else next.add(saved);
-                    saveOpenAIConnections(next);
-                })
-                .setNegativeButton(ui("button.close"), null).create();
+        LinearLayout modelField = sheetField(ui("field.model"), model);
+        Button choose = kit.button(ui("button.choose_model"), SettingsKit.BUTTON_NORMAL, null);
+        makeRemoteFocusable(choose);
+        modelField.addView(choose, topMargin(matchWrap(), dp(10)));
+        form.addView(modelField, matchWrap());
+        boolean existing = aiLyricsSettings.openAIConnections().stream().anyMatch(entry -> entry.id.equals(connection.id));
+        if (existing) {
+            Button remove = kit.button(ui("openai.remove_connection"), SettingsKit.BUTTON_DANGER, null);
+            makeRemoteFocusable(remove);
+            remove.setOnClickListener(view -> {
+                List<OpenAIConnection> next = new ArrayList<>(aiLyricsSettings.openAIConnections());
+                next.removeIf(entry -> entry.id.equals(connection.id));
+                saveOpenAIConnections(next);
+                editor.dismiss();
+            });
+            LinearLayout removeRow = kit.vertical();
+            removeRow.setPaddingRelative(dp(24), dp(12), dp(24), dp(8));
+            removeRow.addView(remove, matchWrap());
+            form.addView(removeRow, matchWrap());
+        }
+        editor.setActions(ui("button.close"), ui("openai.save_connection"), false, () -> {
+            OpenAIConnection saved = new OpenAIConnection(connection.id, textOf(name), textOf(baseUrl),
+                    textOf(keys), textOf(model), connection.enabled);
+            List<OpenAIConnection> next = new ArrayList<>(aiLyricsSettings.openAIConnections());
+            int place = -1;
+            for (int i = 0; i < next.size(); i++) if (next.get(i).id.equals(saved.id)) place = i;
+            if (place >= 0) next.set(place, saved); else next.add(saved);
+            saveOpenAIConnections(next);
+            editor.dismiss();
+        });
         choose.setOnClickListener(view -> {
             String requestBase = textOf(baseUrl).isEmpty() ? "https://api.openai.com/v1" : textOf(baseUrl);
             String requestKeys = textOf(keys);
@@ -11116,15 +10700,26 @@ public class BaseLyricsActivity extends Activity implements
                     String currentBase = textOf(baseUrl).isEmpty() ? "https://api.openai.com/v1" : textOf(baseUrl);
                     if (!currentBase.equals(requestBase) || !textOf(keys).equals(requestKeys)) return;
                     if (loaded == null || loaded.models.isEmpty()) { showSavedToast(ui("toast.model_load_failed")); return; }
-                    String[] labels = new String[loaded.models.size()];
-                    for (int i = 0; i < labels.length; i++) labels[i] = loaded.models.get(i).displayLabel();
-                    new AlertDialog.Builder(this).setTitle(ui("dialog.select_model"))
-                            .setItems(labels, (dialog, which) -> { if (editor.isShowing()) model.setText(loaded.models.get(which).id); })
-                            .setNegativeButton(ui("button.close"), null).show();
+                    SettingsSheet models = new SettingsSheet(this, kit, ui("dialog.select_model"), null);
+                    models.setChoices(modelOptions(loaded.models), textOf(model), modelId -> {
+                        if (editor.isShowing()) model.setText(modelId);
+                    });
+                    models.show();
                 });
             });
         });
         editor.show();
+    }
+
+    private LinearLayout sheetField(String title, EditText input) {
+        LinearLayout field = settingsKit.vertical();
+        field.setPaddingRelative(dp(24), dp(8), dp(24), dp(8));
+        TextView label = settingsKit.text(title, 14f, settingsKit.p.text2, settingsKit.regular);
+        if (input.getId() == View.NO_ID) input.setId(View.generateViewId());
+        label.setLabelFor(input.getId());
+        field.addView(label, matchWrap());
+        field.addView(input, topMargin(matchWrap(), dp(8)));
+        return field;
     }
 
     private String providerDescription(AiLyricsSettings.Provider provider) {
@@ -11224,25 +10819,6 @@ public class BaseLyricsActivity extends Activity implements
         AiLyricsSettings.Snapshot snapshot = aiLyricsSettings.snapshot();
         updateLyricsBackgroundSettingsUi(rebuildModes);
         applyBackgroundSettings(snapshot);
-        showSavedToast(ui("toast.track_background_saved"));
-    }
-
-    private void clearCurrentTrackBackgroundSettings(boolean notify) {
-        if (aiLyricsSettings == null) {
-            return;
-        }
-        String trackKey = currentBackgroundTrackKey();
-        if (trackKey.isEmpty()) {
-            showSavedToast(ui("toast.current_track_missing"));
-            return;
-        }
-        aiLyricsSettings.clearTrackBackgroundSettings(trackKey);
-        AiLyricsSettings.Snapshot snapshot = aiLyricsSettings.snapshot();
-        updateLyricsBackgroundSettingsUi(true);
-        applyBackgroundSettings(snapshot);
-        if (notify) {
-            showSavedToast(ui("toast.track_background_cleared"));
-        }
     }
 
     private void rebuildLanguageSettingsUi(AiLyricsSettings.Snapshot snapshot) {
@@ -11255,11 +10831,6 @@ public class BaseLyricsActivity extends Activity implements
         rebuildPreviewModeButtons(snapshot.previewItems);
         updateSourceLanguageSelect();
         populateSelectedLanguageRule(snapshot);
-        if (culturalAnnotationRegenerateButton != null) {
-            culturalAnnotationRegenerateButton.setVisibility(
-                    snapshot.culturalAnnotationsEnabled ? View.VISIBLE : View.GONE
-            );
-        }
         updateLyricsRegenerateActions();
     }
 
@@ -11275,6 +10846,8 @@ public class BaseLyricsActivity extends Activity implements
             lyricsRegenerateButton.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         }
         if (culturalAnnotationRegenerateButton != null) {
+            culturalAnnotationRegenerateButton.setVisibility(aiLyricsSettings != null
+                    && aiLyricsSettings.snapshot().culturalAnnotationsEnabled ? View.VISIBLE : View.GONE);
             culturalAnnotationRegenerateButton.setEnabled(hasLyrics && !lyricsCulturalAnnotationsLoading && !busy);
             culturalAnnotationRegenerateButton.setText(lyricsCulturalAnnotationsLoading
                     ? ui("loading.cultural_annotations")
@@ -11287,14 +10860,15 @@ public class BaseLyricsActivity extends Activity implements
         if (uiLanguageSelectButton == null) {
             return;
         }
-        uiLanguageSelectButton.setText(AppI18n.label(selectedLang));
+        uiLanguageSelectButton.setValue(nativeLanguageName(AppI18n.label(selectedLang)));
     }
 
     private void showSettingsUiLanguagePopup(View anchor) {
         if (anchor == null || aiLyricsSettings == null) {
             return;
         }
-        showSettingsChoicePopup(anchor, uiLanguageChoices(), aiLyricsSettings.snapshot().uiLang, code -> {
+        showSettingsChoiceSheet(ui("setting.ui_language"), null, sheetOptions(uiLanguageChoices()),
+                aiLyricsSettings.snapshot().uiLang, code -> {
             aiLyricsSettings.setUiLang(code);
             applyUiLanguageChange();
             AiLyricsSettings.Snapshot nextSnapshot = aiLyricsSettings.snapshot();
@@ -11305,34 +10879,48 @@ public class BaseLyricsActivity extends Activity implements
                 requestMetadataTranslation(true);
                 requestAiLyrics(true);
             }
-            showSavedToast(ui("toast.ui_language_saved"));
         });
+    }
+
+    /** Language names read "own name · name in the app's language"; a sheet shows the second on its own line. */
+    private List<SettingsKit.Option> sheetOptions(List<LanguageChoice> choices) {
+        List<SettingsKit.Option> options = new ArrayList<>();
+        for (LanguageChoice choice : choices) {
+            int split = choice.label.indexOf(" · ");
+            String name = split < 0 ? choice.label : choice.label.substring(0, split);
+            String detail = split < 0 ? null : choice.label.substring(split + 3);
+            options.add(new SettingsKit.Option(choice.code, name, name.equals(detail) ? null : detail).keywords(choice.keywords));
+        }
+        return options;
     }
 
     private void updateOutputLanguageSelect(String selectedLang) {
         if (outputLanguageSelectButton == null) {
             return;
         }
-        outputLanguageSelectButton.setText(outputLanguageSelectLabel(selectedLang));
+        outputLanguageSelectButton.setValue(nativeLanguageName(outputLanguageSelectLabel(selectedLang)));
     }
 
     private void showSettingsOutputLanguagePopup(View anchor) {
         if (anchor == null || aiLyricsSettings == null) {
             return;
         }
-        showSettingsChoicePopup(anchor, outputLanguageChoices(), aiLyricsSettings.snapshot().outputLang, code -> {
+        showSettingsChoiceSheet(ui("setting.pronunciation_language"), ui("setting.pronunciation_language_desc"),
+                sheetOptions(outputLanguageChoices()), aiLyricsSettings.snapshot().outputLang, code -> {
             aiLyricsSettings.setOutputLang(code);
             rebuildLanguageSettingsUi(aiLyricsSettings.snapshot());
             requestAiLyrics(false);
-            showSavedToast(ui("toast.pronunciation_language_saved"));
         });
     }
 
     private void updatePronunciationNotationSelect(String notation) {
-        if (pronunciationNotationChoice == null) {
+        if (pronunciationNotationRow == null) {
             return;
         }
-        pronunciationNotationChoice.select(AiLyricsSettings.normalizePronunciationNotation(notation));
+        String selected = AiLyricsSettings.normalizePronunciationNotation(notation);
+        for (LanguageChoice choice : pronunciationNotationChoices()) {
+            if (choice.code.equals(selected)) pronunciationNotationRow.setValue(choice.label);
+        }
     }
 
     private List<LanguageChoice> pronunciationNotationChoices() {
@@ -11355,9 +10943,7 @@ public class BaseLyricsActivity extends Activity implements
     private List<LanguageChoice> outputLanguageChoices() {
         List<LanguageChoice> choices = new ArrayList<>();
         choices.add(new LanguageChoice(AiLyricsSettings.OUTPUT_LANG_SAME_UI, ui("label.same_as_ui_language")));
-        for (AiLyricsSettings.Language language : AiLyricsSettings.SUPPORTED_LANGUAGES) {
-            choices.add(new LanguageChoice(language.code, language.nativeName + " · " + language.name));
-        }
+        addLanguages(choices, AiLyricsSettings.SUPPORTED_LANGUAGES);
         return choices;
     }
 
@@ -11376,10 +10962,7 @@ public class BaseLyricsActivity extends Activity implements
         boolean previous = suppressSettingsEvents;
         suppressSettingsEvents = true;
         for (CheckBox chip : previewItemChips) {
-            int item = (Integer) chip.getTag();
-            chip.setChecked(item == AiLyricsSettings.PREVIEW_ITEM_NONE
-                    ? normalized == AiLyricsSettings.PREVIEW_ITEM_NONE
-                    : AiLyricsSettings.previewItemEnabled(normalized, item));
+            chip.setChecked(AiLyricsSettings.previewItemEnabled(normalized, (Integer) chip.getTag()));
         }
         suppressSettingsEvents = previous;
     }
@@ -11469,39 +11052,6 @@ public class BaseLyricsActivity extends Activity implements
         }
     }
 
-    private void rebuildLyricsBackgroundModeButtons(String selectedMode) {
-        if (lyricsBackgroundModeButtonsContainer == null || aiLyricsSettings == null) {
-            return;
-        }
-        String normalized = AiLyricsSettings.normalizeBackgroundMode(selectedMode);
-        lyricsBackgroundModeButtonsContainer.removeAllViews();
-        LinearLayout row = null;
-        for (int index = 0; index < AiLyricsSettings.BACKGROUND_MODES.size(); index++) {
-            if (index % 2 == 0) {
-                row = addChoiceGridRow(lyricsBackgroundModeButtonsContainer);
-            }
-            AiLyricsSettings.BackgroundMode mode = AiLyricsSettings.BACKGROUND_MODES.get(index);
-            TextView button = languageButton(backgroundModeLabel(mode.id), mode.id.equals(normalized));
-            button.setContentDescription(backgroundModeDescription(mode.id));
-            button.setOnClickListener(view -> {
-                AiLyricsSettings.BackgroundSettings current = editableTrackBackgroundSettings();
-                if (current == null) {
-                    return;
-                }
-                saveCurrentTrackBackgroundSettings(new AiLyricsSettings.BackgroundSettings(
-                        mode.id,
-                        current.brightness,
-                        current.blur,
-                        current.noise,
-                        current.reduceMotion,
-                        current.solidColor,
-                        current.videoScale
-                ), true);
-            });
-            row.addView(button, choiceGridButtonParams(index, 46));
-        }
-    }
-
     private void updateBackgroundSettingsUi(AiLyricsSettings.Snapshot snapshot, boolean rebuildModes) {
         if (snapshot == null) {
             return;
@@ -11554,12 +11104,14 @@ public class BaseLyricsActivity extends Activity implements
         if (background == null) {
             return;
         }
-        if (rebuildModes) {
-            rebuildLyricsBackgroundModeButtons(background.mode);
+        boolean own = currentTrackHasBackgroundOverride();
+        if (lyricsBackgroundDetails != null) lyricsBackgroundDetails.setVisibility(own ? View.VISIBLE : View.GONE);
+        if (rebuildModes && lyricsBackgroundModeChoice != null) {
+            lyricsBackgroundModeChoice.select(AiLyricsSettings.normalizeBackgroundMode(background.mode));
         }
         suppressSettingsEvents = true;
         if (lyricsTrackBackgroundOverrideSwitch != null) {
-            lyricsTrackBackgroundOverrideSwitch.setChecked(currentTrackHasBackgroundOverride());
+            lyricsTrackBackgroundOverrideSwitch.setChecked(own);
         }
         if (lyricsBackgroundBrightnessSeekBar != null) {
             lyricsBackgroundBrightnessSeekBar.setProgress(background.brightness);
@@ -11577,25 +11129,16 @@ public class BaseLyricsActivity extends Activity implements
             lyricsBackgroundReduceMotionSwitch.setChecked(background.reduceMotion);
         }
         if (lyricsBackgroundSolidColorValueView != null) {
-            lyricsBackgroundSolidColorValueView.setText(background.solidColor);
+            lyricsBackgroundSolidColorValueView.setText(background.solidColor.toUpperCase(Locale.ROOT));
         }
         if (lyricsBackgroundSolidColorSwatch != null) {
-            lyricsBackgroundSolidColorSwatch.setBackground(roundDrawable(parseColor(background.solidColor, Color.rgb(30, 58, 138)), dp(10)));
+            lyricsBackgroundSolidColorSwatch.setBackground(solidSwatchDrawable(background.solidColor));
         }
         suppressSettingsEvents = false;
         boolean videoMode = AiLyricsSettings.BACKGROUND_MODE_VIDEO.equals(background.mode);
         boolean solidMode = AiLyricsSettings.BACKGROUND_MODE_SOLID.equals(background.mode);
         setBackgroundOptionVisibility(lyricsBackgroundVideoScaleGroup, videoMode);
         setBackgroundOptionVisibility(lyricsBackgroundSolidColorGroup, solidMode);
-        if (lyricsBackgroundBrightnessValueView != null) {
-            lyricsBackgroundBrightnessValueView.setText(background.brightness + "%");
-        }
-        if (lyricsBackgroundBlurValueView != null) {
-            lyricsBackgroundBlurValueView.setText(background.blur + "%");
-        }
-        if (lyricsBackgroundVideoScaleValueView != null) {
-            lyricsBackgroundVideoScaleValueView.setText(background.videoScale + "%");
-        }
     }
 
     private void setBackgroundOptionVisibility(View view, boolean visible) {
@@ -11798,45 +11341,61 @@ public class BaseLyricsActivity extends Activity implements
         TrackSnapshot track = currentTrack;
         String trackKey = track.stableKey();
         String isrc = nonEmpty(currentResolvedIsrc, nonEmpty(currentBaseLyricsResult == null ? "" : currentBaseLyricsResult.isrc, track.isrc));
-        String[] options = {ui("label.auto"), ui("video.url"), ui("video.community")};
-        new AlertDialog.Builder(this).setTitle(ui("video.choose"))
-                .setItems(options, (dialog, which) -> {
+        List<SettingsKit.Option> options = new ArrayList<>();
+        options.add(new SettingsKit.Option("auto", ui("label.auto")));
+        options.add(new SettingsKit.Option("url", ui("video.url")));
+        options.add(new SettingsKit.Option("community", ui("video.community")));
+        SettingsSheet sheet = new SettingsSheet(this, trackPanelKit, ui("video.choose"), null);
+        sheet.setChoices(options, null, choice -> {
+            if (!isCurrentVideoSelectionTrack(trackKey)) return;
+            if ("auto".equals(choice)) {
+                applySelectedVideo(trackKey, null);
+            } else if ("url".equals(choice)) {
+                showVideoUrlSheet(track, trackKey, isrc);
+            } else {
+                youtubeBackgroundRepository.loadCommunityVideos(isrc, track, (videos, error) -> {
                     if (!isCurrentVideoSelectionTrack(trackKey)) return;
-                    if (which == 0) {
-                        applySelectedVideo(trackKey, null);
-                    } else if (which == 1) {
-                        EditText input = settingEditText("https://www.youtube.com/watch?v=...", false, false);
-                        YouTubeBackgroundRepository.VideoInfo selected = youtubeBackgroundRepository.selectedVideo(trackKey);
-                        if (selected != null) input.setText("https://www.youtube.com/watch?v=" + selected.youtubeVideoId);
-                        AlertDialog editor = new AlertDialog.Builder(this).setTitle(ui("video.url"))
-                                .setView(input).setPositiveButton(android.R.string.ok, null)
-                                .setNegativeButton(android.R.string.cancel, null).create();
-                        editor.setOnShowListener(ignored -> editor.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
-                            String id = YouTubeVideoSelection.extractId(textOf(input));
-                            if (id.isEmpty()) { input.setError(ui("video.invalid")); return; }
-                            applySelectedVideo(trackKey, new YouTubeBackgroundRepository.VideoInfo(
-                                    isrc, track.trackId, id, id, false, 0d, false, ""));
-                            editor.dismiss();
-                        }));
-                        editor.show();
-                    } else {
-                        youtubeBackgroundRepository.loadCommunityVideos(isrc, track, (videos, error) -> {
-                            if (!isCurrentVideoSelectionTrack(trackKey)) return;
-                            if (error != null || videos.isEmpty()) {
-                                showSavedToast(ui(error == null ? "video.empty" : "video.failed"));
-                                return;
-                            }
-                            String[] titles = new String[videos.size()];
-                            for (int index = 0; index < videos.size(); index++) {
-                                var video = videos.get(index);
-                                titles[index] = nonEmpty(video.youtubeTitle, video.youtubeVideoId);
-                            }
-                            new AlertDialog.Builder(this).setTitle(ui("video.community"))
-                                    .setItems(titles, (choices, index) -> applySelectedVideo(trackKey, videos.get(index)))
-                                    .setNegativeButton(android.R.string.cancel, null).show();
-                        });
+                    if (error != null || videos.isEmpty()) {
+                        showSavedToast(ui(error == null ? "video.empty" : "video.failed"));
+                        return;
                     }
-                }).setNegativeButton(android.R.string.cancel, null).show();
+                    List<SettingsKit.Option> titles = new ArrayList<>();
+                    for (int index = 0; index < videos.size(); index++) {
+                        var video = videos.get(index);
+                        titles.add(new SettingsKit.Option(String.valueOf(index), nonEmpty(video.youtubeTitle, video.youtubeVideoId)));
+                    }
+                    SettingsSheet community = new SettingsSheet(this, trackPanelKit, ui("video.community"), null);
+                    community.setChoices(titles, null, index -> applySelectedVideo(trackKey, videos.get(Integer.parseInt(index))));
+                    community.show();
+                });
+            }
+        });
+        sheet.show();
+    }
+
+    private void showVideoUrlSheet(TrackSnapshot track, String trackKey, String isrc) {
+        SettingsKit kit = trackPanelKit;
+        SettingsSheet editor = new SettingsSheet(this, kit, ui("video.url"), null);
+        EditText input = kit.field("https://www.youtube.com/watch?v=...", false, false);
+        input.setTextDirection(View.TEXT_DIRECTION_LTR);
+        input.setContentDescription(ui("video.url"));
+        YouTubeBackgroundRepository.VideoInfo selected = youtubeBackgroundRepository.selectedVideo(trackKey);
+        if (selected != null) input.setText("https://www.youtube.com/watch?v=" + selected.youtubeVideoId);
+        LinearLayout form = kit.vertical();
+        form.setPaddingRelative(dp(20), dp(4), dp(20), dp(8));
+        form.addView(input, matchWrap());
+        editor.body().addView(form, matchWrap());
+        editor.setActions(ui("button.cancel"), ui("button.ok"), false, () -> {
+            String id = YouTubeVideoSelection.extractId(textOf(input));
+            if (id.isEmpty()) {
+                input.setError(ui("video.invalid"));
+                return;
+            }
+            applySelectedVideo(trackKey, new YouTubeBackgroundRepository.VideoInfo(
+                    isrc, track.trackId, id, id, false, 0d, false, ""));
+            editor.dismiss();
+        });
+        editor.show();
     }
 
     private boolean isCurrentVideoSelectionTrack(String trackKey) {
@@ -12107,19 +11666,19 @@ public class BaseLyricsActivity extends Activity implements
         if (lyricsPopupTabButtonsContainer == null) {
             return;
         }
-        TextView button = SettingsAppearance.button(this, text, 14f);
-        button.setMaxWidth(dp(200));
+        SettingsKit kit = trackPanelKit;
+        Button button = kit.button(text, SettingsKit.BUTTON_NORMAL, null);
+        button.setMaxWidth(dp(220));
         makeRemoteFocusable(button);
         button.setTag(tabId);
-        button.setGravity(Gravity.CENTER);
-        button.setPadding(dp(16), dp(12), dp(16), dp(12));
-        button.setMinWidth(dp(72));
-        button.setOnClickListener(view -> switchLyricsPopupTab(tabId));
-        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        button.setOnClickListener(view -> {
+            if (lyricsLanguageSettingsPanel != null) SettingsMotion.layoutChange(lyricsLanguageSettingsPanel);
+            switchLyricsPopupTab(tabId);
+        });
+        LinearLayout.LayoutParams params = SettingsKit.wrap();
         if (lyricsPopupTabButtonsContainer.getChildCount() > 0) {
-            params.leftMargin = dp(8);
+            params.setMarginStart(dp(6));
         }
-        styleTrackPanelButton(button, 12);
         lyricsPopupTabButtonsContainer.addView(button, params);
     }
 
@@ -12179,25 +11738,13 @@ public class BaseLyricsActivity extends Activity implements
 
     private void updateLyricsPopupTabButtons() {
         if (lyricsPopupTabButtonsContainer == null) return;
+        SettingsKit kit = trackPanelKit;
         for (int index = 0; index < lyricsPopupTabButtonsContainer.getChildCount(); index++) {
             TextView button = (TextView) lyricsPopupTabButtonsContainer.getChildAt(index);
-            button.setSelected(activeLyricsPopupTab.equals(button.getTag()));
-            applyTrackPanelStyles(button);
-        }
-    }
-
-    private void updateTaggedSelectableButtons(LinearLayout container, String selectedTag) {
-        if (container == null) {
-            return;
-        }
-        for (int index = 0; index < container.getChildCount(); index++) {
-            View child = container.getChildAt(index);
-            if (!(child instanceof TextView)) {
-                continue;
-            }
-            TextView button = (TextView) child;
-            boolean selected = selectedTag != null && selectedTag.equals(child.getTag());
-            setSelectableButtonState(button, selected, 12f);
+            boolean selected = activeLyricsPopupTab.equals(button.getTag());
+            button.setSelected(selected);
+            button.setTextColor(selected ? kit.p.inkText : kit.p.text2);
+            button.setBackground(kit.pressable(kit.rect(selected ? kit.p.ink : kit.p.surface, 14f), 14f));
         }
     }
 
@@ -12219,13 +11766,13 @@ public class BaseLyricsActivity extends Activity implements
 
     private void updateLyricsSyncSettingsUi() {
         if (globalSyncOffsetValueView != null) {
-            globalSyncOffsetValueView.setText(formatSignedMs(currentGlobalSyncOffsetMs));
+            showOffset(globalSyncOffsetValueView, formatSignedMs(currentGlobalSyncOffsetMs), currentGlobalSyncOffsetMs != 0);
         }
         if (globalSyncOffsetDescriptionView != null) {
             globalSyncOffsetDescriptionView.setText(ui("lyrics.global_sync.help"));
         }
         if (lyricsSyncOffsetValueView != null) {
-            lyricsSyncOffsetValueView.setText(formatSignedMs(currentTrackSyncOffsetMs));
+            showOffset(lyricsSyncOffsetValueView, formatSignedMs(currentTrackSyncOffsetMs), currentTrackSyncOffsetMs != 0);
         }
         if (lyricsSyncOffsetDescriptionView != null) {
             String trackText = currentTrack == null || !currentTrack.hasUsableMetadata()
@@ -12235,9 +11782,9 @@ public class BaseLyricsActivity extends Activity implements
                     + "\n" + ui("lyrics.sync.help"));
         }
         if (bluetoothSyncOffsetValueView != null) {
-            bluetoothSyncOffsetValueView.setText(currentBluetoothAudioDeviceKey.isEmpty()
-                    ? "--"
-                    : formatSignedMs(currentBluetoothLyricsOffsetMs));
+            boolean device = !currentBluetoothAudioDeviceKey.isEmpty();
+            showOffset(bluetoothSyncOffsetValueView, device ? formatSignedMs(currentBluetoothLyricsOffsetMs) : "–",
+                    device && currentBluetoothLyricsOffsetMs != 0);
         }
         if (bluetoothSyncOffsetDescriptionView != null) {
             String deviceText = currentBluetoothAudioDeviceKey.isEmpty()
@@ -12255,7 +11802,7 @@ public class BaseLyricsActivity extends Activity implements
             videoTimingShareButton.setAlpha(videoTimingShareButton.isEnabled() ? 1f : 0.5f);
         }
         if (videoSyncOffsetValueView != null) {
-            videoSyncOffsetValueView.setText(formatSignedMs(currentVideoSyncOffsetMs));
+            showOffset(videoSyncOffsetValueView, formatSignedMs(currentVideoSyncOffsetMs), currentVideoSyncOffsetMs != 0);
         }
         if (videoSyncOffsetDescriptionView != null) {
             String trackText = currentTrack == null || !currentTrack.hasUsableMetadata()
@@ -12378,23 +11925,15 @@ public class BaseLyricsActivity extends Activity implements
             return;
         }
         String trackKey = currentTrack.stableKey();
-        String selectedProvider = lyricsProviderSettings.providerForTrack(trackKey);
-        List<LyricsProviderSettings.Provider> providers = LyricsProviderSettings.PROVIDERS;
-        String[] labels = new String[providers.size() + 1];
-        labels[0] = ui("label.auto");
-        int selected = 0;
-        for (int index = 0; index < providers.size(); index++) {
-            labels[index + 1] = providers.get(index).label;
-            if (providers.get(index).id.equals(selectedProvider)) selected = index + 1;
-        }
-        new AlertDialog.Builder(this).setTitle(ui("section.lyrics_providers"))
-                .setSingleChoiceItems(labels, selected, (dialog, which) -> {
-                    if (currentTrack != null && trackKey.equals(currentTrack.stableKey())) {
-                        lyricsProviderSettings.setProviderForTrack(trackKey, which == 0 ? "" : providers.get(which - 1).id);
-                        onLyricsProviderSettingsChanged(false);
-                    }
-                    dialog.dismiss();
-                }).setNegativeButton(android.R.string.cancel, null).show();
+        String selected = lyricsProviderSettings.providerForTrack(trackKey);
+        SettingsSheet sheet = new SettingsSheet(this, trackPanelKit, ui("section.lyrics_providers"), null);
+        sheet.setChoices(trackLyricsProviderOptions(), selected == null ? "" : selected, providerId -> {
+            if (currentTrack == null || !trackKey.equals(currentTrack.stableKey())) return;
+            lyricsProviderSettings.setProviderForTrack(trackKey, providerId);
+            updateTrackLyricsProviderRow();
+            onLyricsProviderSettingsChanged(false);
+        });
+        sheet.show();
     }
 
     protected void performManualLrclibSearch() {
@@ -12433,52 +11972,35 @@ public class BaseLyricsActivity extends Activity implements
         setManualLrclibStatus(uiFormat("lyrics.lrclib_search.result_count_format", candidates.size()));
         for (LyricsRepository.ManualLrclibCandidate candidate : candidates) {
             View row = manualLrclibCandidateRow(candidate);
-            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT
-            );
-            if (lyricsManualSearchResultsContainer.getChildCount() > 0) {
-                params.topMargin = dp(8);
-            }
-            lyricsManualSearchResultsContainer.addView(row, params);
+            lyricsManualSearchResultsContainer.addView(row, matchWrap());
         }
         resizeLyricsMetaMenuPopupForActiveTab(false);
     }
 
     private View manualLrclibCandidateRow(LyricsRepository.ManualLrclibCandidate candidate) {
-        LinearLayout row = new LinearLayout(this);
-        row.setOrientation(LinearLayout.VERTICAL);
-        row.setPadding(dp(11), dp(10), dp(11), dp(10));
-        trackPanelStyle(row, kit -> row.setBackground(trackPanelAction(kit, kit.p.surface, 10)));
+        SettingsKit kit = trackPanelKit;
+        LinearLayout row = kit.vertical();
+        row.setPaddingRelative(dp(20), dp(13), dp(20), dp(13));
+        row.setBackground(kit.rowPress());
         row.setClickable(true);
+        SettingsKit.buttonRole(row);
         makeRemoteFocusable(row);
         row.setOnClickListener(view -> selectManualLrclibCandidate(candidate));
-
-        TextView title = trackPanelLabel(
-                candidate.trackName.isEmpty() ? "LRCLIB #" + candidate.id : candidate.trackName,
-                13f,
-                false,
-                AppFonts.bold(this)
-        );
+        TextView title = kit.rowLabel(candidate.trackName.isEmpty() ? "LRCLIB #" + candidate.id : candidate.trackName);
         title.setSingleLine(true);
         title.setEllipsize(TextUtils.TruncateAt.END);
-        row.addView(title, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-        ));
-
+        row.addView(title, matchWrap());
         String artistAlbum = manualLrclibArtistAlbumText(candidate);
         if (!artistAlbum.isEmpty()) {
-            TextView artist = trackPanelLabel(artistAlbum, 11f, true, AppFonts.regular(this));
+            TextView artist = kit.rowDescription(artistAlbum);
             artist.setSingleLine(true);
             artist.setEllipsize(TextUtils.TruncateAt.END);
-            row.addView(artist, topMargin(matchWrap(), dp(4)));
+            row.addView(artist, topMargin(matchWrap(), dp(5)));
         }
-
-        TextView meta = trackPanelLabel(manualLrclibMetaText(candidate), 10f, true, AppFonts.semiBold(this));
+        TextView meta = kit.text(manualLrclibMetaText(candidate), 13.5f, kit.p.accentText, kit.regular);
         meta.setSingleLine(true);
         meta.setEllipsize(TextUtils.TruncateAt.END);
-        row.addView(meta, topMargin(matchWrap(), dp(6)));
+        row.addView(meta, topMargin(matchWrap(), dp(5)));
         return row;
     }
 
@@ -12536,6 +12058,7 @@ public class BaseLyricsActivity extends Activity implements
     private void setManualLrclibStatus(String message) {
         if (lyricsManualSearchStatusView != null) {
             lyricsManualSearchStatusView.setText(message == null ? "" : message);
+            SettingsKit.setBusy(lyricsManualSearchStatusView, manualLrclibSearchInFlight);
         }
     }
 
@@ -12708,14 +12231,18 @@ public class BaseLyricsActivity extends Activity implements
         if (sourceLanguageSelectButton == null) {
             return;
         }
-        sourceLanguageSelectButton.setText(sourceLanguageLabel(selectedRuleSourceLang));
+        sourceLanguageSelectButton.setValue(sourceLanguageLabel(selectedRuleSourceLang));
     }
 
     private void showLyricsSourceLanguagePopup(View anchor) {
-        if (anchor == null || aiLyricsSettings == null) {
+        if (anchor == null || aiLyricsSettings == null || currentTrack == null) {
             return;
         }
-        showLanguageSelectPopup(anchor, sourceLanguageChoices(), selectedRuleSourceLang, code -> {
+        String trackKey = currentTrack.stableKey();
+        SettingsSheet sheet = new SettingsSheet(this, trackPanelKit, ui("lyrics.rule.track_language"), null);
+        sheet.setChoices(sheetOptions(sourceLanguageChoices()), selectedRuleSourceLang, code -> {
+            // The next song may have started while the list was open.
+            if (currentTrack == null || !trackKey.equals(currentTrack.stableKey())) return;
             selectedRuleSourceLang = "auto".equalsIgnoreCase(code)
                     ? "auto"
                     : AiLyricsSettings.normalizeSourceLanguageKey(code);
@@ -12723,73 +12250,14 @@ public class BaseLyricsActivity extends Activity implements
             updateSourceLanguageSelect();
             requestAiLyrics(true);
         });
+        sheet.show();
     }
 
     private List<LanguageChoice> sourceLanguageChoices() {
         List<LanguageChoice> choices = new ArrayList<>();
         choices.add(new LanguageChoice("auto", autoSourceLanguageLabel()));
-        for (AiLyricsSettings.Language language : AiLyricsSettings.SUPPORTED_LANGUAGES) {
-            choices.add(new LanguageChoice(language.code, language.nativeName + " · " + language.name));
-        }
+        addLanguages(choices, AiLyricsSettings.SUPPORTED_LANGUAGES);
         return choices;
-    }
-
-    private TextView languageButton(String text, boolean selected) {
-        TextView button = SettingsAppearance.button(this, text, 13f);
-        makeRemoteFocusable(button);
-        button.setGravity(Gravity.CENTER);
-        button.setSelected(selected);
-        styleTrackPanelButton(button, 11);
-        return button;
-    }
-
-    private void styleTrackPanelButton(TextView button, int radius) {
-        trackPanelStyle(button, kit -> {
-            boolean selected = button.isSelected();
-            int text = selected ? kit.p.inkText : kit.p.text;
-            button.setTextColor(SettingsKit.states(kit.p.text3, text, text));
-            button.setBackground(trackPanelAction(kit, selected ? kit.p.ink : kit.p.surface3, radius));
-        });
-    }
-
-    private void setSelectableButtonState(TextView button, boolean selected) {
-        setSelectableButtonState(button, selected, 12f);
-    }
-
-    private void setSelectableButtonState(TextView button, boolean selected, float radiusDp) {
-        button.setSelected(selected);
-        button.setTextColor(selected ? Color.rgb(12, 13, 17) : Color.WHITE);
-        button.setBackground(SettingsAppearance.actionBackground(this,
-                selected ? SettingsAppearance.TEXT : SettingsAppearance.CONTROL,
-                Math.round(radiusDp), false
-        ));
-    }
-
-    private TextView settingsSelectButton(String text) {
-        TextView button = SettingsAppearance.button(this, text, 14.5f);
-        makeRemoteFocusable(button);
-        button.setGravity(Gravity.CENTER_VERTICAL);
-        trackPanelStyle(button, kit -> {
-            button.setTextColor(kit.p.text);
-            button.setBackground(trackPanelAction(kit, kit.p.surface3, 11));
-            button.setCompoundDrawablesRelativeWithIntrinsicBounds(null, null, SettingsAppearance.chevron(this, kit.p.text2), null);
-        });
-        button.setCompoundDrawablePadding(dp(10));
-        return button;
-    }
-
-    private boolean sameChoice(String left, String right) {
-        String a = "auto".equalsIgnoreCase(left)
-                ? "auto"
-                : AiLyricsSettings.OUTPUT_LANG_SAME_UI.equalsIgnoreCase(left)
-                ? AiLyricsSettings.OUTPUT_LANG_SAME_UI
-                : AiLyricsSettings.normalizeSourceLanguageKey(left);
-        String b = "auto".equalsIgnoreCase(right)
-                ? "auto"
-                : AiLyricsSettings.OUTPUT_LANG_SAME_UI.equalsIgnoreCase(right)
-                ? AiLyricsSettings.OUTPUT_LANG_SAME_UI
-                : AiLyricsSettings.normalizeSourceLanguageKey(right);
-        return a.equalsIgnoreCase(b);
     }
 
     private void populateSelectedLanguageRule(AiLyricsSettings.Snapshot snapshot) {
@@ -12805,15 +12273,17 @@ public class BaseLyricsActivity extends Activity implements
     }
 
     private void updateSelectedLanguageRuleStatusFromUi() {
-        if (selectedLanguageRuleView == null || languageTranslationSwitch == null || languagePronunciationSwitch == null) {
+        if (selectedLanguageRuleView == null) {
             return;
         }
-        selectedLanguageRuleView.setText(ui("lyrics.rule.track_language") + ": " + sourceLanguageLabel(selectedRuleSourceLang)
-                + ("auto".equalsIgnoreCase(selectedRuleSourceLang)
-                ? "\n" + ui("lyrics.rule.save_target") + ": " + AiLyricsSettings.languageLabel(effectiveSelectedSourceLang())
-                : "")
-                + "\n" + ui("lyrics.translation") + ": " + onOff(languageTranslationSwitch.isChecked())
-                + " · " + ui("lyrics.pronunciation") + ": " + onOff(languagePronunciationSwitch.isChecked()));
+        selectedLanguageRuleView.setText(ui("lyrics.rule.save_target") + " · "
+                + nativeLanguageName(AiLyricsSettings.languageLabel(effectiveSelectedSourceLang())));
+    }
+
+    /** "日本語 · Japanese" without the English name. */
+    private static String nativeLanguageName(String label) {
+        int split = label == null ? -1 : label.indexOf(" · ");
+        return split < 0 ? label : label.substring(0, split);
     }
 
     private void applySelectedLanguageRuleFromUi(boolean refreshRuleUi) {
@@ -12863,10 +12333,6 @@ public class BaseLyricsActivity extends Activity implements
         return "auto".equalsIgnoreCase(selectedRuleSourceLang)
                 ? effectiveDetectedSourceLang()
                 : AiLyricsSettings.normalizeSourceLanguageKey(selectedRuleSourceLang);
-    }
-
-    private String onOff(boolean enabled) {
-        return enabled ? ui("label.on") : ui("label.off");
     }
 
     private void attachSpotifyMetaTap(View view) {
@@ -13000,10 +12466,14 @@ public class BaseLyricsActivity extends Activity implements
     }
 
     private void showLyricsMetaMenuPopup(View anchor) {
-        if (rootView == null || lyricsLanguageSettingsPanel == null) {
+        if (rootView == null) {
             return;
         }
         dismissLyricsMetaMenuPopup();
+        // The popup is dark over the lyrics whatever the theme of the settings is.
+        if (songMenuKit == null) songMenuKit = newSettingsKit(SettingsPalette.DARK);
+        ensureTrackPanel(settingsKit != null && settingsKit.p.dark ? settingsKit : songMenuKit);
+        SettingsKit kit = trackPanelKit;
         updateLyricsLanguageSettingsUi();
         switchLyricsPopupTab(activeLyricsPopupTab);
         rememberLyricsLanguageSettingsParent();
@@ -13021,16 +12491,17 @@ public class BaseLyricsActivity extends Activity implements
             }
             return false;
         });
-        popupContent.setPadding(dp(16), dp(10), dp(16), dp(10));
-        popupContent.setBackground(SettingsAppearance.surface(this, SettingsAppearance.SURFACE, 18, false));
-        popupContent.setClipChildren(false);
-        popupContent.setClipToPadding(false);
+        popupContent.setPadding(dp(12), 0, dp(12), 0);
+        popupContent.setBackground(kit.rect(kit.p.bg, 28f));
+        popupContent.setClipToOutline(true);
+        SettingsKit.noAutofill(popupContent);
 
         lyricsMetaMenuScrollView = new ScrollView(this);
         lyricsMetaMenuScrollView.setFillViewport(true);
         lyricsMetaMenuScrollView.setClipToPadding(false);
+        lyricsMetaMenuScrollView.setVerticalScrollBarEnabled(false);
+        lyricsMetaMenuScrollView.setPadding(0, dp(12), 0, dp(16));
         lyricsMetaMenuScrollView.setOverScrollMode(View.OVER_SCROLL_IF_CONTENT_SCROLLS);
-        styleTrackPanel(trackPopupKit);
         lyricsMetaMenuScrollView.addView(lyricsLanguageSettingsPanel, new ScrollView.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
@@ -13055,7 +12526,7 @@ public class BaseLyricsActivity extends Activity implements
         lyricsMetaMenuPopup.setOutsideTouchable(true);
         lyricsMetaMenuPopup.setInputMethodMode(PopupWindow.INPUT_METHOD_NEEDED);
         lyricsMetaMenuPopup.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
-        lyricsMetaMenuPopup.setBackgroundDrawable(roundDrawable(SettingsAppearance.SURFACE, dp(18)));
+        lyricsMetaMenuPopup.setBackgroundDrawable(kit.rect(kit.p.bg, 28f));
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
             lyricsMetaMenuPopup.setElevation(dp(14));
         }
@@ -13128,11 +12599,11 @@ public class BaseLyricsActivity extends Activity implements
         if (lyricsLanguageSettingsPanel == null) {
             return dp(260);
         }
-        int panelWidth = Math.max(1, popupWidth - dp(32));
+        int panelWidth = Math.max(1, popupWidth - dp(24));
         int widthSpec = View.MeasureSpec.makeMeasureSpec(panelWidth, View.MeasureSpec.EXACTLY);
         int heightSpec = View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED);
         lyricsLanguageSettingsPanel.measure(widthSpec, heightSpec);
-        return lyricsLanguageSettingsPanel.getMeasuredHeight() + dp(20);
+        return lyricsLanguageSettingsPanel.getMeasuredHeight() + dp(28);
     }
 
     private void resizeLyricsMetaMenuPopupForActiveTab(boolean scrollToTop) {
@@ -13197,12 +12668,8 @@ public class BaseLyricsActivity extends Activity implements
         lyricsLanguageSettingsOriginalLayoutParams = null;
         lyricsLanguageSettingsOriginalIndex = -1;
         updateLyricsLanguageButtonState();
-        if (lyricsLanguageSettingsPanel.getParent() == settingsMenuPages.get(SETTINGS_TAB_CURRENT_TRACK)) {
-            styleTrackPanel(settingsKit);
-            updateCurrentTrackSettingsMenu();
-        } else {
-            styleTrackPanel(trackPopupKit);
-        }
+        attachTrackPanelToSettings();
+        updateCurrentTrackSettingsMenu();
     }
 
     private void enterLyricsPictureInPicture() {
@@ -13503,7 +12970,6 @@ public class BaseLyricsActivity extends Activity implements
         if (aiSettingsStatusView != null) {
             aiSettingsStatusView.setText(ui("toast.language_rule_saved"));
         }
-        showSavedToast(ui("toast.language_rule_saved"));
         translatedTrackTitle = "";
         translatedTrackArtist = "";
         updateTrackMetadataTextViews(currentTrack);
@@ -13523,6 +12989,7 @@ public class BaseLyricsActivity extends Activity implements
         switchLyricsPopupTab(activeLyricsPopupTab);
         updateLyricsSyncSettingsUi();
         updateVideoSyncSettingsUi();
+        updateTrackLyricsProviderRow();
         updateLyricsRegenerateActions();
         updatePlayerModeRow();
     }
@@ -13631,10 +13098,63 @@ public class BaseLyricsActivity extends Activity implements
         }
     }
 
+    /** Brings every field and control that exists in line with the settings. */
     private void populateAiSettingsUi() {
         if (aiLyricsSettings == null) {
             return;
         }
+        populateProviderFields();
+        populateSpotifyCredentialInputs(aiLyricsSettings.snapshot());
+        populateLrclibEndpoint();
+        showAiReadiness();
+        updateSettingsControls();
+    }
+
+    private void populateProviderFields() {
+        AiLyricsSettings.Snapshot open = openProviderSnapshot();
+        boolean previousSuppression = suppressSettingsEvents;
+        suppressSettingsEvents = true;
+        if (apiKeysInput != null) {
+            apiKeysInput.setText(open.apiKeys);
+        }
+        if (modelInput != null) {
+            modelInput.setText(open.model);
+        }
+        if (baseUrlInput != null) {
+            baseUrlInput.setText(open.baseUrl);
+        }
+        if (maxTokensInput != null) {
+            maxTokensInput.setText(String.valueOf(open.maxTokens));
+        }
+        if (temperatureRange != null) {
+            temperatureRange.setValue(Math.round(open.temperature * 100f));
+            temperatureInput.setText(temperatureRange.format(Math.round(open.temperature * 100f)));
+        } else if (temperatureInput != null) {
+            temperatureInput.setText(String.format(Locale.ROOT, "%.2f", open.temperature));
+        }
+        suppressSettingsEvents = previousSuppression;
+    }
+
+    private void populateLrclibEndpoint() {
+        if (lrclibPlaybackEndpointInput == null || lyricsProviderSettings == null || lrclibPlaybackEndpointInput.hasFocus()) {
+            return;
+        }
+        boolean previousSuppression = suppressSettingsEvents;
+        suppressSettingsEvents = true;
+        lrclibPlaybackEndpointInput.setText(lyricsProviderSettings.snapshot().lrclibPlaybackEndpoint);
+        suppressSettingsEvents = previousSuppression;
+    }
+
+    /** Whether AI lyrics can answer at all, until something happens to the song that is playing. */
+    private void showAiReadiness() {
+        if (aiSettingsStatusView == null || aiLyricsSettings == null) return;
+        AiLyricsSettings.Snapshot snapshot = aiLyricsSettings.snapshot();
+        aiSettingsStatusView.setText(ui(!snapshot.enabled() ? "status.ai_disabled"
+                : snapshot.hasLyricsTranslationProvider() || snapshot.hasLinePronunciationProvider()
+                ? "status.ai_lyrics_active" : "status.ai_key_needed"));
+    }
+
+    private void updateSettingsControls() {
         AiLyricsSettings.Snapshot snapshot = aiLyricsSettings.snapshot();
         rebuildLanguageSettingsUi(snapshot);
         if (albumArtOpenLpSwitch != null) {
@@ -13676,28 +13196,6 @@ public class BaseLyricsActivity extends Activity implements
             vinylLyricsSwitch.setChecked(snapshot.vinyl.lyricsEnabled);
             suppressSettingsEvents = false;
         }
-        boolean previousSuppression = suppressSettingsEvents;
-        suppressSettingsEvents = true;
-        if (apiKeysInput != null) {
-            apiKeysInput.setText(snapshot.apiKeys);
-        }
-        if (modelInput != null) {
-            modelInput.setText(snapshot.model);
-        }
-        if (baseUrlInput != null) {
-            baseUrlInput.setText(snapshot.baseUrl);
-        }
-        if (maxTokensInput != null) {
-            maxTokensInput.setText(String.valueOf(snapshot.maxTokens));
-        }
-        if (temperatureRange != null) {
-            temperatureRange.setValue(Math.round(snapshot.temperature * 100f));
-            temperatureInput.setText(temperatureRange.format(Math.round(snapshot.temperature * 100f)));
-        } else if (temperatureInput != null) {
-            temperatureInput.setText(String.format(Locale.ROOT, "%.2f", snapshot.temperature));
-        }
-        suppressSettingsEvents = previousSuppression;
-        populateSpotifyCredentialInputs(snapshot);
         if (metadataTranslationSwitch != null) {
             suppressSettingsEvents = true;
             metadataTranslationSwitch.setChecked(snapshot.metadataTranslationEnabled);
@@ -13713,7 +13211,6 @@ public class BaseLyricsActivity extends Activity implements
             culturalAnnotationsSwitch.setChecked(snapshot.culturalAnnotationsEnabled);
             suppressSettingsEvents = false;
         }
-        setCulturalAnnotationStyleEnabled(snapshot.culturalAnnotationsEnabled);
         rebuildCulturalAnnotationFontButtons();
         rebuildCulturalAnnotationVinylFontButtons();
         if (culturalAnnotationFontSizeSeekBar != null) {
@@ -13754,8 +13251,8 @@ public class BaseLyricsActivity extends Activity implements
             karaokeBounceSwitch.setChecked(snapshot.karaokeBounceEffectEnabled);
             suppressSettingsEvents = false;
         }
-        if (karaokeMotionStyleChoice != null && aiLyricsSettings != null) {
-            karaokeMotionStyleChoice.select(aiLyricsSettings.karaokeMotionStyle());
+        if (karaokeMotionStyleRow != null) {
+            karaokeMotionStyleRow.setValue(ui("karaoke.motion." + aiLyricsSettings.karaokeMotionStyle()));
         }
         if (pronunciationFillSwitch != null && aiLyricsSettings != null) {
             suppressSettingsEvents = true;
@@ -13770,11 +13267,6 @@ public class BaseLyricsActivity extends Activity implements
         rebuildKaraokeDisplayGranularityButtons(snapshot.karaokeDisplayGranularity);
         if (lyricsProviderSettings != null) {
             LyricsProviderSettings.Snapshot providerSettings = lyricsProviderSettings.snapshot();
-            if (lrclibPlaybackEndpointInput != null && !lrclibPlaybackEndpointInput.hasFocus()) {
-                suppressSettingsEvents = true;
-                lrclibPlaybackEndpointInput.setText(providerSettings.lrclibPlaybackEndpoint);
-                suppressSettingsEvents = false;
-            }
             if (preferLyricsTypeFirstSwitch != null) {
                 suppressSettingsEvents = true;
                 preferLyricsTypeFirstSwitch.setChecked(providerSettings.typeFirst);
@@ -13828,19 +13320,6 @@ public class BaseLyricsActivity extends Activity implements
         syncTypographyControls(snapshot);
         updateSpeakerColorSettingsUi(snapshot);
         applySpeakerColorSettings(snapshot);
-        if (providerSummaryView != null) {
-            providerSummaryView.setText(ui("setting.ai_provider_order_desc"));
-        }
-        updatePollinationsAuthUi(snapshot);
-        if (aiSettingsStatusView != null) {
-            String status = ui("status.ai_disabled");
-            if (snapshot.enabled()) {
-                status = snapshot.hasLyricsTranslationProvider() || snapshot.hasLinePronunciationProvider()
-                        ? ui("status.ai_lyrics_active")
-                        : ui("status.ai_key_needed");
-            }
-            aiSettingsStatusView.setText(status);
-        }
         updateProviderButtons();
         refreshSettingsVisibility();
         onSettingsControlChanged();
@@ -13851,12 +13330,12 @@ public class BaseLyricsActivity extends Activity implements
     }
 
     private void applyAiSettingsFromUi(boolean updateStatus) {
-        if (aiLyricsSettings == null) {
+        // Without the fields there is nothing to read, and empty text would erase the stored key.
+        if (aiLyricsSettings == null || apiKeysInput == null) {
             return;
         }
-        AiLyricsSettings.Snapshot current = aiLyricsSettings.snapshot();
         aiLyricsSettings.setProviderProfile(
-                current.provider.id,
+                openProviderSnapshot().provider.id,
                 textOf(apiKeysInput),
                 textOf(baseUrlInput),
                 textOf(modelInput),
@@ -13872,8 +13351,10 @@ public class BaseLyricsActivity extends Activity implements
         }
     }
 
-    private void updatePollinationsAuthUi(AiLyricsSettings.Snapshot snapshot) {
-        boolean pollinations = snapshot != null && "pollinations".equals(snapshot.provider.id);
+    private void updatePollinationsAuthUi() {
+        if (aiLyricsSettings == null) return;
+        AiLyricsSettings.Snapshot snapshot = openProviderSnapshot();
+        boolean pollinations = "pollinations".equals(snapshot.provider.id);
         if (pollinationsAuthGroup != null) {
             pollinationsAuthGroup.setVisibility(pollinations ? View.VISIBLE : View.GONE);
         }
@@ -13931,7 +13412,7 @@ public class BaseLyricsActivity extends Activity implements
         pollinationsAuthVerificationUrl = "";
         pollinationsAuthUserCode = "";
         setPollinationsAuthStatus(ui("pollinations.status_requesting"));
-        updatePollinationsAuthUi(aiLyricsSettings.snapshot());
+        updatePollinationsAuthUi();
         pollinationsAuthExecutor.execute(() -> {
             try {
                 PollinationsAuthClient.DeviceCode device = pollinationsAuthClient.requestDeviceCode();
@@ -13939,7 +13420,7 @@ public class BaseLyricsActivity extends Activity implements
                     pollinationsAuthVerificationUrl = device.verificationUrl;
                     pollinationsAuthUserCode = device.userCode;
                     setPollinationsAuthStatus(uiFormat("pollinations.status_code_format", device.userCode));
-                    updatePollinationsAuthUi(aiLyricsSettings.snapshot());
+                    updatePollinationsAuthUi();
                     openPollinationsLoginPage();
                 });
 
@@ -13971,8 +13452,7 @@ public class BaseLyricsActivity extends Activity implements
             return;
         }
         aiLyricsSettings.setPollinationsAccessToken(accessToken);
-        AiLyricsSettings.Snapshot snapshot = aiLyricsSettings.snapshot();
-        updatePollinationsAuthUi(snapshot);
+        updatePollinationsAuthUi();
         if (aiSettingsStatusView != null) {
             aiSettingsStatusView.setText(ui("pollinations.status_saved"));
         }
@@ -13993,7 +13473,7 @@ public class BaseLyricsActivity extends Activity implements
         appendLog("pollinations auth failed: " + detail);
         showSavedToast(ui("pollinations.toast_failed"));
         if (aiLyricsSettings != null) {
-            updatePollinationsAuthUi(aiLyricsSettings.snapshot());
+            updatePollinationsAuthUi();
         }
     }
 
@@ -14003,7 +13483,7 @@ public class BaseLyricsActivity extends Activity implements
         pollinationsAuthUserCode = "";
         if (aiLyricsSettings != null) {
             aiLyricsSettings.clearPollinationsAccessToken();
-            updatePollinationsAuthUi(aiLyricsSettings.snapshot());
+            updatePollinationsAuthUi();
         }
         setPollinationsAuthStatus(ui("pollinations.status_disconnected"));
         showSavedToast(ui("pollinations.toast_disconnected"));
@@ -14213,9 +13693,7 @@ public class BaseLyricsActivity extends Activity implements
         }
         if (spotifySetupStatusView != null) {
             spotifySetupStatusView.setText(onboardingValidationStatus != null ? onboardingValidationStatus
-                    : snapshot != null && snapshot.hasSpotifyApiCredentials()
-                    ? ui("spotify.status_configured")
-                    : ui("spotify.status_required"));
+                    : snapshot != null && snapshot.hasSpotifyApiCredentials() ? ui("spotify.status_configured") : "");
         }
     }
 
@@ -14322,7 +13800,7 @@ public class BaseLyricsActivity extends Activity implements
 
     private void showSavedToast(String message) {
         Toast.makeText(this, message, Toast.LENGTH_SHORT).show();
-        // Every settings change ends with this confirmation: keep the live preview in step with it.
+        // Some changes are only confirmed here: keep the live preview in step with them.
         onSettingsControlChanged();
     }
 
@@ -14410,37 +13888,44 @@ public class BaseLyricsActivity extends Activity implements
         if (isFinishing() || info == null) {
             return;
         }
-        String version = info.latestDisplayVersion();
-        String notes = compactReleaseNotes(info.releaseNotes);
-        if (notes.isEmpty()) {
-            notes = ui("update.dialog_message_no_notes");
+        SettingsKit kit = newSettingsKit(settingsPalette());
+        SettingsSheet sheet = new SettingsSheet(this, kit, ui("update.dialog_title"),
+                kit.steps(java.util.Arrays.asList(info.currentVersionName, info.latestDisplayVersion())));
+        LinearLayout notes = sheet.body();
+        notes.setPaddingRelative(dp(24), 0, dp(24), dp(4));
+        List<ReleaseNotes.Block> blocks = ReleaseNotes.parse(info.releaseNotes, aiLyricsSettings.snapshot().uiLang);
+        if (blocks.isEmpty()) {
+            notes.addView(kit.text(ui("update.dialog_message_no_notes"), 15f, kit.p.text2, kit.regular), matchWrap());
         }
-        String message = uiFormat(
-                "update.dialog_message_format",
-                info.currentVersionName,
-                info.currentVersionCode,
-                version,
-                info.latestVersionCode,
-                notes
-        );
-        new AlertDialog.Builder(this)
-                .setTitle(ui("update.dialog_title"))
-                .setMessage(message)
-                .setPositiveButton(ui("update.download"), (dialog, which) -> downloadUpdateApk(info))
-                .setNegativeButton(ui("update.later"), null)
-                .setNeutralButton(ui("update.open_release"), (dialog, which) -> openUpdateReleasePage(info))
-                .show();
-    }
-
-    private String compactReleaseNotes(String notes) {
-        if (notes == null) {
-            return "";
+        for (ReleaseNotes.Block block : blocks) {
+            boolean first = notes.getChildCount() == 0;
+            if (block.kind == ReleaseNotes.HEADING) {
+                TextView heading = kit.text(block.text, 13.5f, kit.p.text3, kit.semi);
+                SettingsKit.heading(heading);
+                notes.addView(heading, topMargin(matchWrap(), dp(first ? 0 : 24)));
+                continue;
+            }
+            if (!block.title.isEmpty()) {
+                TextView title = kit.text(block.title, 15.5f, kit.p.text, kit.semi);
+                title.setLineSpacing(dp(4), 1f);
+                notes.addView(title, topMargin(matchWrap(), dp(first ? 0 : 14)));
+            }
+            if (!block.text.isEmpty()) {
+                TextView text = kit.text(block.text, 14.5f, kit.p.text2, kit.regular);
+                text.setLineSpacing(dp(5), 1f);
+                notes.addView(text, topMargin(matchWrap(), dp(first ? 0 : block.title.isEmpty() ? 12 : 5)));
+            }
         }
-        String value = notes.trim();
-        if (value.length() <= 700) {
-            return value;
+        // Notes that are not in the language of the app keep the side they are read from.
+        for (int index = 0; index < notes.getChildCount(); index++) {
+            notes.getChildAt(index).setTextAlignment(View.TEXT_ALIGNMENT_TEXT_START);
         }
-        return value.substring(0, 700).trim() + "\n...";
+        sheet.setActions(ui("update.later"), ui("update.download"), false, () -> {
+            sheet.dismiss();
+            downloadUpdateApk(info);
+        });
+        sheet.addAction(ui("update.open_release"), SettingsKit.BUTTON_TEXT, () -> openUpdateReleasePage(info));
+        sheet.show();
     }
 
     private void downloadUpdateApk(UpdateChecker.UpdateInfo info) {
@@ -14699,34 +14184,33 @@ public class BaseLyricsActivity extends Activity implements
         if (aiLyricsRepository == null || aiLyricsSettings == null) {
             return;
         }
-        AiLyricsSettings.Snapshot settings = aiLyricsSettings.snapshot();
+        AiLyricsSettings.Snapshot settings = aiLyricsSettings.snapshot().forResearch();
         if (settings.hasApiKey() && settings.hasModel() && !hasResearchTokenConsent()) {
             showResearchTokenConsentDialog(bypassCache);
             return;
         }
         String trackKey = snapshot.stableKey();
         boolean sameRequest = trackKey.equals(currentTmiRequestKey);
-        boolean needsNewDialog = tmiDialog == null
-                || !tmiDialog.isShowing()
-                || !trackKey.equals(currentTmiRequestKey);
         currentTmiRequestKey = trackKey;
-        if (needsNewDialog) {
-            showTmiDialog(snapshot);
+        if (researchSheet == null || !sameRequest) {
+            showResearchSheet(snapshot);
+            if (researchSheet == null) return;
         }
 
         if (sameRequest && tmiRequestInFlight && !bypassCache) {
-            if (currentTmiInfo != null) renderTmiInfo(currentTmiInfo, true);
-            else renderTmiLoading(snapshot);
+            if (currentTmiInfo != null) researchSheet.showInfo(currentTmiInfo, true);
+            else showResearchLoading();
             return;
         }
 
-        renderTmiLoading(snapshot);
+        currentTmiInfo = null;
+        showResearchLoading();
         if (!settings.hasApiKey()) {
-            renderTmiError(ui("tmi.require_key"));
+            researchSheet.showError(ui("tmi.require_key"));
             return;
         }
         if (!settings.hasModel()) {
-            renderTmiError(ui("status.ai_model_needed"));
+            researchSheet.showError(ui("status.ai_model_needed"));
             return;
         }
         tmiRequestInFlight = true;
@@ -14746,124 +14230,25 @@ public class BaseLyricsActivity extends Activity implements
     }
 
     private void showResearchTokenConsentDialog(boolean bypassCache) {
-        if (isFinishing()) {
+        if (isFinishing() || researchTokenConsentDialog != null) {
             return;
         }
-        if (researchTokenConsentDialog != null && researchTokenConsentDialog.isShowing()) {
-            return;
-        }
-
-        LinearLayout shell = new LinearLayout(this);
-        shell.setOrientation(LinearLayout.VERTICAL);
-        shell.setGravity(Gravity.CENTER_HORIZONTAL);
-        shell.setPadding(dp(24), dp(24), dp(24), dp(20));
-        GradientDrawable shellBackground = roundDrawable(Color.rgb(18, 20, 30), dp(22));
-        shellBackground.setStroke(dp(1), Color.argb(46, 245, 158, 11));
-        shell.setBackground(shellBackground);
-
-        TextView icon = label("!", 23f, Color.rgb(251, 191, 36), AppFonts.bold(this));
-        icon.setGravity(Gravity.CENTER);
-        icon.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-        icon.setBackground(roundDrawable(Color.argb(42, 245, 158, 11), dp(28)));
-        LinearLayout.LayoutParams iconParams = new LinearLayout.LayoutParams(dp(56), dp(56));
-        iconParams.gravity = Gravity.CENTER_HORIZONTAL;
-        shell.addView(icon, iconParams);
-
-        TextView eyebrow = label(
-                ui("tmi.title"),
-                11f,
-                Color.rgb(251, 191, 36),
-                AppFonts.semiBold(this)
-        );
-        eyebrow.setGravity(Gravity.CENTER);
-        eyebrow.setLetterSpacing(0.08f);
-        shell.addView(eyebrow, topMargin(matchWrap(), dp(14)));
-
-        TextView title = label(
-                ui("research.token_consent_title"),
-                20f,
-                Color.rgb(248, 250, 252),
-                AppFonts.bold(this)
-        );
-        title.setGravity(Gravity.CENTER);
-        title.setLineSpacing(0f, 1.08f);
-        shell.addView(title, topMargin(matchWrap(), dp(7)));
-
-        TextView body = label(
-                ui("research.token_consent_body"),
-                14.5f,
-                Color.argb(190, 248, 250, 252),
-                AppFonts.regular(this)
-        );
-        body.setGravity(Gravity.CENTER);
-        body.setLineSpacing(0f, 1.15f);
-        shell.addView(body, topMargin(matchWrap(), dp(12)));
-
-        TextView note = label(
-                "•  " + ui("research.token_consent_note"),
-                12.5f,
-                Color.rgb(254, 243, 199),
-                AppFonts.regular(this)
-        );
-        note.setLineSpacing(0f, 1.14f);
-        note.setPadding(dp(12), dp(11), dp(12), dp(11));
-        GradientDrawable noteBackground = roundDrawable(Color.argb(28, 245, 158, 11), dp(11));
-        noteBackground.setStroke(dp(1), Color.argb(58, 245, 158, 11));
-        note.setBackground(noteBackground);
-        shell.addView(note, topMargin(matchWrap(), dp(16)));
-
-        LinearLayout actions = new LinearLayout(this);
-        actions.setOrientation(LinearLayout.HORIZONTAL);
-        actions.setGravity(Gravity.CENTER_VERTICAL);
-        shell.addView(actions, topMargin(matchWrap(), dp(18)));
-
-        TextView cancel = debugButton(ui("button.close"));
-        actions.addView(cancel, dialogActionParams(cancel, 46, 0.8f));
-
-        TextView agree = debugButton(ui("research.token_consent_agree"));
-        agree.setTextColor(Color.rgb(30, 24, 10));
-        agree.setBackground(roundDrawable(Color.rgb(251, 191, 36), dp(10)));
-        LinearLayout.LayoutParams agreeParams = dialogActionParams(agree, 46, 1.35f);
-        agreeParams.leftMargin = dp(8);
-        actions.addView(agree, agreeParams);
-
-        ScrollView scrollView = new ScrollView(this);
-        scrollView.setFillViewport(false);
-        scrollView.setClipToPadding(false);
-        scrollView.setOverScrollMode(View.OVER_SCROLL_IF_CONTENT_SCROLLS);
-        scrollView.addView(shell, new ScrollView.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-        ));
-
-        AlertDialog dialog = new AlertDialog.Builder(this)
-                .setView(scrollView)
-                .create();
-        researchTokenConsentDialog = dialog;
-        dialog.setCanceledOnTouchOutside(true);
-        dialog.setOnDismissListener(ignored -> {
-            if (researchTokenConsentDialog == dialog) {
-                researchTokenConsentDialog = null;
-            }
-        });
-        cancel.setOnClickListener(view -> dialog.dismiss());
-        agree.setOnClickListener(view -> {
+        SettingsKit kit = newSettingsKit(settingsPalette());
+        SettingsSheet sheet = new SettingsSheet(this, kit,
+                ui("research.token_consent_title"), ui("research.token_consent_body"));
+        LinearLayout.LayoutParams noteParams = topMargin(matchWrap(), dp(4));
+        noteParams.setMargins(dp(20), dp(4), dp(20), 0);
+        sheet.body().addView(kit.note(ui("research.token_consent_note"), SettingsKit.TONE_WARN), noteParams);
+        sheet.setActions(ui("button.close"), ui("research.token_consent_agree"), false, () -> {
             rememberResearchTokenConsent();
-            dialog.dismiss();
+            sheet.dismiss();
             showTmiForCurrentTrack(bypassCache);
         });
-        dialog.show();
-        Window window = dialog.getWindow();
-        if (window != null) {
-            window.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
-            window.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
-            window.setDimAmount(0.56f);
-            int width = Math.min(
-                    getResources().getDisplayMetrics().widthPixels - dp(32),
-                    dp(440)
-            );
-            window.setLayout(Math.max(dp(300), width), ViewGroup.LayoutParams.WRAP_CONTENT);
-        }
+        researchTokenConsentDialog = sheet;
+        sheet.setOnDismissListener(ignored -> {
+            if (researchTokenConsentDialog == sheet) researchTokenConsentDialog = null;
+        });
+        sheet.show();
     }
 
     private void dismissResearchTokenConsentDialog() {
@@ -14873,370 +14258,37 @@ public class BaseLyricsActivity extends Activity implements
         researchTokenConsentDialog = null;
     }
 
-    private void showTmiDialog(TrackSnapshot snapshot) {
-        if (isFinishing()) {
-            return;
-        }
-        dismissTmiDialog();
-
-        LinearLayout shell = new LinearLayout(this);
-        shell.setOrientation(LinearLayout.VERTICAL);
-        shell.setPadding(dp(18), dp(16), dp(18), dp(16));
-        shell.setBackground(roundDrawable(Color.rgb(18, 20, 30), dp(22)));
-
-        LinearLayout header = new LinearLayout(this);
-        header.setOrientation(LinearLayout.HORIZONTAL);
-        header.setGravity(Gravity.CENTER_VERTICAL);
-        shell.addView(header, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-        ));
-
-        ImageView cover = new ImageView(this);
-        cover.setScaleType(ImageView.ScaleType.FIT_CENTER);
-        Bitmap artwork = currentArtworkBitmap != null ? currentArtworkBitmap : snapshot.artwork;
-        if (artwork == null) {
-            cover.setBackground(albumFallbackDrawable());
-        } else {
-            cover.setImageBitmap(artwork);
-        }
-        clipRound(cover, 12);
-        header.addView(cover, new LinearLayout.LayoutParams(dp(56), dp(56)));
-
-        LinearLayout meta = new LinearLayout(this);
-        meta.setOrientation(LinearLayout.VERTICAL);
-        LinearLayout.LayoutParams metaParams = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        metaParams.leftMargin = dp(12);
-        header.addView(meta, metaParams);
-
-        TextView eyebrow = label(ui("tmi.title"), 11f, Color.argb(172, 255, 255, 255), AppFonts.semiBold(this));
-        eyebrow.setSingleLine(true);
-        eyebrow.setEllipsize(TextUtils.TruncateAt.END);
-        meta.addView(eyebrow, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-        ));
-
-        TextView title = label(snapshot.title, 17f, Color.WHITE, AppFonts.bold(this));
-        title.setSingleLine(true);
-        title.setEllipsize(TextUtils.TruncateAt.END);
-        meta.addView(title, topMargin(matchWrap(), dp(6)));
-
-        TextView artist = label(snapshot.artist, 13f, Color.argb(205, 255, 255, 255), AppFonts.regular(this));
-        artist.setSingleLine(true);
-        artist.setEllipsize(TextUtils.TruncateAt.END);
-        meta.addView(artist, topMargin(matchWrap(), dp(5)));
-
-        TextView close = label("×", 25f, Color.argb(220, 255, 255, 255), AppFonts.regular(this));
-        makeRemoteFocusable(close);
-        close.setGravity(Gravity.CENTER);
-        close.setOnClickListener(view -> dismissTmiDialog());
-        header.addView(close, new LinearLayout.LayoutParams(dp(40), dp(40)));
-
-        TextView smaller = label("A−", 12f, Color.argb(200, 255, 255, 255), AppFonts.semiBold(this));
-        smaller.setGravity(Gravity.CENTER);
-        makeRemoteFocusable(smaller);
-        smaller.setOnClickListener(view -> changeResearchTextScale(-0.1f));
-        header.addView(smaller, new LinearLayout.LayoutParams(dp(38), dp(38)));
-
-        TextView larger = label("A+", 12f, Color.argb(200, 255, 255, 255), AppFonts.semiBold(this));
-        larger.setGravity(Gravity.CENTER);
-        makeRemoteFocusable(larger);
-        larger.setOnClickListener(view -> changeResearchTextScale(0.1f));
-        header.addView(larger, new LinearLayout.LayoutParams(dp(38), dp(38)));
-
-        TextView disclaimer = label(
-                ui("tmi.disclaimer"),
-                11.5f,
-                Color.argb(154, 255, 255, 255),
-                AppFonts.regular(this)
-        );
-        disclaimer.setLineSpacing(0f, 1.12f);
-        shell.addView(disclaimer, topMargin(matchWrap(), dp(10)));
-
-        ScrollView scrollView = new ScrollView(this);
-        scrollView.setFillViewport(false);
-        scrollView.setClipToPadding(false);
-        scrollView.setOverScrollMode(View.OVER_SCROLL_IF_CONTENT_SCROLLS);
-        tmiDialogBody = new LinearLayout(this);
-        tmiDialogBody.setOrientation(LinearLayout.VERTICAL);
-        scrollView.addView(tmiDialogBody, new ScrollView.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-        ));
-        int maxBodyHeight = Math.round(getResources().getDisplayMetrics().heightPixels * (isLandscapeLayout() ? 0.48f : 0.54f));
-        shell.addView(scrollView, topMargin(new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                Math.max(dp(220), Math.min(maxBodyHeight, dp(isLandscapeLayout() ? 360 : 460)))
-        ), dp(14)));
-
-        LinearLayout actions = new LinearLayout(this);
-        actions.setOrientation(LinearLayout.HORIZONTAL);
-        actions.setGravity(Gravity.CENTER_VERTICAL);
-        shell.addView(actions, topMargin(matchWrap(), dp(14)));
-
-        tmiDialogRegenerateButton = debugButton(ui("tmi.regenerate"));
-        tmiDialogRegenerateButton.setOnClickListener(view -> showTmiForCurrentTrack(true));
-        actions.addView(tmiDialogRegenerateButton, dialogActionParams(tmiDialogRegenerateButton, 42, 1f));
-
-        TextView closeButton = debugButton(ui("button.close"));
-        closeButton.setOnClickListener(view -> dismissTmiDialog());
-        LinearLayout.LayoutParams closeParams = dialogActionParams(closeButton, 42, 1f);
-        closeParams.leftMargin = dp(8);
-        actions.addView(closeButton, closeParams);
-
-        tmiDialog = new AlertDialog.Builder(this)
-                .setView(shell)
-                .create();
-        tmiDialog.setOnDismissListener(dialog -> {
-            tmiDialog = null;
-            tmiDialogBody = null;
-            tmiDialogRegenerateButton = null;
-            currentTmiInfo = null;
+    private void showResearchSheet(TrackSnapshot snapshot) {
+        dismissResearchSheet();
+        if (isFinishing()) return;
+        Bitmap cover = currentArtworkBitmap != null ? currentArtworkBitmap : snapshot.artwork;
+        ResearchSheet sheet = new ResearchSheet(this, newSettingsKit(settingsPalette()), new ResearchSheet.Host() {
+            @Override public String ui(String key) { return BaseLyricsActivity.this.ui(key); }
+            @Override public void open(String url) { openExternalUrl(url); }
+            @Override public void regenerate() { showTmiForCurrentTrack(true); }
+            @Override public void loadPicture(String url, ResearchSheet.PictureListener listener) {
+                loadResearchPicture(url, listener);
+            }
+        }, snapshot.title, snapshot.artist, cover);
+        researchSheet = sheet;
+        sheet.setOnDismissListener(ignored -> {
+            if (researchSheet == sheet) researchSheet = null;
         });
-        tmiDialog.show();
-        Window window = tmiDialog.getWindow();
-        if (window != null) {
-            window.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
-            window.setDimAmount(0.52f);
-            int width = Math.min(getResources().getDisplayMetrics().widthPixels - dp(32), dp(isLandscapeLayout() ? 520 : 430));
-            window.setLayout(Math.max(dp(300), width), ViewGroup.LayoutParams.WRAP_CONTENT);
-        }
+        sheet.show();
     }
 
-    private void dismissTmiDialog() {
-        if (tmiDialog != null) {
-            tmiDialog.dismiss();
-        }
-        tmiDialog = null;
-        tmiDialogBody = null;
-        tmiDialogRegenerateButton = null;
-        currentTmiInfo = null;
+    private void showResearchLoading() {
+        researchSheet.showLoading(aiProviderLoadingText("tmi.loading_provider_format", "tmi.loading"));
     }
 
-    private void renderTmiLoading(TrackSnapshot snapshot) {
-        if (tmiDialogBody == null) {
-            return;
-        }
-        setTmiRegenerateEnabled(false);
-        tmiDialogBody.removeAllViews();
-
-        LinearLayout row = new LinearLayout(this);
-        row.setOrientation(LinearLayout.HORIZONTAL);
-        row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setPadding(dp(12), dp(12), dp(12), dp(12));
-        row.setBackground(roundDrawable(Color.argb(28, 255, 255, 255), dp(14)));
-        ProgressBar progressBar = new ProgressBar(this, null, android.R.attr.progressBarStyleSmall);
-        progressBar.setIndeterminate(true);
-        if (progressBar.getIndeterminateDrawable() != null) {
-            progressBar.getIndeterminateDrawable().setTint(Color.argb(220, 255, 255, 255));
-        }
-        row.addView(progressBar, new LinearLayout.LayoutParams(dp(18), dp(18)));
-        TextView text = label(
-                aiProviderLoadingText("tmi.loading_provider_format", "tmi.loading"),
-                13f,
-                Color.argb(220, 255, 255, 255),
-                AppFonts.semiBold(this)
-        );
-        LinearLayout.LayoutParams textParams = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        textParams.leftMargin = dp(10);
-        row.addView(text, textParams);
-        tmiDialogBody.addView(row, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-        ));
+    private void dismissResearchSheet() {
+        ResearchSheet sheet = researchSheet;
+        researchSheet = null;
+        if (sheet != null) sheet.dismiss();
     }
 
-    private void renderTmiError(String message) {
-        if (tmiDialogBody == null) {
-            return;
-        }
-        setTmiRegenerateEnabled(true);
-        tmiDialogBody.removeAllViews();
-        TextView title = label(ui("tmi.error_fetch"), 15f, Color.WHITE, AppFonts.bold(this));
-        tmiDialogBody.addView(title, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-        ));
-        TextView body = tmiBodyText(message == null || message.trim().isEmpty() ? ui("tmi.no_data") : message.trim());
-        tmiDialogBody.addView(body, topMargin(matchWrap(), dp(9)));
-    }
-
-    private void renderTmiInfo(AiLyricsRepository.TmiInfo info) {
-        renderTmiInfo(info, false);
-    }
-
-    private void renderTmiInfo(AiLyricsRepository.TmiInfo info, boolean generating) {
-        if (tmiDialogBody == null) {
-            return;
-        }
-        currentTmiInfo = info;
-        setTmiRegenerateEnabled(!generating);
-        tmiDialogBody.removeAllViews();
-        if (info == null || !info.hasContent()) {
-            TextView empty = tmiBodyText(ui("tmi.no_data"));
-            tmiDialogBody.addView(empty, new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT
-            ));
-            return;
-        }
-
-        if (info.webSearchFallback) renderResearchSearchWarning();
-        if (info.research != null) {
-            renderResearchDocument(info.research, generating);
-            return;
-        }
-
-        if (!info.description.isEmpty()) {
-            LinearLayout card = tmiCard();
-            TextView description = tmiBodyText(info.description);
-            card.addView(description, new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT
-            ));
-            tmiDialogBody.addView(card, new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT
-            ));
-        }
-
-        if (!info.trivia.isEmpty()) {
-            tmiDialogBody.addView(tmiSectionTitle(ui("tmi.did_you_know")), topMargin(matchWrap(), dp(16)));
-            for (int index = 0; index < info.trivia.size(); index++) {
-                LinearLayout item = tmiCard();
-                item.setOrientation(LinearLayout.HORIZONTAL);
-                TextView bullet = label("•", 17f, Color.WHITE, AppFonts.bold(this));
-                item.addView(bullet, new LinearLayout.LayoutParams(dp(18), ViewGroup.LayoutParams.WRAP_CONTENT));
-                TextView text = tmiBodyText(info.trivia.get(index));
-                item.addView(text, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-                tmiDialogBody.addView(item, topMargin(matchWrap(), dp(index == 0 ? 8 : 7)));
-            }
-        }
-
-        if (!info.confidence.isEmpty()) {
-            TextView confidence = label(uiFormat("tmi.confidence_format", info.confidence), 11f, Color.argb(150, 255, 255, 255), AppFonts.regular(this));
-            tmiDialogBody.addView(confidence, topMargin(matchWrap(), dp(14)));
-        }
-
-        addTmiSourceGroup(ui("tmi.verified_sources"), info.verifiedSources);
-        addTmiSourceGroup(ui("tmi.related_sources"), info.relatedSources);
-        addTmiSourceGroup(ui("tmi.other_sources"), info.otherSources);
-    }
-
-    private void renderResearchSearchWarning() {
-        if (tmiDialogBody == null) return;
-        TextView warning = tmiBodyText(ui("research.web_fallback_warning"));
-        warning.setTextColor(Color.rgb(244, 190, 92));
-        warning.setPadding(dp(11), dp(9), dp(11), dp(9));
-        warning.setBackground(roundDrawable(Color.argb(34, 244, 190, 92), dp(11)));
-        tmiDialogBody.addView(warning, topMargin(matchWrap(), dp(8)));
-    }
-
-    private void renderResearchDocument(ResearchDocument research, boolean generating) {
-        if (tmiDialogBody == null || research == null) return;
-        if (!research.hook.isEmpty()) {
-            TextView hook = label(research.hook, 12.5f * tmiTextScale,
-                    Color.rgb(82, 220, 143), AppFonts.semiBold(this));
-            hook.setLineSpacing(dp(3), 1.05f);
-            tmiDialogBody.addView(hook, topMargin(matchWrap(), dp(8)));
-        }
-        if (!research.thesis.isEmpty() || !research.thesisExpanded.isEmpty()) {
-            LinearLayout thesis = tmiCard();
-            thesis.addView(tmiSectionTitle(ui("research.thesis")));
-            if (!research.thesis.isEmpty()) thesis.addView(tmiBodyText(research.thesis), topMargin(matchWrap(), dp(8)));
-            if (!research.thesisExpanded.isEmpty()) thesis.addView(tmiBodyText(research.thesisExpanded), topMargin(matchWrap(), dp(8)));
-            tmiDialogBody.addView(thesis, topMargin(matchWrap(), dp(12)));
-        }
-        renderResearchMedia(research.mediaGallery);
-        for (ResearchDocument.Section section : research.sections) {
-            if (section == null || !section.hasContent()) continue;
-            LinearLayout card = tmiCard();
-            String label = ui("research.section." + section.id);
-            if (label.equals("research.section." + section.id)) label = section.headline;
-            card.addView(tmiSectionTitle(label));
-            if (!section.headline.isEmpty() && !section.headline.equals(label)) {
-                TextView headline = label(section.headline, 16f * tmiTextScale, Color.WHITE, AppFonts.semiBold(this));
-                headline.setLineSpacing(dp(3), 1.04f);
-                card.addView(headline, topMargin(matchWrap(), dp(7)));
-            }
-            for (String paragraph : section.paragraphs) {
-                card.addView(tmiBodyText(paragraph), topMargin(matchWrap(), dp(9)));
-            }
-            for (String detail : section.details) {
-                card.addView(tmiBodyText("• " + detail), topMargin(matchWrap(), dp(7)));
-            }
-            tmiDialogBody.addView(card, topMargin(matchWrap(), dp(10)));
-        }
-        if (!research.funFacts.isEmpty()) {
-            tmiDialogBody.addView(tmiSectionTitle(ui("research.fun_facts")), topMargin(matchWrap(), dp(18)));
-            for (ResearchDocument.Fact fact : research.funFacts) {
-                LinearLayout card = tmiCard();
-                if (!fact.title.isEmpty()) card.addView(tmiSectionTitle(fact.title));
-                if (!fact.body.isEmpty()) card.addView(tmiBodyText(fact.body), topMargin(matchWrap(), dp(7)));
-                if (!fact.whyInteresting.isEmpty()) card.addView(tmiBodyText(fact.whyInteresting), topMargin(matchWrap(), dp(7)));
-                if (!fact.sourceUrl.isEmpty()) card.addView(researchFootnote(fact.sourceUrl), topMargin(matchWrap(), dp(6)));
-                tmiDialogBody.addView(card, topMargin(matchWrap(), dp(8)));
-            }
-        }
-        if (!research.timeline.isEmpty()) {
-            tmiDialogBody.addView(tmiSectionTitle(ui("research.timeline")), topMargin(matchWrap(), dp(18)));
-            for (ResearchDocument.TimelineEvent event : research.timeline) {
-                String text = (event.date.isEmpty() ? "" : event.date + "  ") + event.event
-                        + (event.whyItMatters.isEmpty() ? "" : "\n" + event.whyItMatters);
-                LinearLayout card = tmiCard();
-                card.addView(tmiBodyText(text));
-                if (!event.sourceUrl.isEmpty()) card.addView(researchFootnote(event.sourceUrl), topMargin(matchWrap(), dp(6)));
-                tmiDialogBody.addView(card, topMargin(matchWrap(), dp(8)));
-            }
-        }
-        if (!research.pullQuote.isEmpty()) {
-            TextView quote = label("“" + research.pullQuote + "”", 17f * tmiTextScale,
-                    Color.WHITE, AppFonts.semiBold(this));
-            quote.setLineSpacing(dp(5), 1.06f);
-            quote.setPadding(dp(14), dp(14), dp(14), dp(14));
-            quote.setBackground(roundDrawable(Color.argb(30, 82, 220, 143), dp(14)));
-            tmiDialogBody.addView(quote, topMargin(matchWrap(), dp(18)));
-        }
-        if (!research.sources.isEmpty()) {
-            tmiDialogBody.addView(tmiSectionTitle(ui("research.sources")), topMargin(matchWrap(), dp(18)));
-            for (ResearchDocument.Source source : research.sources) {
-                View row = tmiSourceRow(new AiLyricsRepository.TmiSource(source.title, source.url));
-                if (row != null) tmiDialogBody.addView(row, topMargin(matchWrap(), dp(7)));
-            }
-        }
-        if (generating) {
-            TextView progress = tmiBodyText(ui("research.generating_more"));
-            progress.setTextColor(Color.argb(165, 255, 255, 255));
-            tmiDialogBody.addView(progress, topMargin(matchWrap(), dp(16)));
-        }
-    }
-
-    private void renderResearchMedia(List<ResearchDocument.MediaItem> mediaItems) {
-        if (tmiDialogBody == null || mediaItems == null || mediaItems.isEmpty()) return;
-        for (ResearchDocument.MediaItem media : mediaItems) {
-            if (media == null || media.imageUrl.isEmpty()) continue;
-            LinearLayout card = tmiCard();
-            ImageView image = new ImageView(this);
-            image.setScaleType(ImageView.ScaleType.CENTER_CROP);
-            image.setBackground(roundDrawable(Color.argb(26, 255, 255, 255), dp(12)));
-            clipRound(image, 12);
-            String destination = !media.url.isEmpty() ? media.url : media.sourceUrl;
-            if (!destination.isEmpty()) {
-                makeRemoteFocusable(image);
-                image.setOnClickListener(view -> openExternalUrl(destination));
-            }
-            card.addView(image, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(170)));
-            if (!media.title.isEmpty()) {
-                card.addView(tmiBodyText(media.title), topMargin(matchWrap(), dp(8)));
-            }
-            tmiDialogBody.addView(card, topMargin(matchWrap(), dp(10)));
-            loadResearchImage(image, media.imageUrl);
-        }
-    }
-
-    private void loadResearchImage(ImageView target, String rawUrl) {
-        if (target == null || rawUrl == null || rawUrl.trim().isEmpty() || researchMediaExecutor.isShutdown()) return;
+    private void loadResearchPicture(String rawUrl, ResearchSheet.PictureListener listener) {
+        if (rawUrl == null || rawUrl.trim().isEmpty() || researchMediaExecutor.isShutdown()) return;
         researchMediaExecutor.execute(() -> {
             HttpURLConnection connection = null;
             try {
@@ -15272,87 +14324,13 @@ public class BaseLyricsActivity extends Activity implements
                 Bitmap bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.length, options);
                 if (bitmap == null) return;
                 handler.post(() -> {
-                    if (!isFinishing() && target.isAttachedToWindow()) target.setImageBitmap(bitmap);
+                    if (!isFinishing()) listener.onPicture(bitmap);
                 });
             } catch (Exception ignored) {
             } finally {
                 if (connection != null) connection.disconnect();
             }
         });
-    }
-
-    private TextView researchFootnote(String url) {
-        TextView view = label(ui("research.source_note"), 10.5f * tmiTextScale,
-                Color.rgb(82, 220, 143), AppFonts.semiBold(this));
-        makeRemoteFocusable(view);
-        view.setOnClickListener(target -> openExternalUrl(url));
-        return view;
-    }
-
-    private void changeResearchTextScale(float delta) {
-        tmiTextScale = Math.max(0.8f, Math.min(1.4f, tmiTextScale + delta));
-        if (currentTmiInfo != null) renderTmiInfo(currentTmiInfo);
-    }
-
-    private void addTmiSourceGroup(String title, List<AiLyricsRepository.TmiSource> sources) {
-        if (tmiDialogBody == null || sources == null || sources.isEmpty()) {
-            return;
-        }
-        tmiDialogBody.addView(tmiSectionTitle(title), topMargin(matchWrap(), dp(16)));
-        for (int index = 0; index < sources.size(); index++) {
-            View row = tmiSourceRow(sources.get(index));
-            if (row != null) {
-                tmiDialogBody.addView(row, topMargin(matchWrap(), dp(index == 0 ? 8 : 6)));
-            }
-        }
-    }
-
-    private LinearLayout tmiCard() {
-        LinearLayout card = new LinearLayout(this);
-        card.setOrientation(LinearLayout.VERTICAL);
-        card.setPadding(dp(12), dp(11), dp(12), dp(11));
-        card.setBackground(roundDrawable(Color.argb(28, 255, 255, 255), dp(14)));
-        return card;
-    }
-
-    private TextView tmiSectionTitle(String text) {
-        return label(text, 13f, Color.WHITE, AppFonts.bold(this));
-    }
-
-    private TextView tmiBodyText(String text) {
-        TextView view = label(text == null ? "" : text.trim(), 13f * tmiTextScale, Color.argb(218, 255, 255, 255), AppFonts.regular(this));
-        view.setSingleLine(false);
-        view.setMaxLines(Integer.MAX_VALUE);
-        view.setIncludeFontPadding(true);
-        view.setLineSpacing(dp(4), 1.04f);
-        view.setPadding(0, dp(1), 0, dp(2));
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            view.setFallbackLineSpacing(true);
-        }
-        return view;
-    }
-
-    private View tmiSourceRow(AiLyricsRepository.TmiSource source) {
-        if (source == null || source.url.isEmpty()) {
-            return null;
-        }
-        TextView view = label(source.displayTitle(), 12f, Color.argb(222, 255, 255, 255), AppFonts.semiBold(this));
-        makeRemoteFocusable(view);
-        view.setSingleLine(true);
-        view.setEllipsize(TextUtils.TruncateAt.END);
-        view.setPadding(dp(11), 0, dp(11), 0);
-        view.setGravity(Gravity.CENTER_VERTICAL);
-        view.setBackground(roundDrawable(Color.argb(34, 255, 255, 255), dp(11)));
-        view.setOnClickListener(target -> openExternalUrl(source.url));
-        return view;
-    }
-
-    private void setTmiRegenerateEnabled(boolean enabled) {
-        if (tmiDialogRegenerateButton == null) {
-            return;
-        }
-        tmiDialogRegenerateButton.setEnabled(enabled);
-        tmiDialogRegenerateButton.setAlpha(enabled ? 1f : 0.45f);
     }
 
     private void maybeShowLyricsMetaTip() {
@@ -15445,12 +14423,15 @@ public class BaseLyricsActivity extends Activity implements
     }
 
     private void showSettingsPanel(boolean show, boolean startAtHome) {
-        if (settingsPanel == null) {
-            return;
-        }
-        if (show && !isInitialSetupComplete()) {
+        if (show && !isSetupFinished()) {
             updateSpotifySetupGate(true);
             Toast.makeText(this, ui("toast.setup_required"), Toast.LENGTH_SHORT).show();
+            return;
+        }
+        if (show) {
+            ensureSettingsPanel();
+        }
+        if (settingsPanel == null) {
             return;
         }
         lastBackPressElapsedMs = 0L;
@@ -15461,6 +14442,7 @@ public class BaseLyricsActivity extends Activity implements
             if (startAtHome) {
                 // Every visit starts on the menu list; scroll positions are kept only while settings stay open.
                 settingsScrollMemory.clear();
+                for (LinearLayout page : settingsMenuPages.values()) settingsPageScroll(page).scrollTo(0, 0);
                 settingsRoute = SETTINGS_ROUTE_HOME;
                 if (settingsSearchInput != null) settingsSearchInput.setText("");
             }
@@ -15472,22 +14454,38 @@ public class BaseLyricsActivity extends Activity implements
                 refreshCreatorPrivacy(false);
             }
             settingsPanel.setVisibility(View.VISIBLE);
-            settingsPanel.setAlpha(0f);
             settingsPanel.bringToFront();
-            settingsPanel.animate().alpha(1f).setDuration(180L).start();
+            if (startAtHome) {
+                settingsPanel.setAlpha(0f);
+                settingsPanel.setTranslationY(dp(28));
+                settingsPanel.animate().alpha(1f).translationY(0f).setDuration(240L)
+                        .setInterpolator(SettingsMotion.EMPHASIZED).withLayer().start();
+            } else {
+                // It was open before a rotation or a language change and only takes its place again.
+                settingsPanel.setAlpha(1f);
+                settingsPanel.setTranslationY(0f);
+            }
             applySettingsStatusBarAppearance();
             requestDefaultRemoteFocus(true);
+            settingsTouchedAtMs = SystemClock.uptimeMillis();
+            prebuildNextSettingsPage();
+            // The first look at the system's animation setting takes several milliseconds. The first page
+            // that slides in would pay for it.
+            settingsPanel.postDelayed(() -> MotionPreferences.animationsEnabled(this), SETTINGS_QUIET_MS);
         } else {
             hideSettingsKeyboard();
             settingsPanel.clearFocus();
             settingsScrollMemory.clear();
             settingsPanel.animate()
                     .alpha(0f)
-                    .setDuration(160L)
+                    .translationY(dp(28))
+                    .setDuration(150L)
+                    .setInterpolator(SettingsMotion.LEAVE)
                     .withEndAction(() -> {
                         settingsPanelClosing = false;
                         settingsPanel.setVisibility(View.GONE);
                         settingsPanel.setAlpha(1f);
+                        settingsPanel.setTranslationY(0f);
                         applySettingsStatusBarAppearance();
                         applyLandscapeControlsAutoHideSetting();
                         requestDefaultRemoteFocus(true);
@@ -15514,6 +14512,11 @@ public class BaseLyricsActivity extends Activity implements
         return isSpotifyApiConfigured() && NowPlayingService.isNotificationAccessEnabled(this);
     }
 
+    /** Also without Spotify, for those who only search for songs: the settings are theirs too. */
+    private boolean isSetupFinished() {
+        return isInitialSetupComplete() || isSpotifySetupSkipped();
+    }
+
     /** Debug-only offline UI fixtures override this; normal app/host playback is unchanged. */
     protected boolean usesLivePlayback() { return true; }
 
@@ -15525,7 +14528,7 @@ public class BaseLyricsActivity extends Activity implements
         if (spotifySetupPanel == null) {
             return;
         }
-        boolean configured = isInitialSetupComplete() || isSpotifySetupSkipped();
+        boolean configured = isSetupFinished();
         spotifySetupPanel.animate().cancel();
         if (configured) {
             onboardingGreetingRotation.setActive(false);
@@ -15639,12 +14642,8 @@ public class BaseLyricsActivity extends Activity implements
     private LinearLayout buildLyricsSearchEntryCard() {
         LinearLayout card = new LinearLayout(this);
         card.setOrientation(LinearLayout.VERTICAL);
-        card.setPadding(dp(16), dp(16), dp(16), dp(16));
-        GradientDrawable background = new GradientDrawable();
-        background.setColor(Color.argb(66, 0, 0, 0));
-        background.setCornerRadius(dp(16));
-        background.setStroke(Math.max(1, dp(1)), Color.argb(23, 255, 255, 255));
-        card.setBackground(background);
+        card.setPadding(dp(18), dp(18), dp(18), dp(18));
+        card.setBackground(roundDrawable(Color.argb(28, 255, 255, 255), dp(22)));
         TextView title = label(ui("lyrics_search.empty_title"), 17f, Color.WHITE, AppFonts.semiBold(this));
         if (Build.VERSION.SDK_INT >= 28) title.setAccessibilityHeading(true);
         card.addView(title, matchWrap());
@@ -15684,68 +14683,43 @@ public class BaseLyricsActivity extends Activity implements
 
     private void showLyricsSearchDialog() {
         if (IvLyricsBridge.isEmbedded(this) || isFinishing() || isDestroyed()) return;
-        if (lyricsSearchDialog != null && lyricsSearchDialog.isShowing()) return;
-        SettingsKit kit = new SettingsKit(this, settingsPalette());
-        LinearLayout shell = kit.vertical();
-        shell.setPaddingRelative(dp(20), dp(20), dp(20), dp(16));
-        shell.setBackground(kit.rect(kit.p.surface, 12f, kit.p.line2, 1f));
-        LinearLayout header = kit.horizontal();
-        TextView title = kit.text(ui("lyrics_search.title"), 18f, kit.p.text, kit.semi);
-        SettingsKit.heading(title);
-        header.addView(title, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        ImageButton close = kit.iconButton("close", ui("button.close"), 20f);
-        makeRemoteFocusable(close);
-        header.addView(close, new LinearLayout.LayoutParams(dp(48), dp(48)));
-        shell.addView(header, matchWrap());
-        TextView description = kit.text(ui("lyrics_search.desc"), 14f, kit.p.text2, kit.regular);
-        description.setLineSpacing(dp(3), 1f);
-        shell.addView(description, topMargin(matchWrap(), dp(6)));
-
-        LinearLayout fields = kit.group();
-        EditText titleInput = kit.field(ui("lyrics.lrclib_search.field_title"), false, false);
-        titleInput.setTag("lyrics-search-title");
-        titleInput.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_WORDS);
-        titleInput.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_NEXT);
-        EditText artistInput = kit.field(ui("lyrics.lrclib_search.field_artist"), false, false);
-        artistInput.setTag("lyrics-search-artist");
-        artistInput.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_WORDS);
-        artistInput.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH);
-        fields.addView(kit.stackRow(ui("lyrics.lrclib_search.field_title"), null, titleInput), matchWrap());
-        fields.addView(kit.stackRow(ui("lyrics.lrclib_search.field_artist"), null, artistInput), matchWrap());
-        shell.addView(fields, topMargin(matchWrap(), dp(14)));
-        Button submit = kit.button(ui("lyrics_search.submit"), SettingsKit.BUTTON_PRIMARY, null);
-        submit.setTag("lyrics-search-submit");
-        makeRemoteFocusable(submit);
-        shell.addView(submit, topMargin(matchWrap(), dp(14)));
-        TextView note = kit.text(ui("lyrics_search.timer_note"), 13f, kit.p.text3, kit.regular);
-        note.setLineSpacing(dp(2), 1f);
-        shell.addView(note, topMargin(matchWrap(), dp(10)));
-        Button connect = null;
-        if (!isInitialSetupComplete()) {
-            connect = kit.button(ui("lyrics_search.connect_spotify"), SettingsKit.BUTTON_NORMAL, null);
-            makeRemoteFocusable(connect);
-            shell.addView(connect, topMargin(matchWrap(), dp(10)));
-        }
+        if (lyricsSearchDialog != null) return;
+        SettingsKit kit = newSettingsKit(settingsPalette());
+        SettingsSheet sheet = new SettingsSheet(this, kit, ui("lyrics_search.title"), ui("lyrics_search.desc"));
+        LinearLayout form = sheet.body();
+        form.setPaddingRelative(dp(24), dp(4), dp(24), dp(4));
+        EditText titleInput = lyricsSearchField(kit, form, "lyrics.lrclib_search.field_title", "lyrics-search-title",
+                android.view.inputmethod.EditorInfo.IME_ACTION_NEXT);
+        EditText artistInput = lyricsSearchField(kit, form, "lyrics.lrclib_search.field_artist", "lyrics-search-artist",
+                android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH);
+        TextView note = kit.rowDescription(ui("lyrics_search.timer_note"));
+        form.addView(note, topMargin(matchWrap(), dp(14)));
         // Searching again starts from the searched song on screen.
         if (currentTrack != null && currentTrack.isLyricsSearch()) {
             titleInput.setText(currentTrack.title);
             artistInput.setText(currentTrack.artist);
         }
 
-        ScrollView scroll = new ScrollView(this) {
-            @Override protected void onMeasure(int widthSpec, int heightSpec) {
-                int available = Math.max(dp(48), visibleSettingsWindowBounds().height() - dp(48));
-                if (View.MeasureSpec.getMode(heightSpec) != View.MeasureSpec.UNSPECIFIED) {
-                    available = Math.min(available, View.MeasureSpec.getSize(heightSpec));
-                }
-                super.onMeasure(widthSpec, View.MeasureSpec.makeMeasureSpec(available, View.MeasureSpec.AT_MOST));
+        Runnable search = () -> {
+            String songTitle = textOf(titleInput);
+            String songArtist = textOf(artistInput);
+            if (songTitle.isEmpty() || songArtist.isEmpty()) {
+                showSavedToast(ui("lyrics.lrclib_search.empty_title"));
+                return;
             }
+            sheet.dismiss();
+            appendLog("lyrics search: " + songTitle + " - " + songArtist + " on the app timer");
+            NowPlayingService.startLyricsSearch(songTitle, songArtist);
         };
-        scroll.setBackground(kit.rect(kit.p.surface, 12f));
-        scroll.setClipToOutline(true);
-        scroll.addView(shell, new ScrollView.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        AlertDialog dialog = new AlertDialog.Builder(this).setView(scroll).create();
+        Button submit = sheet.addAction(ui("lyrics_search.submit"), SettingsKit.BUTTON_PRIMARY, search);
+        submit.setTag("lyrics-search-submit");
+        makeRemoteFocusable(submit);
+        if (!isInitialSetupComplete()) {
+            makeRemoteFocusable(sheet.addAction(ui("lyrics_search.connect_spotify"), SettingsKit.BUTTON_TEXT, () -> {
+                sheet.dismiss();
+                openSpotifySetupFromSearch();
+            }));
+        }
         Runnable updateSubmit = () -> {
             boolean ready = !textOf(titleInput).isEmpty() && !textOf(artistInput).isEmpty();
             submit.setEnabled(ready);
@@ -15759,44 +14733,30 @@ public class BaseLyricsActivity extends Activity implements
         titleInput.addTextChangedListener(watcher);
         artistInput.addTextChangedListener(watcher);
         updateSubmit.run();
-        Runnable search = () -> {
-            String songTitle = textOf(titleInput);
-            String songArtist = textOf(artistInput);
-            if (songTitle.isEmpty() || songArtist.isEmpty()) {
-                showSavedToast(ui("lyrics.lrclib_search.empty_title"));
-                return;
-            }
-            dialog.dismiss();
-            appendLog("lyrics search: " + songTitle + " - " + songArtist + " on the app timer");
-            NowPlayingService.startLyricsSearch(songTitle, songArtist);
-        };
-        submit.setOnClickListener(view -> search.run());
         artistInput.setOnEditorActionListener((view, actionId, event) -> {
             if (actionId != android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH) return false;
             search.run();
             return true;
         });
-        close.setOnClickListener(view -> dialog.dismiss());
-        if (connect != null) {
-            connect.setOnClickListener(view -> {
-                dialog.dismiss();
-                openSpotifySetupFromSearch();
-            });
-        }
-        lyricsSearchDialog = dialog;
-        dialog.setOnDismissListener(ignored -> lyricsSearchDialog = null);
-        dialog.show();
-        Window window = dialog.getWindow();
-        if (window != null) {
-            window.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
-            window.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
-            window.setDimAmount(0.56f);
-            window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
-                    | (textOf(titleInput).isEmpty() ? WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE : 0));
-            int width = Math.min(visibleSettingsWindowBounds().width() - dp(32), dp(380));
-            window.setLayout(Math.max(1, width), ViewGroup.LayoutParams.WRAP_CONTENT);
-        }
-        if (textOf(titleInput).isEmpty()) titleInput.requestFocus();
+        lyricsSearchDialog = sheet;
+        sheet.setOnDismissListener(ignored -> {
+            if (lyricsSearchDialog == sheet) lyricsSearchDialog = null;
+        });
+        if (textOf(titleInput).isEmpty()) sheet.focusFirst(titleInput);
+        sheet.show();
+    }
+
+    private EditText lyricsSearchField(SettingsKit kit, LinearLayout form, String labelKey, String tag, int imeAction) {
+        TextView label = kit.text(ui(labelKey), 14f, kit.p.text2, kit.regular);
+        form.addView(label, topMargin(matchWrap(), dp(form.getChildCount() == 0 ? 8 : 16)));
+        EditText input = kit.field("", false, false);
+        input.setId(View.generateViewId());
+        label.setLabelFor(input.getId());
+        input.setTag(tag);
+        input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_WORDS);
+        input.setImeOptions(imeAction);
+        form.addView(input, topMargin(matchWrap(), dp(8)));
+        return input;
     }
 
     /** The first timed lyrics of a searched song give it a length and start its timer. */
@@ -15909,33 +14869,21 @@ public class BaseLyricsActivity extends Activity implements
             }
         };
 
-        SettingsKit kit = new SettingsKit(this, settingsPalette());
-        LinearLayout shell = kit.vertical();
-        shell.setLayoutDirection(TextUtils.getLayoutDirectionFromLocale(displayLocale));
-        shell.setPaddingRelative(dp(20), dp(20), dp(20), dp(16));
-        shell.setBackground(kit.rect(kit.p.surface, 12f, kit.p.line2, 1f));
-        LinearLayout header = kit.horizontal();
-        TextView title = kit.text(uiFormat("first_language.title_format", languageName), 18f, kit.p.text, kit.semi);
-        title.setLineSpacing(dp(2), 1f);
-        SettingsKit.heading(title);
-        header.addView(title, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        ImageButton close = kit.iconButton("close", ui("button.close"), 20f);
-        makeRemoteFocusable(close);
-        header.addView(close, new LinearLayout.LayoutParams(dp(48), dp(48)));
-        shell.addView(header, matchWrap());
-        TextView hint = kit.text(ui("first_language.hint"), 14f, kit.p.text2, kit.regular);
-        hint.setLineSpacing(dp(3), 1f);
-        shell.addView(hint, topMargin(matchWrap(), dp(6)));
+        SettingsKit kit = newSettingsKit(settingsPalette());
+        SettingsSheet sheet = new SettingsSheet(this, kit,
+                uiFormat("first_language.title_format", languageName), ui("first_language.hint"));
+        // A stray touch must not answer a question that is asked once per language.
+        sheet.setCanceledOnTouchOutside(false);
+        sheet.addCloseButton(ui("button.close"));
 
-        LinearLayout choices = kit.dividedList();
-        shell.addView(choices, topMargin(matchWrap(), dp(12)));
+        LinearLayout choices = sheet.body();
         Switch translationSwitch = kit.toggle(ui("first_language.translation"), null);
         Switch pronunciationSwitch = kit.toggle(ui("first_language.pronunciation"), null);
         AiLyricsSettings.LanguageRule currentRule = aiLyricsSettings.snapshot().ruleForSource(source);
         translationSwitch.setChecked(currentRule.translationEnabled);
         pronunciationSwitch.setChecked(currentRule.pronunciationEnabled);
         for (Switch toggle : new Switch[]{translationSwitch, pronunciationSwitch}) {
-            toggle.setPaddingRelative(0, dp(12), 0, dp(12));
+            toggle.setPaddingRelative(dp(24), dp(12), dp(24), dp(12));
             makeRemoteFocusable(toggle);
             choices.addView(toggle, matchWrap());
         }
@@ -15943,11 +14891,23 @@ public class BaseLyricsActivity extends Activity implements
         TextView providerHint = kit.text("", 14f, kit.p.text2, kit.regular);
         providerHint.setTag("first-language-provider-hint");
         providerHint.setLineSpacing(dp(3), 1f);
+        providerHint.setPaddingRelative(dp(24), dp(8), dp(24), dp(4));
         providerHint.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
-        shell.addView(providerHint, topMargin(matchWrap(), dp(8)));
-        Button action = kit.button(ui("first_language.original"), SettingsKit.BUTTON_PRIMARY, null);
+        choices.addView(providerHint, matchWrap());
+
+        Button action = sheet.addAction(ui("first_language.original"), SettingsKit.BUTTON_PRIMARY, () -> {
+            if (trackKey.equals(currentLyricsKey)) {
+                aiLyricsSettings.setLanguageRule(
+                        source,
+                        translationSwitch.isChecked(),
+                        pronunciationSwitch.isChecked(),
+                        aiLyricsSettings.snapshot().defaultRule.targetLang
+                );
+                continueCurrentTrack.run();
+            }
+            sheet.dismiss();
+        });
         makeRemoteFocusable(action);
-        shell.addView(action, topMargin(matchWrap(), dp(16)));
 
         Runnable updatePromptState = () -> {
             action.setText(ui(pronunciationSwitch.isChecked() || translationSwitch.isChecked()
@@ -15964,64 +14924,14 @@ public class BaseLyricsActivity extends Activity implements
         translationSwitch.setOnCheckedChangeListener((button, checked) -> updatePromptState.run());
         updatePromptState.run();
 
-        // The whole compact dialog can scroll, so its action stays reachable in landscape/large text.
-        ScrollView scroll = new ScrollView(this) {
-            @Override protected void onMeasure(int widthSpec, int heightSpec) {
-                int available = Math.max(dp(48), visibleSettingsWindowBounds().height() - dp(48));
-                if (View.MeasureSpec.getMode(heightSpec) != View.MeasureSpec.UNSPECIFIED) {
-                    available = Math.min(available, View.MeasureSpec.getSize(heightSpec));
-                }
-                super.onMeasure(widthSpec, View.MeasureSpec.makeMeasureSpec(available, View.MeasureSpec.AT_MOST));
-            }
-        };
-        scroll.setBackground(kit.rect(kit.p.surface, 12f));
-        scroll.setClipToOutline(true);
-        scroll.addView(shell, new ScrollView.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        AlertDialog dialog = new AlertDialog.Builder(this)
-                .setView(scroll)
-                .create();
-        dialog.setCanceledOnTouchOutside(false);
-        dialog.setOnCancelListener(ignored -> continueCurrentTrack.run());
-        close.setOnClickListener(view -> {
-            continueCurrentTrack.run();
-            dialog.dismiss();
+        // Closing in any other way keeps the lyrics going without saving the switches.
+        sheet.setOnCancelListener(ignored -> continueCurrentTrack.run());
+        firstLanguagePromptDialog = sheet;
+        sheet.setOnDismissListener(ignored -> {
+            if (firstLanguagePromptDialog == sheet) firstLanguagePromptDialog = null;
         });
-        action.setOnClickListener(view -> {
-            if (!trackKey.equals(currentLyricsKey)) {
-                dialog.dismiss();
-                return;
-            }
-            boolean pronunciationEnabled = pronunciationSwitch.isChecked();
-            boolean translationEnabled = translationSwitch.isChecked();
-            aiLyricsSettings.setLanguageRule(
-                    source,
-                    translationEnabled,
-                    pronunciationEnabled,
-                    aiLyricsSettings.snapshot().defaultRule.targetLang
-            );
-            continueCurrentTrack.run();
-            dialog.dismiss();
-        });
-
-        firstLanguagePromptDialog = dialog;
-        dialog.setOnDismissListener(ignored -> firstLanguagePromptDialog = null);
-        dialog.show();
-        Window window = dialog.getWindow();
-        if (window != null) {
-            window.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
-            window.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
-            window.setDimAmount(0.56f);
-            resizeFirstLanguagePrompt();
-        }
+        sheet.show();
         return true;
-    }
-
-    private void resizeFirstLanguagePrompt() {
-        Window window = firstLanguagePromptDialog == null ? null : firstLanguagePromptDialog.getWindow();
-        if (window == null) return;
-        int width = Math.min(visibleSettingsWindowBounds().width() - dp(32), dp(340));
-        window.setLayout(Math.max(1, width), ViewGroup.LayoutParams.WRAP_CONTENT);
     }
 
     protected void requestAiLyrics(boolean clearCache) {
@@ -16190,7 +15100,7 @@ public class BaseLyricsActivity extends Activity implements
             applyCulturalAnnotationsToViews();
             return;
         }
-        AiLyricsSettings.Snapshot snapshot = aiLyricsSettings.snapshot();
+        AiLyricsSettings.Snapshot snapshot = aiLyricsSettings.snapshot().forResearch();
         if (!snapshot.culturalAnnotationsEnabled) {
             currentCulturalAnnotations = Collections.emptyList();
             currentCulturalAnnotationRequestKey = "";
@@ -17400,9 +16310,9 @@ public class BaseLyricsActivity extends Activity implements
             onboardingPermissionStatusView.setText(enabled
                     ? ui("onboarding.permission_status_enabled")
                     : ui("onboarding.permission_status_required"));
-            onboardingPermissionStatusView.setTextColor(enabled
-                    ? onboardingKit.p.ok
-                    : onboardingKit.p.text);
+            onboardingPermissionStatusView.setCompoundDrawablesRelativeWithIntrinsicBounds(onboardingKit.icon(
+                    enabled ? "check" : "warn", enabled ? onboardingKit.p.ok : onboardingKit.p.warn, 22f), null, null, null);
+            onboardingPermissionHint.setVisibility(enabled ? View.GONE : View.VISIBLE);
         }
         if (onboardingStep == 1) updateOnboardingActionState();
     }
@@ -17419,14 +16329,14 @@ public class BaseLyricsActivity extends Activity implements
             spotifyDetectionPermissionButton.setText(enabled
                     ? ui("button.accessibility_permission_enabled")
                     : ui("button.open_accessibility_permission"));
-            spotifyDetectionPermissionButton.setAlpha(enabled ? 0.72f : 1f);
+            spotifyDetectionPermissionButton.setAlpha(enabled ? 0.9f : 1f);
         }
         if (overlayPermissionButton != null) {
             boolean enabled = Build.VERSION.SDK_INT < Build.VERSION_CODES.M || Settings.canDrawOverlays(this);
             overlayPermissionButton.setText(enabled
                     ? ui("button.overlay_permission_enabled")
                     : ui("button.open_overlay_permission"));
-            overlayPermissionButton.setAlpha(enabled ? 0.72f : 1f);
+            overlayPermissionButton.setAlpha(enabled ? 0.9f : 1f);
         }
     }
 
@@ -18497,6 +17407,8 @@ public class BaseLyricsActivity extends Activity implements
             if (debugPanel != null && debugPanel.getVisibility() == View.VISIBLE) {
                 debugPanel.bringToFront();
             }
+            // After the system has recreated the app the page opens again behind settings that were open over it.
+            if (isSettingsPanelVisible()) settingsPanel.bringToFront();
             lyricsPage.setTranslationY(height);
             lyricsPage.setAlpha(1f);
             applyMainPageRevealClip(height);
@@ -20082,6 +18994,7 @@ public class BaseLyricsActivity extends Activity implements
         for (ImageView cover : new ImageView[]{artworkView, lyricsArtworkView, pictureInPictureArtworkView}) {
             if (cover != null) CoverDrawable.show(cover, artwork);
         }
+        updateSettingsHomeArtwork();
     }
 
     private void toggleDebugPanel() {
@@ -20093,6 +19006,11 @@ public class BaseLyricsActivity extends Activity implements
         if (show) {
             debugPanel.bringToFront();
         }
+        requestDefaultRemoteFocus(true);
+    }
+
+    private boolean isDebugPanelVisible() {
+        return debugPanel != null && debugPanel.getVisibility() == View.VISIBLE;
     }
 
     private void resetLogs(String firstLine) {
@@ -20150,6 +19068,10 @@ public class BaseLyricsActivity extends Activity implements
         view.setTextSize(sizeSp);
         view.setTypeface(typeface);
         view.setIncludeFontPadding(false);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            // Korean and Japanese lines break between phrases instead of inside a word.
+            view.setLineBreakWordStyle(android.graphics.text.LineBreakConfig.LINE_BREAK_WORD_STYLE_PHRASE);
+        }
         return view;
     }
 
@@ -20217,22 +19139,6 @@ public class BaseLyricsActivity extends Activity implements
         view.setPadding(padding, padding, padding, padding);
         view.setMinimumWidth(dp(sizeDp));
         view.setMinimumHeight(dp(sizeDp));
-        return view;
-    }
-
-    private TextView pillButton(String label) {
-        TextView view = label(label, 13f, Color.WHITE, AppFonts.semiBold(this));
-        makeRemoteFocusable(view);
-        view.setGravity(Gravity.CENTER);
-        view.setBackground(roundDrawable(Color.argb(46, 255, 255, 255), dp(22)));
-        return view;
-    }
-
-    private TextView debugButton(String label) {
-        TextView view = SettingsAppearance.button(this, label, 13.5f);
-        view.setTag(SettingsAppearance.SECONDARY_ACTION);
-        makeRemoteFocusable(view);
-        SettingsAppearance.styleControls(view);
         return view;
     }
 
@@ -20328,13 +19234,6 @@ public class BaseLyricsActivity extends Activity implements
         return view;
     }
 
-    private LinearLayout.LayoutParams weightedButtonParams(float weight, int sideMargin) {
-        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, weight);
-        params.leftMargin = sideMargin;
-        params.rightMargin = sideMargin;
-        return params;
-    }
-
     private int dp(int value) {
         return Math.round(value * getResources().getDisplayMetrics().density);
     }
@@ -20377,10 +19276,6 @@ public class BaseLyricsActivity extends Activity implements
 
     private interface OffsetAdjuster {
         void adjust(int deltaMs);
-    }
-
-    private interface ChoiceHandler {
-        void onChoice(String code);
     }
 
     private static final class SupporterNameSpan extends ReplacementSpan {
@@ -20468,10 +19363,16 @@ public class BaseLyricsActivity extends Activity implements
     private static final class LanguageChoice {
         final String code;
         final String label;
+        final String keywords;
 
         LanguageChoice(String code, String label) {
+            this(code, label, "");
+        }
+
+        LanguageChoice(String code, String label, String keywords) {
             this.code = code;
             this.label = label;
+            this.keywords = keywords;
         }
     }
 
@@ -20482,16 +19383,6 @@ public class BaseLyricsActivity extends Activity implements
         PreviewChoice(String label, int item) {
             this.label = label;
             this.item = item;
-        }
-    }
-
-    private abstract static class SimpleSeekBarChangeListener implements SeekBar.OnSeekBarChangeListener {
-        @Override
-        public void onStartTrackingTouch(SeekBar seekBar) {
-        }
-
-        @Override
-        public void onStopTrackingTouch(SeekBar seekBar) {
         }
     }
 

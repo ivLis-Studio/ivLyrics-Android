@@ -21,13 +21,13 @@ source = (SHARED / "BaseLyricsActivity.java").read_text()
 settings = (SHARED / "AiLyricsSettings.java").read_text()
 menu = declaration(source, "private void buildPlayerSettingsMenu(")
 assert source.count('settingsToggle(group, ui("setting.album_art_open_lp")') == 1
-assert menu.index("albumArtOpenLpSwitch =") < menu.index("if (IvLyricsBridge.isEmbedded(this)) return;")
+# Spotify's lyrics sheet has neither the player's artwork nor LP mode, so it does not offer the switch.
+assert menu.index("if (IvLyricsBridge.isEmbedded(this)) return;") < menu.index("albumArtOpenLpSwitch =")
 assert "aiLyricsSettings.setAlbumArtOpenLp(checked)" in menu
 assert "updateArtworkTapHint(artworkView)" in menu
-assert 'showSavedToast(ui("toast.settings_saved"))' in menu
-toggle = declaration(source, "private Switch settingsToggle(")
+toggle = declaration(source, "private Switch settingsToggle(LinearLayout group, String title, String description, boolean explained)")
 assert "registerSetting(toggle, title, description, null)" in toggle
-populate = declaration(source, "private void populateAiSettingsUi()")
+populate = declaration(source, "private void updateSettingsControls()")
 assert "albumArtOpenLpSwitch.setChecked(aiLyricsSettings.albumArtOpenLp())" in populate
 assert "updateArtworkTapHint(artworkView)" in populate
 assert "suppressSettingsEvents = previousSuppression;" in populate

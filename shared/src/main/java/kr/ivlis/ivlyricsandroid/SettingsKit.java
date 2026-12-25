@@ -35,11 +35,13 @@ import android.widget.EditText;
 import android.widget.ImageButton;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
+import android.widget.ProgressBar;
 import android.widget.RadioButton;
 import android.widget.SeekBar;
 import android.widget.Switch;
 import android.widget.TextView;
 
+import java.text.BreakIterator;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -47,25 +49,31 @@ import java.util.Locale;
 import java.util.Map;
 
 /**
- * Views of the redesigned settings screen (ivLyrics settings lab, Android): grouped cards, rows,
- * segmented controls, radio cards, chips, sliders with a numeric field and list actions. Every view
- * keeps at least a 48dp touch target, grows with the system font instead of clipping, and follows
- * the layout direction. Colours come from one {@link SettingsPalette}.
+ * Views of the settings screen: groups of rows, value rows, segmented controls, picture tiles, chips,
+ * sliders with a numeric field and list actions. Surfaces are told apart by lightness, never by
+ * outlines. Every view keeps at least a 48dp touch target, grows with the system font instead of
+ * clipping, and follows the layout direction. Colours come from one {@link SettingsPalette}.
  */
 final class SettingsKit {
     static final String GROUP_TAG = "settings-kit-group";
     static final int TONE_INFO = 0;
     static final int TONE_WARN = 1;
     static final int TONE_DANGER = 2;
-    static final int TONE_OK = 3;
-    static final int TONE_NEUTRAL = 4;
-    static final int TONE_ACCENT = 5;
     static final int BUTTON_NORMAL = 0;
     static final int BUTTON_PRIMARY = 1;
     static final int BUTTON_DANGER = 2;
+    /** No surface of its own, for a way out beside the main button. */
+    static final int BUTTON_TEXT = 3;
     static final int ACTION_NORMAL = 0;
     static final int ACTION_DANGER = 1;
     static final int ACTION_LINK = 2;
+    /** Start and end padding of a row, and where titles outside a group line up with its text. */
+    static final float ROW_INSET = 20f;
+    static final float GROUP_RADIUS = 22f;
+    private static final float ROW_RADIUS = 5f;
+    private static final float TILE_RADIUS = 11f;
+    private static final float LABEL_SP = 16f;
+    private static final float DETAIL_SP = 13.5f;
 
     final Context context;
     final SettingsPalette p;
@@ -74,13 +82,20 @@ final class SettingsKit {
     final Typeface bold;
     /** Called after any control built here changed a value, e.g. to redraw a live preview. */
     Runnable onChange;
+    /** The app's own language, which may differ from the system's: it decides glyph shapes and line breaks. */
+    final Locale locale;
+    /** Whether a line holds so few words, for the window and the font size, that long ones need a hyphen. */
+    private final boolean shortLines;
 
-    SettingsKit(Context context, SettingsPalette palette) {
+    SettingsKit(Context context, SettingsPalette palette, String language) {
         this.context = context;
         this.p = palette;
         this.regular = AppFonts.regular(context);
         this.semi = AppFonts.semiBold(context);
         this.bold = AppFonts.bold(context);
+        this.locale = Locale.forLanguageTag(language);
+        android.content.res.Configuration window = context.getResources().getConfiguration();
+        this.shortLines = Math.min(window.screenWidthDp, window.screenHeightDp) < 340f * window.fontScale;
     }
 
     int dp(float value) {
@@ -149,14 +164,36 @@ final class SettingsKit {
         view.setTypeface(typeface);
         view.setIncludeFontPadding(false);
         view.setTextAlignment(View.TEXT_ALIGNMENT_VIEW_START);
+        keepPhrases(view);
         return view;
     }
 
+    /** Korean and Japanese lines break between phrases instead of inside a word. */
+    void keepPhrases(TextView view) {
+        view.setTextLocale(locale);
+        if (shortLines) view.setHyphenationFrequency(android.text.Layout.HYPHENATION_FREQUENCY_NORMAL);
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+            view.setLineBreakWordStyle(android.graphics.text.LineBreakConfig.LINE_BREAK_WORD_STYLE_PHRASE);
+        }
+    }
+
+    /** Steps with arrows between them that point the way the app's language is read. */
+    String steps(List<String> steps) {
+        boolean rtl = TextUtils.getLayoutDirectionFromLocale(locale) == View.LAYOUT_DIRECTION_RTL;
+        // The marks keep the line in its direction where an arrow stands between two names in Latin letters.
+        return rtl ? "\u200F" + TextUtils.join("  \u200F←\u200F  ", steps) : TextUtils.join("  →  ", steps);
+    }
+
+    /** A text of the app in its own language, for parts that no page writes. */
+    String string(String key) {
+        return AppI18n.t(locale.toLanguageTag(), key);
+    }
+
     TextView largeTitle(String value) {
-        TextView view = text(value, 28f, p.text, semi);
+        TextView view = text(value, 28f, p.text, bold);
         view.setLetterSpacing(-0.02f);
         view.setLineSpacing(dp(2), 1f);
-        view.setPaddingRelative(dp(4), dp(6), dp(4), dp(14));
+        view.setPaddingRelative(dp(ROW_INSET), dp(4), dp(ROW_INSET), dp(12));
         heading(view);
         return view;
     }
@@ -173,47 +210,77 @@ final class SettingsKit {
 
     LinearLayout sectionHeader(String title, String subtitle) {
         LinearLayout header = vertical();
-        header.setPaddingRelative(dp(4), 0, dp(4), dp(9));
-        TextView titleView = text(title, 17f, p.text, semi);
+        header.setPaddingRelative(dp(ROW_INSET), 0, dp(ROW_INSET), dp(10));
+        TextView titleView = text(title, 14.5f, p.text2, semi);
         titleView.setLineSpacing(dp(2), 1f);
         heading(titleView);
         header.addView(titleView, matchWrap());
         if (subtitle != null && !subtitle.trim().isEmpty()) {
-            TextView sub = text(subtitle, 13f, p.text3, regular);
-            sub.setLineSpacing(dp(3), 1f);
-            header.addView(sub, topMargin(matchWrap(), dp(5)));
+            header.addView(rowDescription(subtitle), topMargin(matchWrap(), dp(6)));
         }
         return header;
     }
 
     TextView groupLabel(String value) {
-        TextView view = text(value, 13f, p.text3, semi);
-        view.setPaddingRelative(dp(6), 0, dp(6), dp(7));
+        TextView view = text(value, 14.5f, p.text2, semi);
+        view.setPaddingRelative(dp(ROW_INSET), 0, dp(ROW_INSET), dp(10));
         return view;
     }
 
     TextView rowLabel(String value) {
-        TextView view = text(value, 15.5f, p.text, semi);
+        TextView view = text(value, LABEL_SP, p.text, regular);
         view.setLineSpacing(dp(2), 1f);
         return view;
     }
 
     TextView rowDescription(String value) {
-        TextView view = text(value, 13f, p.text3, regular);
+        TextView view = text(value, DETAIL_SP, p.text3, regular);
         view.setLineSpacing(dp(3), 1f);
         return view;
+    }
+
+    /**
+     * Keeps autofill out of a form. No field here is a name, an address or a password of the listener's, but
+     * a page with fields would be described to the autofill service whenever it opens, which takes several
+     * display frames and includes API keys.
+     */
+    static void noAutofill(View form) {
+        form.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS);
     }
 
     static void heading(View view) {
         if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) view.setAccessibilityHeading(true);
     }
 
+    /** Names a control after the label beside it. In a control of several parts that is the text field. */
+    private static void labelFor(TextView label, View control) {
+        View named = firstField(control);
+        if (named == null) named = control;
+        if (named.getId() == View.NO_ID) named.setId(View.generateViewId());
+        label.setLabelFor(named.getId());
+    }
+
+    private static View firstField(View view) {
+        if (view instanceof EditText) return view;
+        if (!(view instanceof ViewGroup)) return null;
+        ViewGroup group = (ViewGroup) view;
+        for (int index = 0; index < group.getChildCount(); index++) {
+            View field = firstField(group.getChildAt(index));
+            if (field != null) return field;
+        }
+        return null;
+    }
+
     CharSequence labelWithDescription(String title, String description, float titleSp, float descriptionSp) {
-        if (description == null || description.trim().isEmpty()) return title;
-        SpannableString text = new SpannableString(title + "\n" + description);
+        return labelWithDetail(title, description, p.text3, titleSp, descriptionSp);
+    }
+
+    private CharSequence labelWithDetail(String title, CharSequence detail, int color, float titleSp, float detailSp) {
+        if (detail == null || detail.toString().trim().isEmpty()) return title;
+        SpannableString text = new SpannableString(title + "\n" + detail);
         int start = title.length() + 1;
-        text.setSpan(new ForegroundColorSpan(p.text3), start, text.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-        text.setSpan(new RelativeSizeSpan(descriptionSp / titleSp), start, text.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        text.setSpan(new ForegroundColorSpan(color), start, text.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        text.setSpan(new RelativeSizeSpan(detailSp / titleSp), start, text.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
         text.setSpan(new FontSpan(regular), start, text.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
         return text;
     }
@@ -250,17 +317,10 @@ final class SettingsKit {
         return layout;
     }
 
-    /** A card of rows separated by hairlines; it disappears when every row is hidden. */
+    /** Rows on one rounded surface with a hair of the page showing between them; hidden rows leave no gap. */
     LinearLayout group() {
-        LinearLayout group = vertical();
+        LinearLayout group = new GroupLayout(context, p.surface, dp(GROUP_RADIUS), dp(ROW_RADIUS), dp(2));
         group.setTag(GROUP_TAG);
-        group.setBackground(rect(p.surface, 12f, p.line, 1f));
-        group.setClipToOutline(true);
-        GradientDrawable divider = new GradientDrawable();
-        divider.setColor(p.line);
-        divider.setSize(1, Math.max(1, dp(1)));
-        group.setDividerDrawable(divider);
-        group.setShowDividers(LinearLayout.SHOW_DIVIDER_MIDDLE);
         return group;
     }
 
@@ -268,15 +328,13 @@ final class SettingsKit {
         return new FlowLayout(context, dp(horizontalGapDp), dp(verticalGapDp));
     }
 
-    /** Rows separated by hairlines without a card of their own (inside an expanded card). */
+    ButtonRow buttonRow() {
+        return new ButtonRow(context, dp(10));
+    }
+
+    /** Rows inside an expanded row, kept apart by their own padding. */
     LinearLayout dividedList() {
-        LinearLayout list = vertical();
-        GradientDrawable divider = new GradientDrawable();
-        divider.setColor(p.line);
-        divider.setSize(1, Math.max(1, dp(1)));
-        list.setDividerDrawable(divider);
-        list.setShowDividers(LinearLayout.SHOW_DIVIDER_MIDDLE);
-        return list;
+        return vertical();
     }
 
     ColumnsLayout columns(int maxColumns, float minColumnDp, float gapDp) {
@@ -302,15 +360,14 @@ final class SettingsKit {
     /** Label and description above a full-width control. */
     LinearLayout stackRow(String label, String description, View control) {
         LinearLayout row = vertical();
-        row.setPaddingRelative(dp(16), dp(14), dp(16), dp(15));
+        row.setPaddingRelative(dp(ROW_INSET), dp(16), dp(ROW_INSET), dp(16));
         TextView labelView = rowLabel(label);
         row.addView(labelView, matchWrap());
         if (description != null && !description.trim().isEmpty()) {
             row.addView(rowDescription(description), topMargin(matchWrap(), dp(4)));
         }
         if (control != null) {
-            if (control.getId() == View.NO_ID) control.setId(View.generateViewId());
-            labelView.setLabelFor(control.getId());
+            labelFor(labelView, control);
             row.addView(control, topMargin(matchWrap(), dp(12)));
         }
         return row;
@@ -318,9 +375,9 @@ final class SettingsKit {
 
     /** Label and description beside a compact control; the control moves under the text when space runs out. */
     AdaptiveRow inlineRow(String label, String description, View control) {
-        AdaptiveRow row = new AdaptiveRow(context, dp(150), dp(14));
-        row.setPaddingRelative(dp(16), dp(12), dp(16), dp(12));
-        row.setMinimumHeight(dp(56));
+        AdaptiveRow row = new AdaptiveRow(context, dp(96), dp(14));
+        row.setPaddingRelative(dp(ROW_INSET), dp(8), dp(12), dp(8));
+        row.setMinimumHeight(dp(60));
         LinearLayout texts = vertical();
         TextView labelView = rowLabel(label);
         texts.addView(labelView, matchWrap());
@@ -329,37 +386,117 @@ final class SettingsKit {
         }
         row.addView(texts);
         if (control != null) {
-            if (control.getId() == View.NO_ID) control.setId(View.generateViewId());
-            labelView.setLabelFor(control.getId());
+            labelFor(labelView, control);
             row.addView(control);
         }
         return row;
     }
 
+    /** A slider under its label; the current value sits beside the label and can be typed. */
+    LinearLayout rangeRow(String label, String description, Range range) {
+        LinearLayout row = vertical();
+        row.setPaddingRelative(dp(ROW_INSET), dp(6), dp(ROW_INSET), dp(4));
+        AdaptiveRow head = new AdaptiveRow(context, dp(96), dp(8));
+        TextView labelView = rowLabel(label);
+        // The slider says its name itself.
+        labelFor(labelView, range.input);
+        head.addView(labelView);
+        head.addView(range.chip);
+        row.addView(head, matchWrap());
+        if (description != null && !description.trim().isEmpty()) row.addView(rowDescription(description), matchWrap());
+        // The value's touch area reaches below its text, so the slider may start inside it.
+        row.addView(range.seekBar, topMargin(new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(48)), -dp(8)));
+        return row;
+    }
+
+    /** A setting with its current value underneath, in the state colour. Pressing it opens the choices. */
+    ValueRow valueRow(String label) {
+        return new ValueRow(label);
+    }
+
+    final class ValueRow extends Button {
+        private final String label;
+        private CharSequence value = "";
+
+        ValueRow(String label) {
+            super(SettingsKit.this.context);
+            this.label = label;
+            plainButton(this);
+            setTextSize(LABEL_SP);
+            setTypeface(regular);
+            setTextColor(p.text);
+            setLineSpacing(dp(4), 1f);
+            setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
+            setTextAlignment(View.TEXT_ALIGNMENT_VIEW_START);
+            setPaddingRelative(dp(ROW_INSET), dp(13), dp(ROW_INSET), dp(13));
+            setMinHeight(dp(60));
+            setMinimumHeight(dp(60));
+            setBackground(rowPress());
+            setText(label);
+        }
+
+        void setValue(CharSequence next) {
+            CharSequence shown = next == null ? "" : next;
+            if (TextUtils.equals(value, shown)) return;
+            value = shown;
+            showValue();
+        }
+
+        CharSequence value() {
+            return value;
+        }
+
+        /** Without a choice to make, the row only states its value. */
+        void setChoosable(boolean choosable) {
+            if (isEnabled() == choosable) return;
+            setEnabled(choosable);
+            showValue();
+        }
+
+        private void showValue() {
+            setText(labelWithDetail(label, value, isEnabled() ? p.accentText : p.text2, LABEL_SP, 14f));
+        }
+    }
+
+    /** Touch feedback of a row; the group draws the surface underneath. */
+    Drawable rowPress() {
+        return pressable(rect(0x00000000, ROW_RADIUS), ROW_RADIUS);
+    }
+
+    private void plainButton(Button button) {
+        button.setAllCaps(false);
+        button.setStateListAnimator(null);
+        button.setElevation(0f);
+        button.setSingleLine(false);
+        button.setMaxLines(Integer.MAX_VALUE);
+        button.setEllipsize(null);
+        button.setIncludeFontPadding(false);
+        keepPhrases(button);
+    }
+
     /** An on/off row: title, description and the switch are one touch target. */
     Switch toggle(String title, String description) {
         Switch view = new Switch(context);
-        view.setText(labelWithDescription(title, description, 15.5f, 13f));
-        view.setTextColor(p.text);
-        view.setTextSize(15.5f);
-        view.setTypeface(semi);
+        view.setText(labelWithDescription(title, description, LABEL_SP, DETAIL_SP));
+        view.setTextColor(states(p.text4, p.text, p.text));
+        view.setTextSize(LABEL_SP);
+        view.setTypeface(regular);
         view.setLineSpacing(dp(3), 1f);
-        view.setPaddingRelative(dp(16), dp(13), dp(16), dp(13));
-        view.setMinHeight(dp(56));
-        view.setBackground(pressable(rect(0x00000000, 0f), 0f));
+        view.setPaddingRelative(dp(ROW_INSET), dp(13), dp(ROW_INSET), dp(13));
+        view.setBackground(rowPress());
         styleSwitch(view);
-        view.setMinimumHeight(dp(56));
+        view.setMinHeight(dp(60));
+        view.setMinimumHeight(dp(60));
         return view;
     }
 
     void styleSwitch(Switch view) {
         view.setShowText(false);
         view.setSplitTrack(false);
-        view.setSwitchMinWidth(dp(44));
-        view.setSwitchPadding(dp(16));
-        // Native drawables keep their own circular geometry; only their colours are tinted.
-        view.setThumbTintList(states(withAlpha(p.text4, 0x99), p.accent, p.text3));
-        view.setTrackTintList(states(p.line2, withAlpha(p.accent, 0x80), p.dark ? 0xFF3C3C43 : 0xFFD4D4D9));
+        view.setSwitchPadding(dp(18));
+        view.setIncludeFontPadding(false);
+        keepPhrases(view);
+        SettingsControls.apply(view, p);
         view.setSingleLine(false);
         view.setMaxLines(Integer.MAX_VALUE);
         view.setEllipsize(null);
@@ -369,70 +506,73 @@ final class SettingsKit {
         view.setMinimumWidth(dp(48));
     }
 
-    /** A list action: full-width text with a chevron, or an external-link mark for links. */
+    /** A list action. Only links carry a mark: a chevron would promise another page. */
     Button actionRow(String label, String description, int kind) {
         Button button = new Button(context);
-        button.setAllCaps(false);
-        button.setStateListAnimator(null);
-        button.setElevation(0f);
+        plainButton(button);
         button.setText(description == null || description.trim().isEmpty() ? label
-                : labelWithDescription(label, description, 16f, 13f));
-        button.setTextSize(16f);
+                : labelWithDescription(label, description, LABEL_SP, DETAIL_SP));
+        button.setTextSize(LABEL_SP);
         button.setTypeface(regular);
-        button.setLineSpacing(dp(2), 1f);
+        button.setLineSpacing(dp(3), 1f);
         button.setTextColor(kind == ACTION_DANGER ? p.danger : p.accentText);
         button.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
         button.setTextAlignment(View.TEXT_ALIGNMENT_VIEW_START);
-        button.setSingleLine(false);
-        button.setMaxLines(Integer.MAX_VALUE);
-        button.setEllipsize(null);
-        button.setPaddingRelative(dp(16), dp(13), dp(16), dp(13));
-        button.setMinHeight(dp(52));
-        button.setMinimumHeight(dp(52));
+        button.setPaddingRelative(dp(ROW_INSET), dp(13), dp(ROW_INSET), dp(13));
+        button.setMinHeight(dp(56));
+        button.setMinimumHeight(dp(56));
         button.setMinWidth(dp(48));
         button.setMinimumWidth(dp(48));
-        button.setCompoundDrawablePadding(dp(12));
-        button.setCompoundDrawablesRelativeWithIntrinsicBounds(null, null,
-                icon(kind == ACTION_LINK ? "external" : "right", p.text4, 18f), null);
-        button.setBackground(pressable(rect(0x00000000, 0f), 0f));
+        if (kind == ACTION_LINK) {
+            button.setCompoundDrawablePadding(dp(12));
+            button.setCompoundDrawablesRelativeWithIntrinsicBounds(null, null, icon("external", p.text3, 18f), null);
+        }
+        button.setBackground(rowPress());
         return button;
     }
 
-    /** A bordered button for actions inside rows and cards. */
+    /** Centres its icon and label together; a plain button would leave the icon at its edge. */
+    private static final class IconLabelButton extends Button {
+        IconLabelButton(Context context) {
+            super(context);
+        }
+
+        @Override protected void onDraw(Canvas canvas) {
+            android.text.Layout layout = getLayout();
+            float widest = 0f;
+            for (int line = 0; layout != null && line < layout.getLineCount(); line++) {
+                widest = Math.max(widest, layout.getLineWidth(line));
+            }
+            float spare = Math.max(0f, getWidth() - getCompoundPaddingLeft() - getCompoundPaddingRight() - widest);
+            canvas.save();
+            canvas.translate(getLayoutDirection() == LAYOUT_DIRECTION_RTL ? -spare / 2f : spare / 2f, 0f);
+            super.onDraw(canvas);
+            canvas.restore();
+        }
+    }
+
+    /** A filled button for actions inside rows and sheets. */
     Button button(String label, int kind, String iconName) {
-        Button button = new Button(context);
-        button.setAllCaps(false);
-        button.setStateListAnimator(null);
-        button.setElevation(0f);
+        Button button = iconName == null ? new Button(context) : new IconLabelButton(context);
+        plainButton(button);
         button.setText(label);
-        button.setTextSize(14.5f);
+        button.setTextSize(15f);
         button.setTypeface(semi);
-        button.setGravity(Gravity.CENTER);
-        button.setSingleLine(false);
-        button.setMaxLines(Integer.MAX_VALUE);
-        button.setEllipsize(null);
-        button.setPaddingRelative(dp(14), dp(10), dp(14), dp(10));
+        button.setGravity(iconName == null ? Gravity.CENTER : Gravity.CENTER_VERTICAL | Gravity.START);
+        button.setPaddingRelative(dp(18), dp(12), dp(18), dp(12));
         button.setMinHeight(dp(48));
         button.setMinimumHeight(dp(48));
         button.setMinWidth(dp(48));
         button.setMinimumWidth(dp(48));
-        int textColor;
-        Drawable background;
-        if (kind == BUTTON_PRIMARY) {
-            textColor = p.inkText;
-            background = rect(p.ink, 8f);
-        } else if (kind == BUTTON_DANGER) {
-            textColor = p.danger;
-            background = rect(0x00000000, 8f, withAlpha(p.danger, 0x4D), 1f);
-        } else {
-            textColor = p.text;
-            background = rect(p.surface2, 8f, p.line2, 1f);
-        }
+        int textColor = kind == BUTTON_PRIMARY ? p.inkText : kind == BUTTON_DANGER ? p.danger
+                : kind == BUTTON_TEXT ? p.text2 : p.text;
+        int fill = kind == BUTTON_PRIMARY ? p.ink : kind == BUTTON_DANGER ? p.dangerSoft
+                : kind == BUTTON_TEXT ? 0x00000000 : p.surface2;
         button.setTextColor(textColor);
-        button.setBackground(pressable(background, 8f));
+        button.setBackground(pressable(rect(fill, 14f), 14f));
         if (iconName != null) {
-            button.setCompoundDrawablePadding(dp(7));
-            button.setCompoundDrawablesRelativeWithIntrinsicBounds(icon(iconName, textColor, 17f), null, null, null);
+            button.setCompoundDrawablePadding(dp(8));
+            button.setCompoundDrawablesRelativeWithIntrinsicBounds(icon(iconName, textColor, 18f), null, null, null);
         }
         return button;
     }
@@ -440,26 +580,21 @@ final class SettingsKit {
     /** A drop-down field with one graphical chevron. */
     Button picker(String value) {
         Button button = new Button(context);
-        button.setAllCaps(false);
-        button.setStateListAnimator(null);
-        button.setElevation(0f);
+        plainButton(button);
         button.setText(value);
-        button.setTextSize(15.5f);
+        button.setTextSize(LABEL_SP);
         button.setTypeface(regular);
         button.setTextColor(p.text);
         button.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
         button.setTextAlignment(View.TEXT_ALIGNMENT_VIEW_START);
-        button.setSingleLine(false);
-        button.setMaxLines(Integer.MAX_VALUE);
-        button.setEllipsize(null);
-        button.setPaddingRelative(dp(14), dp(11), dp(12), dp(11));
-        button.setMinHeight(dp(48));
-        button.setMinimumHeight(dp(48));
+        button.setPaddingRelative(dp(16), dp(13), dp(14), dp(13));
+        button.setMinHeight(dp(52));
+        button.setMinimumHeight(dp(52));
         button.setMinWidth(dp(48));
         button.setMinimumWidth(dp(48));
         button.setCompoundDrawablePadding(dp(10));
-        button.setCompoundDrawablesRelativeWithIntrinsicBounds(null, null, icon("down", p.text3, 18f), null);
-        button.setBackground(pressable(rect(p.surface2, 8f, p.line2, 1f), 8f));
+        button.setCompoundDrawablesRelativeWithIntrinsicBounds(null, null, icon("down", p.text3, 20f), null);
+        button.setBackground(pressable(rect(p.surface2, 14f), 14f));
         return button;
     }
 
@@ -468,7 +603,7 @@ final class SettingsKit {
         button.setImageDrawable(icon(iconName, p.text, iconDp));
         button.setScaleType(ImageView.ScaleType.CENTER);
         button.setContentDescription(description);
-        button.setBackground(pressable(rect(0x00000000, 10f), 10f));
+        button.setBackground(pressable(rect(0x00000000, 24f), 24f));
         button.setPadding(0, 0, 0, 0);
         button.setMinimumWidth(dp(48));
         button.setMinimumHeight(dp(48));
@@ -479,9 +614,9 @@ final class SettingsKit {
     EditText field(String hint, boolean multiLine, boolean secret) {
         EditText input = new EditText(context);
         input.setHint(hint);
-        input.setHintTextColor(p.text4);
+        input.setHintTextColor(p.text3);
         input.setTextColor(p.text);
-        input.setTextSize(15.5f);
+        input.setTextSize(LABEL_SP);
         input.setTypeface(regular);
         input.setTextAlignment(View.TEXT_ALIGNMENT_VIEW_START);
         input.setGravity(multiLine ? Gravity.TOP | Gravity.START : Gravity.CENTER_VERTICAL | Gravity.START);
@@ -495,9 +630,9 @@ final class SettingsKit {
         if (secret) type |= InputType.TYPE_TEXT_VARIATION_PASSWORD;
         input.setInputType(type);
         input.setBackground(fieldBackground());
-        input.setPaddingRelative(dp(14), dp(12), dp(14), dp(12));
-        input.setMinHeight(dp(multiLine ? 76 : 48));
-        input.setMinimumHeight(dp(multiLine ? 76 : 48));
+        input.setPaddingRelative(dp(16), dp(13), dp(16), dp(13));
+        input.setMinHeight(dp(multiLine ? 80 : 50));
+        input.setMinimumHeight(dp(multiLine ? 80 : 50));
         input.setMinWidth(dp(48));
         input.setMinimumWidth(dp(48));
         return input;
@@ -505,8 +640,8 @@ final class SettingsKit {
 
     Drawable fieldBackground() {
         StateListDrawable states = new StateListDrawable();
-        states.addState(new int[]{android.R.attr.state_focused}, rect(p.surface, 8f, p.accentLine, 1.5f));
-        states.addState(new int[]{}, rect(p.surface2, 8f, p.line2, 1f));
+        states.addState(new int[]{android.R.attr.state_focused}, rect(p.surface2, 14f, p.accent, 1.5f));
+        states.addState(new int[]{}, rect(p.surface2, 14f));
         return states;
     }
 
@@ -539,8 +674,8 @@ final class SettingsKit {
         note.setGravity(Gravity.TOP);
         int fill = tone == TONE_WARN ? p.warnSoft : tone == TONE_DANGER ? p.dangerSoft : p.infoSoft;
         int accent = tone == TONE_WARN ? p.warn : tone == TONE_DANGER ? p.danger : p.info;
-        note.setBackground(rect(fill, 8f, withAlpha(accent, 0x30), 1f));
-        note.setPaddingRelative(dp(12), dp(11), dp(12), dp(11));
+        note.setBackground(rect(fill, 14f));
+        note.setPaddingRelative(dp(14), dp(13), dp(14), dp(13));
         ImageView mark = new ImageView(context);
         mark.setImageDrawable(icon(tone == TONE_INFO ? "info" : "warn", accent, 17f));
         LinearLayout.LayoutParams markParams = new LinearLayout.LayoutParams(dp(17), dp(17));
@@ -554,64 +689,52 @@ final class SettingsKit {
         return note;
     }
 
-    /** Wraps a status text with the lab's small neutral dot. */
+    /** A line that reports a state in words; a turning arc stands beside it while work is running. */
     LinearLayout statusLine(TextView status) {
         LinearLayout line = horizontal();
-        line.setPaddingRelative(dp(16), dp(14), dp(16), dp(14));
-        line.setMinimumHeight(dp(48));
-        View dot = new View(context);
-        dot.setBackground(oval(p.text4, dp(6)));
-        line.addView(dot, new LinearLayout.LayoutParams(dp(6), dp(6)));
+        line.setPaddingRelative(dp(ROW_INSET), dp(15), dp(ROW_INSET), dp(15));
+        line.setMinimumHeight(dp(52));
         status.setTextColor(p.text2);
-        status.setTextSize(14f);
+        status.setTextSize(14.5f);
         status.setTypeface(regular);
         status.setLineSpacing(dp(3), 1f);
         status.setTextAlignment(View.TEXT_ALIGNMENT_VIEW_START);
-        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        line.addView(status, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        ProgressBar busy = busyMark();
+        busy.setVisibility(View.GONE);
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(dp(20), dp(20));
         params.setMarginStart(dp(12));
-        line.addView(status, params);
+        line.addView(busy, params);
         return line;
     }
 
-    TextView pill(String value, int tone) {
-        TextView pill = text(value, 12f, p.text2, semi);
-        pill.setGravity(Gravity.CENTER);
-        pill.setSingleLine(true);
-        pill.setPaddingRelative(dp(7), dp(4), dp(7), dp(4));
-        setPillTone(pill, tone);
-        return pill;
+    /** Shows or hides the arc of a {@link #statusLine}. */
+    static void setBusy(TextView status, boolean busy) {
+        if (status == null || !(status.getParent() instanceof ViewGroup)) return;
+        ViewGroup line = (ViewGroup) status.getParent();
+        View mark = line.getChildAt(line.getChildCount() - 1);
+        if (mark instanceof ProgressBar) mark.setVisibility(busy ? View.VISIBLE : View.GONE);
     }
 
-    void setPillTone(TextView pill, int tone) {
-        int fill;
-        int color;
-        if (tone == TONE_OK) {
-            fill = p.okSoft;
-            color = p.ok;
-        } else if (tone == TONE_ACCENT) {
-            fill = p.accentSoft;
-            color = p.accentText;
-        } else if (tone == TONE_DANGER) {
-            fill = p.dangerSoft;
-            color = p.danger;
-        } else {
-            fill = p.surface3;
-            color = p.text2;
-        }
-        pill.setTextColor(color);
-        pill.setBackground(rect(fill, 4f));
+    /** Work that is still running, in words. */
+    LinearLayout busyLine(String message) {
+        LinearLayout line = horizontal();
+        line.addView(busyMark(), new LinearLayout.LayoutParams(dp(18), dp(18)));
+        TextView words = text(message, 14.5f, p.text2, regular);
+        words.setLineSpacing(dp(3), 1f);
+        words.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        params.setMarginStart(dp(12));
+        line.addView(words, params);
+        return line;
     }
 
-    View spacer(int heightPx) {
-        View view = new View(context);
-        view.setMinimumHeight(heightPx);
-        view.setLayoutParams(new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, heightPx));
-        return view;
-    }
-
-    /** Marks a row that only applies while the row above is on (the lab's indented child row). */
-    void indent(View row) {
-        row.setPaddingRelative(row.getPaddingStart() + dp(20), row.getPaddingTop(), row.getPaddingEnd(), row.getPaddingBottom());
+    ProgressBar busyMark() {
+        ProgressBar busy = new ProgressBar(context);
+        busy.setIndeterminate(true);
+        busy.setIndeterminateTintList(ColorStateList.valueOf(p.text3));
+        busy.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        return busy;
     }
 
     // ------------------------------------------------------------------ choices
@@ -620,6 +743,8 @@ final class SettingsKit {
         final String value;
         final String label;
         final String description;
+        /** What a search finds the option by, next to the texts it shows. */
+        String keywords = "";
         Drawable icon;
         View visual;
 
@@ -631,6 +756,11 @@ final class SettingsKit {
             this.value = value;
             this.label = label;
             this.description = description;
+        }
+
+        Option keywords(String words) {
+            keywords = words;
+            return this;
         }
 
         Option icon(Drawable drawable) {
@@ -648,18 +778,18 @@ final class SettingsKit {
         void onChoice(String value);
     }
 
-    /** A single choice drawn as a segmented control or radio cards. */
+    /** A single choice drawn as a segmented control or picture tiles. */
     final class Choice {
         final ViewGroup view;
         final List<Option> options;
         final List<View> items = new ArrayList<>();
-        final boolean cards;
+        final boolean tiles;
         String selected;
 
-        Choice(ViewGroup view, List<Option> options, boolean cards) {
+        Choice(ViewGroup view, List<Option> options, boolean tiles) {
             this.view = view;
             this.options = options;
-            this.cards = cards;
+            this.tiles = tiles;
         }
 
         void select(String value) {
@@ -668,10 +798,11 @@ final class SettingsKit {
                 View item = items.get(index);
                 boolean on = options.get(index).value.equals(value);
                 item.setSelected(on);
-                if (cards) {
-                    paintCard(item, options.get(index), on);
+                if (tiles) {
+                    paintTile(item, options.get(index), on);
                 } else {
                     paintSegment((TextView) item, options.get(index), on);
+                    if (on) ((SegmentedLayout) view).select(item);
                 }
             }
         }
@@ -683,22 +814,30 @@ final class SettingsKit {
     }
 
     Choice segmented(List<Option> options, String selected, ChoiceListener listener) {
-        SegmentedLayout layout = new SegmentedLayout(context, dp(2));
-        layout.setBackground(rect(p.surface2, 9f, p.line2, 1f));
-        layout.setPadding(dp(2), dp(2), dp(2), dp(2));
+        SegmentedLayout layout = new SegmentedLayout(context, 0, p.raise, dp(9), dp(3));
+        layout.setBackground(rect(p.surface2, 12f));
         Choice choice = new Choice(layout, options, false);
         for (Option option : options) {
-            TextView item = text(option.label, 14f, p.text3, semi);
+            boolean iconOnly = option.icon != null && option.label.isEmpty();
+            Segment item = new Segment(context, dp(7));
+            item.setText(option.label);
+            item.setTextSize(14.5f);
+            item.setTypeface(semi);
+            item.setIncludeFontPadding(false);
+            keepPhrases(item);
             item.setGravity(Gravity.CENTER);
             item.setTextAlignment(View.TEXT_ALIGNMENT_CENTER);
-            item.setPaddingRelative(dp(10), dp(9), dp(10), dp(9));
-            item.setMinHeight(dp(44));
-            item.setMinimumHeight(dp(44));
+            item.setPaddingRelative(dp(iconOnly ? 14 : 12), dp(9), dp(iconOnly ? 14 : 12), dp(9));
+            item.setMinHeight(dp(48));
+            item.setMinimumHeight(dp(48));
+            item.setMinWidth(dp(48));
+            item.setMinimumWidth(dp(48));
             item.setLineSpacing(dp(2), 1f);
-            item.setContentDescription(option.label);
+            item.setContentDescription(option.description == null ? option.label : option.description);
             item.setFocusable(true);
             item.setClickable(true);
-            item.setCompoundDrawablePadding(dp(6));
+            item.setIcon(option.icon);
+            item.setBackground(new InsetDrawable(pressable(rect(0x00000000, 9f), 9f), dp(3)));
             radioRole(item);
             item.setOnClickListener(view -> {
                 if (option.value.equals(choice.selected)) return;
@@ -714,78 +853,131 @@ final class SettingsKit {
     }
 
     private void paintSegment(TextView item, Option option, boolean on) {
-        item.setTextColor(on ? p.text : p.text3);
-        item.setBackground(on
-                ? pressable(rect(p.raise, 7f, p.line2, 1f), 7f)
-                : pressable(rect(0x00000000, 7f), 7f));
-        if (option.icon instanceof SvgIcon) ((SvgIcon) option.icon).setColor(on ? p.text : p.text3);
-        if (option.icon != null) {
-            item.setCompoundDrawablesRelativeWithIntrinsicBounds(option.icon, null, null, null);
+        int color = on ? p.text : p.text3;
+        item.setTextColor(color);
+        if (option.icon instanceof SvgIcon) ((SvgIcon) option.icon).setColor(color);
+        item.invalidate();
+    }
+
+    /** One segment. Its icon and label stand together in the middle, however wide the segment is. */
+    private static final class Segment extends TextView {
+        private final int gap;
+        private Drawable icon;
+
+        Segment(Context context, int gap) {
+            super(context);
+            this.gap = gap;
+        }
+
+        void setIcon(Drawable drawable) {
+            icon = drawable;
+            if (icon != null && length() > 0) {
+                setPaddingRelative(getPaddingStart() + icon.getIntrinsicWidth() + gap, getPaddingTop(), getPaddingEnd(), getPaddingBottom());
+            }
+        }
+
+        @Override protected void onDraw(Canvas canvas) {
+            super.onDraw(canvas);
+            if (icon == null) return;
+            int size = icon.getIntrinsicWidth();
+            boolean rtl = getLayoutDirection() == LAYOUT_DIRECTION_RTL;
+            float left = (getWidth() - size) / 2f;
+            if (length() > 0 && getLayout() != null) {
+                float label = 0f;
+                for (int line = 0; line < getLayout().getLineCount(); line++) label = Math.max(label, getLayout().getLineWidth(line));
+                float slack = Math.max(0f, getWidth() - getPaddingLeft() - getPaddingRight() - label) / 2f;
+                left = rtl ? getWidth() - getPaddingRight() + gap - slack : getPaddingLeft() - gap - size + slack;
+            }
+            int top = (getHeight() - size) / 2;
+            icon.setBounds(Math.round(left), top, Math.round(left) + size, top + size);
+            icon.draw(canvas);
         }
     }
 
-    Choice cards(List<Option> options, String selected, int maxColumns, ChoiceListener listener) {
-        ColumnsLayout grid = columns(maxColumns, 120f, 8f);
+    /** Pictures of the options with their names underneath; the chosen one carries a ring. */
+    Choice tiles(List<Option> options, String selected, int maxColumns, ChoiceListener listener) {
+        ColumnsLayout grid = columns(maxColumns, 64f, 8f);
         Choice choice = new Choice(grid, options, true);
         for (Option option : options) {
-            LinearLayout card = vertical();
-            card.setPaddingRelative(dp(12), dp(11), dp(12), dp(11));
-            card.setMinimumHeight(dp(48));
-            card.setFocusable(true);
-            card.setClickable(true);
-            card.setContentDescription(option.description == null ? option.label : option.label + ", " + option.description);
-            radioRole(card);
-            if (option.visual != null) {
-                LinearLayout.LayoutParams visualParams = matchWrap();
-                visualParams.bottomMargin = dp(9);
-                card.addView(option.visual, visualParams);
-            }
-            LinearLayout titleRow = horizontal();
-            titleRow.setGravity(Gravity.TOP);
-            TextView title = text(option.label, 14f, p.text, semi);
+            LinearLayout tile = vertical();
+            tile.setPadding(dp(4), dp(4), dp(4), dp(8));
+            tile.setMinimumHeight(dp(48));
+            tile.setFocusable(true);
+            tile.setClickable(true);
+            tile.setBackground(pressable(rect(0x00000000, 16f), 16f));
+            tile.setContentDescription(option.description == null ? option.label : option.label + ", " + option.description);
+            radioRole(tile);
+            android.widget.FrameLayout frame = new android.widget.FrameLayout(context);
+            frame.setPadding(dp(4), dp(4), dp(4), dp(4));
+            frame.addView(option.visual, new android.widget.FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, dp(58)));
+            tile.addView(frame, matchWrap());
+            TextView title = text(option.label, 13f, p.text2, regular);
+            title.setGravity(Gravity.CENTER_HORIZONTAL);
+            title.setTextAlignment(View.TEXT_ALIGNMENT_CENTER);
             title.setLineSpacing(dp(2), 1f);
-            titleRow.addView(title, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-            ImageView check = new ImageView(context);
-            LinearLayout.LayoutParams checkParams = new LinearLayout.LayoutParams(dp(18), dp(18));
-            checkParams.setMarginStart(dp(8));
-            titleRow.addView(check, checkParams);
-            card.addView(titleRow, matchWrap());
-            if (option.description != null && !option.description.trim().isEmpty()) {
-                TextView description = text(option.description, 12.5f, p.text3, regular);
-                description.setLineSpacing(dp(2), 1f);
-                card.addView(description, topMargin(matchWrap(), dp(5)));
-            }
-            card.setOnClickListener(view -> {
+            tile.addView(title, topMargin(matchWrap(), dp(5)));
+            tile.setOnClickListener(view -> {
                 if (option.value.equals(choice.selected)) return;
                 choice.select(option.value);
                 if (listener != null) listener.onChoice(option.value);
                 changed();
             });
-            choice.items.add(card);
-            grid.addView(card);
+            choice.items.add(tile);
+            grid.addView(tile);
         }
         choice.select(selected);
         return choice;
     }
 
-    private void paintCard(View card, Option option, boolean on) {
-        card.setBackground(pressable(on
-                ? rect(p.surface, 9f, p.accent, 2f)
-                : rect(p.surface, 9f, p.line2, 1f), 9f));
-        LinearLayout titleRow = (LinearLayout) ((LinearLayout) card).getChildAt(option.visual == null ? 0 : 1);
-        ((ImageView) titleRow.getChildAt(1)).setImageDrawable(new CheckMark(on, p, dp(18)));
+    private void paintTile(View tile, Option option, boolean on) {
+        ViewGroup parts = (ViewGroup) tile;
+        parts.getChildAt(0).setBackground(on ? rect(0x00000000, 15f, p.accent, 2f) : null);
+        TextView title = (TextView) parts.getChildAt(1);
+        title.setTextColor(on ? p.text : p.text3);
+        title.setTypeface(on ? semi : regular);
         if (option.visual instanceof ImageView && ((ImageView) option.visual).getDrawable() instanceof SvgIcon) {
-            ((SvgIcon) ((ImageView) option.visual).getDrawable()).setColor(on ? p.accentText : p.text2);
+            ((SvgIcon) ((ImageView) option.visual).getDrawable()).setColor(on ? p.text : p.text3);
         }
     }
 
-    private static void radioRole(View view) {
+    /** Several views that act as one button, which a screen reader could not tell. */
+    static void buttonRole(View view) {
+        buttonRole(view, null);
+    }
+
+    /** @param open for a button that unfolds something, whether it is unfolded; a screen reader says so in its own words */
+    static void buttonRole(View view, java.util.function.BooleanSupplier open) {
+        view.setAccessibilityDelegate(new View.AccessibilityDelegate() {
+            @Override public void onInitializeAccessibilityNodeInfo(View host, AccessibilityNodeInfo info) {
+                super.onInitializeAccessibilityNodeInfo(host, info);
+                info.setClassName(Button.class.getName());
+                if (open == null) return;
+                info.addAction(open.getAsBoolean() ? AccessibilityNodeInfo.AccessibilityAction.ACTION_COLLAPSE
+                        : AccessibilityNodeInfo.AccessibilityAction.ACTION_EXPAND);
+            }
+
+            @Override public boolean performAccessibilityAction(View host, int action, android.os.Bundle args) {
+                if (open != null && (action == AccessibilityNodeInfo.ACTION_EXPAND || action == AccessibilityNodeInfo.ACTION_COLLAPSE)) {
+                    return host.performClick();
+                }
+                return super.performAccessibilityAction(host, action, args);
+            }
+        });
+    }
+
+    static void radioRole(View view) {
+        radioRole(view, view::isSelected);
+    }
+
+    /** @param chosen where the state comes from when something else manages the view's selection */
+    static void radioRole(View view, java.util.function.BooleanSupplier chosen) {
         view.setAccessibilityDelegate(new View.AccessibilityDelegate() {
             @Override public void onInitializeAccessibilityNodeInfo(View host, AccessibilityNodeInfo info) {
                 super.onInitializeAccessibilityNodeInfo(host, info);
                 info.setClassName(RadioButton.class.getName());
                 info.setCheckable(true);
-                info.setChecked(host.isSelected());
+                info.setChecked(chosen.getAsBoolean());
             }
         });
     }
@@ -795,66 +987,44 @@ final class SettingsKit {
         CheckBox chip = new CheckBox(context);
         chip.setButtonDrawable((Drawable) null);
         chip.setText(label);
-        chip.setTextSize(14f);
+        chip.setTextSize(14.5f);
         chip.setTypeface(semi);
         chip.setGravity(Gravity.CENTER);
         chip.setSingleLine(false);
-        chip.setPaddingRelative(dp(12), dp(9), dp(13), dp(9));
+        chip.setIncludeFontPadding(false);
+        keepPhrases(chip);
+        chip.setPaddingRelative(dp(14), dp(9), dp(14), dp(9));
         chip.setMinHeight(dp(48));
         chip.setMinimumHeight(dp(48));
         chip.setMinWidth(dp(48));
         chip.setMinimumWidth(dp(48));
-        chip.setTextColor(states(p.text4, p.text, p.text3));
         if (leading != null) {
             chip.setCompoundDrawablePadding(dp(7));
             chip.setCompoundDrawablesRelativeWithIntrinsicBounds(leading, null, null, null);
         }
-        paintChip(chip, false);
+        paintChip(chip);
         return chip;
     }
 
-    /** Owner chips (the provider tried first for a lyrics type) are filled with the state colour. */
-    void paintChip(CheckBox chip, boolean owner) {
+    void paintChip(CheckBox chip) {
         StateListDrawable states = new StateListDrawable();
-        if (owner) {
-            states.addState(new int[]{android.R.attr.state_checked}, rect(p.accent, 8f));
-        } else {
-            states.addState(new int[]{android.R.attr.state_checked}, rect(p.surface3, 8f, p.line3, 1f));
-        }
-        states.addState(new int[]{}, rect(0x00000000, 8f, p.line2, 1f));
+        states.setEnterFadeDuration(90);
+        states.setExitFadeDuration(120);
+        states.addState(new int[]{android.R.attr.state_checked}, rect(p.accentSoft, 11f));
+        states.addState(new int[]{}, rect(p.surface2, 11f));
         // An InsetDrawable reports its insets as padding, so keep the chip's own padding.
         int start = chip.getPaddingStart();
         int top = chip.getPaddingTop();
         int end = chip.getPaddingEnd();
         int bottom = chip.getPaddingBottom();
-        chip.setBackground(new InsetDrawable(pressable(states, 8f), 0, dp(4), 0, dp(4)));
+        chip.setBackground(new InsetDrawable(pressable(states, 11f), 0, dp(5), 0, dp(5)));
         chip.setPaddingRelative(start, top, end, bottom);
-        chip.setTextColor(owner ? states(p.text4, p.accentInk, p.text3) : states(p.text4, p.text, p.text3));
-        Drawable[] drawables = chip.getCompoundDrawablesRelative();
-        if (drawables[0] instanceof SvgIcon) {
-            ((SvgIcon) drawables[0]).setColor(chip.isChecked() ? (owner ? p.accentInk : p.text) : p.text3);
-        }
+        chip.setTextColor(states(p.text4, p.accentText, p.text2));
     }
 
-    /** A static (read-only) capability chip. */
-    TextView tag(String label, Drawable leading, boolean owner) {
-        TextView tag = text(label, 13.5f, owner ? p.accentInk : p.text2, semi);
-        tag.setGravity(Gravity.CENTER);
-        tag.setPaddingRelative(dp(10), dp(8), dp(11), dp(8));
-        tag.setMinHeight(dp(36));
-        tag.setBackground(owner ? rect(p.accent, 8f) : rect(0x00000000, 8f, p.line2, 1f));
-        if (leading != null) {
-            if (leading instanceof SvgIcon) ((SvgIcon) leading).setColor(owner ? p.accentInk : p.text3);
-            tag.setCompoundDrawablePadding(dp(6));
-            tag.setCompoundDrawablesRelativeWithIntrinsicBounds(leading, null, null, null);
-        }
-        return tag;
-    }
-
-    /** A small square of a lyric layer colour, used by the layer chips and the typography rows. */
+    /** A small dot of a lyric layer colour, used by the layer chips and the typography rows. */
     Drawable layerMark(int color, float sizeDp) {
-        GradientDrawable mark = rect(color, 2f);
-        mark.setSize(dp(sizeDp), dp(sizeDp));
+        GradientDrawable mark = oval(color, dp(sizeDp));
         return mark;
     }
 
@@ -873,22 +1043,22 @@ final class SettingsKit {
     View modeVisual(int type, int solidColor) {
         View view = new View(context);
         view.setBackground(modeDrawable(type, solidColor));
-        view.setMinimumHeight(dp(52));
+        view.setMinimumHeight(dp(58));
         view.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         return view;
     }
 
     Drawable modeDrawable(int type, int solidColor) {
-        if (type == VISUAL_SOLID) return rect(solidColor, 6f);
-        if (type == VISUAL_VIDEO) return new VideoVisual(dp(6), dp(10));
+        if (type == VISUAL_SOLID) return rect(solidColor, TILE_RADIUS);
+        if (type == VISUAL_VIDEO) return new VideoVisual(dp(TILE_RADIUS), dp(10));
         if (type == VISUAL_BLUR) {
-            GradientDrawable base = rect(0xFF182026, 6f);
-            GradientDrawable warm = rect(0x00000000, 6f);
+            GradientDrawable base = rect(0xFF182026, TILE_RADIUS);
+            GradientDrawable warm = rect(0x00000000, TILE_RADIUS);
             warm.setGradientType(GradientDrawable.RADIAL_GRADIENT);
             warm.setColors(new int[]{0xCCC8925A, 0x00C8925A});
             warm.setGradientCenter(0.3f, 0.4f);
             warm.setGradientRadius(dp(72));
-            GradientDrawable cool = rect(0x00000000, 6f);
+            GradientDrawable cool = rect(0x00000000, TILE_RADIUS);
             cool.setGradientType(GradientDrawable.RADIAL_GRADIENT);
             cool.setColors(new int[]{0xD94D8480, 0x004D8480});
             cool.setGradientCenter(0.75f, 0.65f);
@@ -897,7 +1067,7 @@ final class SettingsKit {
         }
         GradientDrawable album = new GradientDrawable(GradientDrawable.Orientation.TL_BR,
                 new int[]{0xFFC8925A, 0xFF8C8160, 0xFF4D7472, 0xFF1E2A31});
-        album.setCornerRadius(dp(6));
+        album.setCornerRadius(dp(TILE_RADIUS));
         return album;
     }
 
@@ -907,13 +1077,13 @@ final class SettingsKit {
         SvgIcon glyph = new SvgIcon(iconPath(iconName), p.text2, dp(30), 2.2f);
         view.setImageDrawable(glyph);
         view.setScaleType(ImageView.ScaleType.CENTER);
-        view.setBackground(rect(p.surface2, 6f));
-        view.setMinimumHeight(dp(44));
+        view.setBackground(rect(p.surface2, TILE_RADIUS));
+        view.setMinimumHeight(dp(58));
         view.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         return view;
     }
 
-    /** Dark film stripes with a play mark, the lab's picture for the video background. */
+    /** Dark film stripes with a play mark, the picture for the video background. */
     static final class VideoVisual extends Drawable {
         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Path clip = new Path();
@@ -959,9 +1129,11 @@ final class SettingsKit {
         void onValue(int value, boolean commit);
     }
 
-    /** A slider with a numeric field. Values are integers; {@code divisor} formats e.g. 35 as 0.35. */
+    /**
+     * A slider and a numeric field for one value, placed by {@link #rangeRow}. Values are integers;
+     * {@code divisor} formats e.g. 35 as 0.35.
+     */
     final class Range {
-        final LinearLayout view;
         final SeekBar seekBar;
         final EditText input;
         final TextView unitView;
@@ -970,34 +1142,32 @@ final class SettingsKit {
         final int max;
         final int step;
         final int divisor;
+        private final String label;
+        private final String unit;
         RangeListener listener;
         private boolean updating;
         private boolean tracking;
 
-        Range(int min, int max, int step, int divisor, String unit, String label) {
+        Range(int min, int max, int step, int divisor, String unit, String label, int standard) {
             this.min = min;
             this.max = max;
             this.step = Math.max(1, step);
             this.divisor = Math.max(1, divisor);
-            view = horizontal();
+            this.label = label;
+            this.unit = unit == null ? "" : unit;
             seekBar = new SeekBar(context);
             seekBar.setMax(Math.max(1, (max - min) / this.step));
-            seekBar.setProgressDrawable(sliderTrack());
-            GradientDrawable thumb = oval(0xFFFFFFFF, dp(22));
-            thumb.setStroke(Math.max(1, dp(1)), p.dark ? 0x59000000 : 0x38000000);
-            seekBar.setThumb(thumb);
-            seekBar.setSplitTrack(false);
-            seekBar.setPaddingRelative(dp(12), 0, dp(12), 0);
-            seekBar.setContentDescription(label);
+            SettingsControls.apply(seekBar, p, standard < min || standard > max ? -1f : (standard - min) / (float) (max - min));
+            seekBar.setPaddingRelative(0, 0, 0, 0);
+            describe(min);
             seekBar.setMinimumHeight(dp(48));
-            view.addView(seekBar, new LinearLayout.LayoutParams(0, dp(48), 1f));
 
             chip = horizontal();
-            chip.setBackground(rect(p.surface2, 8f, p.line2, 1f));
+            chip.setBackground(rect(0x00000000, 11f));
             input = new EditText(context);
             input.setBackground(null);
-            input.setTextColor(p.text);
-            input.setTextSize(15.5f);
+            input.setTextColor(p.accentText);
+            input.setTextSize(15f);
             input.setTypeface(semi);
             input.setSingleLine(true);
             input.setGravity(Gravity.CENTER_VERTICAL | Gravity.END);
@@ -1008,26 +1178,23 @@ final class SettingsKit {
             input.setImeOptions(EditorInfo.IME_ACTION_DONE);
             input.setSelectAllOnFocus(true);
             input.setContentDescription(label);
-            input.setMinWidth(dp(56));
-            input.setMinimumWidth(dp(56));
+            input.setMinWidth(dp(48));
+            input.setMinimumWidth(dp(48));
             input.setMinHeight(dp(48));
             input.setMinimumHeight(dp(48));
             boolean hasUnit = unit != null && !unit.isEmpty();
-            input.setPaddingRelative(dp(10), 0, hasUnit ? dp(3) : dp(12), 0);
+            input.setPaddingRelative(dp(10), 0, hasUnit ? dp(1) : 0, 0);
             chip.addView(input, wrap());
-            unitView = text(hasUnit ? unit : "", 12.5f, p.text3, regular);
-            unitView.setPaddingRelative(0, 0, dp(10), 0);
+            unitView = text(hasUnit ? unit : "", 15f, p.accentText, semi);
             unitView.setVisibility(hasUnit ? View.VISIBLE : View.GONE);
             unitView.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
             chip.addView(unitView, wrap());
-            LinearLayout.LayoutParams chipParams = wrap();
-            chipParams.setMarginStart(dp(12));
-            view.addView(chip, chipParams);
 
             seekBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
                 @Override public void onProgressChanged(SeekBar bar, int progress, boolean fromUser) {
-                    if (updating) return;
                     int value = Range.this.min + progress * Range.this.step;
+                    describe(value);
+                    if (updating) return;
                     if (!input.hasFocus()) input.setText(format(value));
                     if (!fromUser || listener == null) return;
                     listener.onValue(value, false);
@@ -1056,7 +1223,8 @@ final class SettingsKit {
                 return false;
             });
             input.setOnFocusChangeListener((view, focused) -> {
-                chip.setBackground(focused ? rect(p.surface, 8f, p.accentLine, 1.5f) : rect(p.surface2, 8f, p.line2, 1f));
+                chip.setBackground(rect(focused ? p.surface2 : 0x00000000, 11f));
+                chip.setPaddingRelative(0, 0, focused ? dp(10) : 0, 0);
                 if (!focused) commitInput();
             });
             input.setText(format(min));
@@ -1064,6 +1232,13 @@ final class SettingsKit {
 
         int value() {
             return min + seekBar.getProgress() * step;
+        }
+
+        /** Without this a screen reader reads how far along the track the thumb is, not the value. */
+        private void describe(int value) {
+            boolean state = android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R;
+            if (state) seekBar.setStateDescription(format(value) + unit);
+            seekBar.setContentDescription(state ? label : label + ", " + format(value) + unit);
         }
 
         void setValue(int value) {
@@ -1077,7 +1252,7 @@ final class SettingsKit {
         void setEnabled(boolean enabled) {
             seekBar.setEnabled(enabled);
             input.setEnabled(enabled);
-            view.setAlpha(enabled ? 1f : 0.45f);
+            chip.setAlpha(enabled ? 1f : 0.45f);
         }
 
         String format(int value) {
@@ -1116,30 +1291,15 @@ final class SettingsKit {
         }
     }
 
-    Range range(int min, int max, int step, int divisor, String unit, String label) {
-        return new Range(min, max, step, divisor, unit, label);
+    /** @param standard the value the app starts with, marked on the track; outside the range for none */
+    Range range(int min, int max, int step, int divisor, String unit, String label, int standard) {
+        return new Range(min, max, step, divisor, unit, label, standard);
     }
 
-    private Drawable sliderTrack() {
-        GradientDrawable track = rect(p.surface4, 2f);
-        GradientDrawable fill = rect(p.accent, 2f);
-        android.graphics.drawable.ClipDrawable progress =
-                new android.graphics.drawable.ClipDrawable(fill, Gravity.LEFT, android.graphics.drawable.ClipDrawable.HORIZONTAL);
-        android.graphics.drawable.LayerDrawable layers =
-                new android.graphics.drawable.LayerDrawable(new Drawable[]{track, progress});
-        layers.setId(0, android.R.id.background);
-        layers.setId(1, android.R.id.progress);
-        for (int index = 0; index < 2; index++) {
-            layers.setLayerGravity(index, Gravity.CENTER_VERTICAL | Gravity.FILL_HORIZONTAL);
-            layers.setLayerHeight(index, dp(4));
-        }
-        return layers;
-    }
-
-    /** A number with − and + buttons (the lab's stepper) around an existing input. */
+    /** A number with − and + buttons around an existing input. */
     LinearLayout stepper(EditText input, int min, int max, int step, String label) {
         LinearLayout box = horizontal();
-        box.setBackground(rect(p.surface2, 8f, p.line2, 1f));
+        box.setBackground(rect(p.surface2, 14f));
         ImageButton minus = iconButton("minus", label + " -" + step, 18f);
         ImageButton plus = iconButton("plus", label + " +" + step, 18f);
         input.setBackground(null);
@@ -1152,17 +1312,15 @@ final class SettingsKit {
         input.setInputType(InputType.TYPE_CLASS_NUMBER);
         input.setImeOptions(EditorInfo.IME_ACTION_DONE);
         input.setContentDescription(label);
-        input.setMinWidth(dp(72));
-        input.setMinimumWidth(dp(72));
+        input.setMinWidth(dp(64));
+        input.setMinimumWidth(dp(64));
         input.setMinHeight(dp(48));
         input.setMinimumHeight(dp(48));
         input.setPadding(dp(6), 0, dp(6), 0);
         minus.setOnClickListener(view -> bump(input, -step, min, max));
         plus.setOnClickListener(view -> bump(input, step, min, max));
         box.addView(minus, new LinearLayout.LayoutParams(dp(48), dp(48)));
-        box.addView(divider(true), new LinearLayout.LayoutParams(Math.max(1, dp(1)), dp(28)));
         box.addView(input, wrap());
-        box.addView(divider(true), new LinearLayout.LayoutParams(Math.max(1, dp(1)), dp(28)));
         box.addView(plus, new LinearLayout.LayoutParams(dp(48), dp(48)));
         return box;
     }
@@ -1180,90 +1338,160 @@ final class SettingsKit {
         changed();
     }
 
-    View divider(boolean vertical) {
-        View line = new View(context);
-        line.setBackgroundColor(p.line2);
-        return line;
-    }
-
     // ------------------------------------------------------------------ navigation
-
-    LinearLayout homeItem(String iconName, String title, String summary) {
+    /** One menu of the settings home. {@code lead} is its icon, or the cover of the playing song. */
+    LinearLayout homeItem(View lead, float leadDp, String title, String summary) {
         LinearLayout item = horizontal();
-        item.setPaddingRelative(dp(14), dp(11), dp(12), dp(11));
-        item.setMinimumHeight(dp(64));
+        item.setPaddingRelative(dp(ROW_INSET), dp(12), dp(ROW_INSET), dp(12));
+        item.setMinimumHeight(dp(68));
         item.setFocusable(true);
         item.setClickable(true);
-        item.setBackground(pressable(rect(0x00000000, 0f), 0f));
-        ImageView tile = new ImageView(context);
-        tile.setImageDrawable(icon(iconName, p.text2, 18f));
-        tile.setScaleType(ImageView.ScaleType.CENTER);
-        tile.setBackground(rect(p.surface3, 7f));
-        tile.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-        item.addView(tile, new LinearLayout.LayoutParams(dp(34), dp(34)));
+        buttonRole(item);
+        item.setBackground(rowPress());
+        lead.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        item.addView(lead, new LinearLayout.LayoutParams(dp(leadDp), dp(leadDp)));
         LinearLayout texts = vertical();
-        TextView titleView = text(title, 16f, p.text, semi);
+        TextView titleView = text(title, 16.5f, p.text, regular);
         titleView.setLineSpacing(dp(2), 1f);
         texts.addView(titleView, matchWrap());
-        if (summary != null && !summary.isEmpty()) {
-            TextView summaryView = text(summary, 13f, p.text3, regular);
-            summaryView.setSingleLine(true);
-            summaryView.setEllipsize(TextUtils.TruncateAt.END);
-            texts.addView(summaryView, topMargin(matchWrap(), dp(4)));
-        }
+        TextView summaryView = text(summary, DETAIL_SP, p.text3, regular);
+        summaryView.setSingleLine(true);
+        summaryView.setEllipsize(TextUtils.TruncateAt.END);
+        summaryView.setVisibility(summary == null || summary.isEmpty() ? View.GONE : View.VISIBLE);
+        texts.addView(summaryView, topMargin(matchWrap(), dp(5)));
         LinearLayout.LayoutParams textParams = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        textParams.setMarginStart(dp(14));
-        textParams.setMarginEnd(dp(8));
+        textParams.setMarginStart(dp(18));
         item.addView(texts, textParams);
-        ImageView chevron = new ImageView(context);
-        chevron.setImageDrawable(icon("right", p.text4, 18f));
-        chevron.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-        item.addView(chevron, new LinearLayout.LayoutParams(dp(18), dp(18)));
         return item;
     }
 
-    LinearLayout searchResult(String iconName, CharSequence title, String subtitle) {
-        LinearLayout item = horizontal();
-        item.setPaddingRelative(dp(10), dp(9), dp(10), dp(9));
-        item.setMinimumHeight(dp(56));
+    ImageView homeIcon(String iconName) {
+        ImageView view = new ImageView(context);
+        view.setImageDrawable(icon(iconName, p.text2, 24f));
+        view.setScaleType(ImageView.ScaleType.CENTER);
+        return view;
+    }
+
+    LinearLayout searchResult(CharSequence title, String subtitle) {
+        LinearLayout item = vertical();
+        item.setGravity(Gravity.CENTER_VERTICAL);
+        item.setPaddingRelative(dp(ROW_INSET), dp(12), dp(ROW_INSET), dp(12));
+        item.setMinimumHeight(dp(60));
         item.setFocusable(true);
         item.setClickable(true);
-        item.setBackground(pressable(rect(0x00000000, 8f), 8f));
-        ImageView tile = new ImageView(context);
-        tile.setImageDrawable(icon(iconName, p.text3, 16f));
-        tile.setScaleType(ImageView.ScaleType.CENTER);
-        tile.setBackground(rect(p.surface2, 7f, p.line, 1f));
-        tile.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-        item.addView(tile, new LinearLayout.LayoutParams(dp(32), dp(32)));
-        LinearLayout texts = vertical();
-        TextView titleView = text(title, 15.5f, p.text, regular);
+        buttonRole(item);
+        item.setBackground(rowPress());
+        TextView titleView = text(title, LABEL_SP, p.text, regular);
         titleView.setLineSpacing(dp(2), 1f);
-        titleView.setMaxLines(2);
-        titleView.setEllipsize(TextUtils.TruncateAt.END);
-        texts.addView(titleView, matchWrap());
-        TextView subtitleView = text(subtitle, 12.5f, p.text3, regular);
-        subtitleView.setLineSpacing(dp(2), 1f);
-        texts.addView(subtitleView, topMargin(matchWrap(), dp(3)));
-        LinearLayout.LayoutParams textParams = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        textParams.setMarginStart(dp(12));
-        item.addView(texts, textParams);
+        item.addView(titleView, matchWrap());
+        if (!subtitle.isEmpty()) item.addView(rowDescription(subtitle), topMargin(matchWrap(), dp(4)));
         return item;
+    }
+
+    /**
+     * What a search compares, letter by letter as long as the text itself. A Turkish capital dotted I has a
+     * second character in lower case, which nobody types.
+     */
+    static String searchable(String text) {
+        return text.toLowerCase(Locale.ROOT).replace("\u0307", "").replace('\u0131', 'i');
     }
 
     CharSequence highlight(String value, String query) {
         SpannableString text = new SpannableString(value);
         if (query == null || query.isEmpty()) return text;
-        String lower = value.toLowerCase(Locale.ROOT);
-        int start = lower.indexOf(query.toLowerCase(Locale.ROOT));
+        int start = searchable(value).indexOf(searchable(query));
         if (start >= 0) {
             int end = Math.min(value.length(), start + query.length());
+            // Whole written letters: a vowel sign or an accent on its own would stand on a dotted circle.
+            BreakIterator letters = BreakIterator.getCharacterInstance(locale);
+            letters.setText(value);
+            if (!letters.isBoundary(end)) end = letters.following(end);
+            if (!letters.isBoundary(start)) start = letters.preceding(start);
             text.setSpan(new ForegroundColorSpan(p.accentText), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-            text.setSpan(new FontSpan(semi), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            // Letters that join, as in Arabic and Hindi, would come apart where the weight changes.
+            if (!joins(value.codePointAt(start))) text.setSpan(new FontSpan(semi), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
         }
         return text;
     }
 
+    private static boolean joins(int letter) {
+        Character.UnicodeScript script = Character.UnicodeScript.of(letter);
+        return script == Character.UnicodeScript.ARABIC || script == Character.UnicodeScript.DEVANAGARI
+                || script == Character.UnicodeScript.BENGALI;
+    }
+
     // ------------------------------------------------------------------ layouts
+
+    /**
+     * Draws the surface under every visible row and clips the whole group to one rounded outline, so rows
+     * only need the small inner corner and the first and last ones need no special case.
+     */
+    static final class GroupLayout extends LinearLayout {
+        private final Paint surface = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final float rowRadius;
+
+        GroupLayout(Context context, int color, float radius, float rowRadius, int gap) {
+            super(context);
+            this.rowRadius = rowRadius;
+            surface.setColor(color);
+            setOrientation(VERTICAL);
+            GradientDrawable divider = new GradientDrawable();
+            divider.setColor(0x00000000);
+            divider.setSize(1, gap);
+            setDividerDrawable(divider);
+            setShowDividers(SHOW_DIVIDER_MIDDLE);
+            setOutlineProvider(new android.view.ViewOutlineProvider() {
+                @Override public void getOutline(View view, android.graphics.Outline outline) {
+                    outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(), radius);
+                }
+            });
+            setClipToOutline(true);
+        }
+
+        @Override protected void dispatchDraw(Canvas canvas) {
+            for (int index = 0; index < getChildCount(); index++) {
+                View row = getChildAt(index);
+                if (row.getVisibility() != VISIBLE) continue;
+                float shift = row.getTranslationY();
+                canvas.drawRoundRect(row.getLeft(), row.getTop() + shift, row.getRight(), row.getBottom() + shift,
+                        rowRadius, rowRadius, surface);
+            }
+            super.dispatchDraw(canvas);
+        }
+    }
+
+    /** Buttons side by side at equal widths; they stand on top of each other when a label would have to wrap. */
+    static final class ButtonRow extends ViewGroup {
+        private final int gap;
+        private int columns = 1;
+
+        ButtonRow(Context context, int gap) {
+            super(context);
+            this.gap = gap;
+        }
+
+        @Override protected void onMeasure(int widthSpec, int heightSpec) {
+            List<View> visible = visibleChildren(this);
+            int count = Math.max(1, visible.size());
+            int natural = 0;
+            for (View child : visible) {
+                child.measure(MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED),
+                        MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED));
+                natural = Math.max(natural, child.getMeasuredWidth());
+            }
+            int padding = getPaddingLeft() + getPaddingRight();
+            int width = MeasureSpec.getMode(widthSpec) == MeasureSpec.UNSPECIFIED
+                    ? natural * count + gap * (count - 1) + padding : MeasureSpec.getSize(widthSpec);
+            int available = Math.max(0, width - padding);
+            columns = natural <= (available - gap * (count - 1)) / count ? count : 1;
+            int total = measureRows(visible, columns, Math.max(0, (available - gap * (columns - 1)) / columns), gap);
+            setMeasuredDimension(width, resolveSize(total + getPaddingTop() + getPaddingBottom(), heightSpec));
+        }
+
+        @Override protected void onLayout(boolean changed, int left, int top, int right, int bottom) {
+            layoutRows(this, visibleChildren(this), columns, gap);
+        }
+    }
 
     /** Lays children out in lines, wrapping like text; mirrors for right-to-left languages. */
     static final class FlowLayout extends ViewGroup {
@@ -1368,7 +1596,8 @@ final class SettingsKit {
                     : MeasureSpec.getSize(widthSpec);
             int available = Math.max(0, width - getPaddingLeft() - getPaddingRight());
             columns = maxColumns;
-            while (columns > 1 && (available - gap * (columns - 1)) / columns < minColumnWidth) columns--;
+            // Only counts that leave no half-empty row: 4 becomes 2, and 6 becomes 3.
+            while (columns > 1 && ((available - gap * (columns - 1)) / columns < minColumnWidth || maxColumns % columns != 0)) columns--;
             int columnWidth = Math.max(0, (available - gap * (columns - 1)) / columns);
             int total = measureRows(visible, columns, columnWidth, gap);
             setMeasuredDimension(width, resolveSize(total + getPaddingTop() + getPaddingBottom(), heightSpec));
@@ -1382,21 +1611,70 @@ final class SettingsKit {
     /** Segmented options: one row when every label fits, otherwise two columns or a single column. */
     static final class SegmentedLayout extends ViewGroup {
         private final int gap;
+        private final Paint mark = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final RectF from = new RectF();
+        private final RectF shown = new RectF();
+        private final RectF to = new RectF();
+        private final float radius;
+        private final float inset;
         private int columns = 1;
+        private View selected;
+        private android.animation.ValueAnimator slide;
 
-        SegmentedLayout(Context context, int gap) {
+        SegmentedLayout(Context context, int gap, int markColor, float radius, float inset) {
             super(context);
             this.gap = gap;
+            this.radius = radius;
+            this.inset = inset;
+            mark.setColor(markColor);
+            setWillNotDraw(false);
+        }
+
+        /** Moves the mark to the chosen segment; it slides only while the control is on screen. */
+        void select(View item) {
+            if (item == selected) return;
+            boolean move = selected != null && SettingsMotion.enabled(this) && !isLayoutRequested();
+            selected = item;
+            if (slide != null) slide.cancel();
+            slide = null;
+            target(to);
+            if (!move) {
+                shown.set(to);
+                invalidate();
+                return;
+            }
+            from.set(shown);
+            slide = android.animation.ValueAnimator.ofFloat(0f, 1f);
+            slide.setDuration(SettingsMotion.EXPAND_MS);
+            slide.setInterpolator(SettingsMotion.EMPHASIZED);
+            slide.addUpdateListener(animation -> {
+                float t = (Float) animation.getAnimatedValue();
+                shown.set(from.left + (to.left - from.left) * t, from.top + (to.top - from.top) * t,
+                        from.right + (to.right - from.right) * t, from.bottom + (to.bottom - from.bottom) * t);
+                invalidate();
+            });
+            slide.start();
+        }
+
+        private void target(RectF bounds) {
+            if (selected == null) bounds.setEmpty();
+            else bounds.set(selected.getLeft() + inset, selected.getTop() + inset,
+                    selected.getRight() - inset, selected.getBottom() - inset);
+        }
+
+        @Override protected void onDraw(Canvas canvas) {
+            if (!shown.isEmpty()) canvas.drawRoundRect(shown, radius, radius, mark);
         }
 
         @Override protected void onMeasure(int widthSpec, int heightSpec) {
             List<View> visible = visibleChildren(this);
             int count = Math.max(1, visible.size());
-            boolean unspecified = MeasureSpec.getMode(widthSpec) == MeasureSpec.UNSPECIFIED;
             int widest = 0;
             for (View child : visible) widest = Math.max(widest, minimumWidth(child));
-            int width = unspecified
-                    ? widest * count + gap * (count - 1) + getPaddingLeft() + getPaddingRight()
+            int natural = widest * count + gap * (count - 1) + getPaddingLeft() + getPaddingRight();
+            // Beside a label the control is only as wide as its options need.
+            int width = MeasureSpec.getMode(widthSpec) == MeasureSpec.UNSPECIFIED ? natural
+                    : MeasureSpec.getMode(widthSpec) == MeasureSpec.AT_MOST ? Math.min(natural, MeasureSpec.getSize(widthSpec))
                     : MeasureSpec.getSize(widthSpec);
             int available = Math.max(0, width - getPaddingLeft() - getPaddingRight());
             columns = count;
@@ -1423,9 +1701,7 @@ final class SettingsKit {
                 for (String word : text.getText().toString().split("\\s+")) {
                     widest = Math.max(widest, (int) Math.ceil(text.getPaint().measureText(word)));
                 }
-                Drawable leading = text.getCompoundDrawablesRelative()[0];
-                int icon = leading == null ? 0 : leading.getIntrinsicWidth() + text.getCompoundDrawablePadding();
-                return widest + icon + text.getPaddingStart() + text.getPaddingEnd();
+                return Math.max(text.getMinimumWidth(), widest + text.getPaddingStart() + text.getPaddingEnd());
             }
             view.measure(MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED),
                     MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED));
@@ -1434,6 +1710,12 @@ final class SettingsKit {
 
         @Override protected void onLayout(boolean changed, int left, int top, int right, int bottom) {
             layoutRows(this, visibleChildren(this), columns, gap);
+            if (slide == null || !slide.isRunning()) {
+                target(to);
+                shown.set(to);
+            } else {
+                target(to);
+            }
         }
     }
 
@@ -1490,7 +1772,8 @@ final class SettingsKit {
 
     /**
      * The first child takes the remaining width; the others keep their natural size beside it. When the
-     * first child would get narrower than {@code minMain}, the others move below it, aligned to the end.
+     * first child would get narrower than {@code minMain}, or too narrow for one of its words, the others
+     * move below it, aligned to the end.
      */
     static final class AdaptiveRow extends ViewGroup {
         private final int minMain;
@@ -1521,7 +1804,7 @@ final class SettingsKit {
             }
             View main = getChildCount() > 0 ? getChildAt(0) : null;
             int mainAvailable = available - (trailingCount > 0 ? trailingWidth + gap : 0);
-            stacked = trailingCount > 0 && mainAvailable < minMain;
+            stacked = trailingCount > 0 && (mainAvailable < minMain || breaksWord(main, mainAvailable));
             int height;
             if (main == null || main.getVisibility() == GONE) {
                 height = trailingHeight;
@@ -1538,6 +1821,28 @@ final class SettingsKit {
                     + trailingWidth + gap + getPaddingLeft() + getPaddingRight()) : width;
             int measuredHeight = Math.max(getSuggestedMinimumHeight(), height + getPaddingTop() + getPaddingBottom());
             setMeasuredDimension(measuredWidth, resolveSize(measuredHeight, heightSpec));
+        }
+
+        /** Whether a text in this view has a word, or a part before a hyphen, that is wider than its line. */
+        private static boolean breaksWord(View view, int width) {
+            if (view instanceof ViewGroup) {
+                ViewGroup group = (ViewGroup) view;
+                for (int index = 0; index < group.getChildCount(); index++) {
+                    if (breaksWord(group.getChildAt(index), width)) return true;
+                }
+                return false;
+            }
+            if (!(view instanceof TextView) || view.getVisibility() == GONE) return false;
+            TextView text = (TextView) view;
+            String value = text.getText().toString();
+            if (text.getPaint().measureText(value) <= width) return false;
+            java.text.BreakIterator breaks = java.text.BreakIterator.getLineInstance(text.getTextLocale());
+            breaks.setText(value);
+            int start = breaks.first();
+            for (int end = breaks.next(); end != java.text.BreakIterator.DONE; start = end, end = breaks.next()) {
+                if (text.getPaint().measureText(value.substring(start, end).trim()) > width) return true;
+            }
+            return false;
         }
 
         @Override protected void onLayout(boolean changed, int left, int top, int right, int bottom) {
@@ -1590,54 +1895,6 @@ final class SettingsKit {
     }
 
     // ------------------------------------------------------------------ drawables
-
-    /** The radio mark of a card: an empty ring, or a filled circle with a check. */
-    static final class CheckMark extends Drawable {
-        private final boolean on;
-        private final SettingsPalette palette;
-        private final int size;
-        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final Path check = SvgIcon.parsed("m6.5 12.5 3.6 3.6 7.4-8.2");
-
-        CheckMark(boolean on, SettingsPalette palette, int size) {
-            this.on = on;
-            this.palette = palette;
-            this.size = size;
-        }
-
-        @Override public void draw(Canvas canvas) {
-            Rect bounds = getBounds();
-            float radius = Math.min(bounds.width(), bounds.height()) / 2f;
-            float stroke = Math.max(1f, radius / 9f);
-            paint.setStyle(Paint.Style.FILL);
-            if (on) {
-                paint.setColor(palette.accent);
-                canvas.drawCircle(bounds.exactCenterX(), bounds.exactCenterY(), radius, paint);
-                int saved = canvas.save();
-                float scale = radius * 2f / 24f;
-                canvas.translate(bounds.exactCenterX() - radius, bounds.exactCenterY() - radius);
-                canvas.scale(scale, scale);
-                paint.setStyle(Paint.Style.STROKE);
-                paint.setStrokeWidth(2.6f);
-                paint.setStrokeCap(Paint.Cap.ROUND);
-                paint.setStrokeJoin(Paint.Join.ROUND);
-                paint.setColor(palette.accentInk);
-                canvas.drawPath(check, paint);
-                canvas.restoreToCount(saved);
-            } else {
-                paint.setStyle(Paint.Style.STROKE);
-                paint.setStrokeWidth(stroke);
-                paint.setColor(palette.line3);
-                canvas.drawCircle(bounds.exactCenterX(), bounds.exactCenterY(), radius - stroke / 2f, paint);
-            }
-        }
-
-        @Override public int getIntrinsicWidth() { return size; }
-        @Override public int getIntrinsicHeight() { return size; }
-        @Override public void setAlpha(int alpha) { paint.setAlpha(alpha); }
-        @Override public void setColorFilter(ColorFilter filter) { paint.setColorFilter(filter); }
-        @Override public int getOpacity() { return PixelFormat.TRANSLUCENT; }
-    }
 
     /** A stroked 24×24 icon from SVG path data, the same data the settings lab draws. */
     static final class SvgIcon extends Drawable {
@@ -2004,7 +2261,7 @@ final class SettingsKit {
         ICONS.put("landscape", "M3.5 7h17v10h-17z");
         ICONS.put("portrait", "M8 3.5h8v17H8z");
         ICONS.put("square", "M5.5 5.5h13v13h-13z");
-        ICONS.put("grip", "M9 6.5h.01M15 6.5h.01M9 12h.01M15 12h.01M9 17.5h.01M15 17.5h.01");
+        ICONS.put("grip", "M5 9.5h14M5 14.5h14");
         ICONS.put("karaoke", "M12 14a4 4 0 0 0 4-4V5a4 4 0 1 0-8 0v5a4 4 0 0 0 4 4Zm-7-4a7 7 0 0 0 14 0M12 17v4M9 21h6");
         ICONS.put("synced", "M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20Zm0-15v5l3 2");
         ICONS.put("plain", "M5 6h14M5 12h14M5 18h9");
@@ -2012,12 +2269,13 @@ final class SettingsKit {
         ICONS.put("pronunciation", "M11 5 6 9H3v6h3l5 4V5ZM15.5 8.5a5 5 0 0 1 0 7M18.5 5.5a9 9 0 0 1 0 13");
         ICONS.put("menu.general", "M4 7h10M18 7h2M4 17h2M10 17h10M14 4v6M6 14v6");
         ICONS.put("menu.current_track", "M9 18V5.5l11-2V16M6.5 20.5a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5ZM17.5 18.5a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5Z");
-        ICONS.put("menu.providers", "M9 18V5.5l11-2V16M6.5 20.5a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5ZM17.5 18.5a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5Z");
-        ICONS.put("menu.ai", "M12 3l1.2 3.8L17 8l-3.8 1.2L12 13l-1.2-3.8L7 8l3.8-1.2L12 3ZM5 14l.8 2.2L8 17l-2.2.8L5 20l-.8-2.2L2 17l2.2-.8L5 14Zm13-1 1 3 3 1-3 1-1 3-1-3-3-1 3-1 1-3Z");
+        ICONS.put("menu.providers", "M4 6h12M4 11h8M4 16h5M14.7 19.8a2.3 2.3 0 1 0 0-4.6 2.3 2.3 0 0 0 0 4.6ZM17 17.5V9.5c.6 1.8 2 2.6 3.5 2.8");
+        ICONS.put("menu.ai", "M4 5h8M8 3v2M6 5c0 4 2 7 6 9M11 5c-.4 3.4-2.2 6.2-5.5 8M14 21l3.5-9L21 21M15.5 18h4");
         ICONS.put("menu.appearance", "M12 3a9 9 0 0 0 0 18h1.4a2.1 2.1 0 0 0 0-4.2h-1a1.7 1.7 0 0 1 0-3.4H15a6 6 0 0 0 0-12h-3ZM7.5 9h.01M9.5 6h.01M15 6.5h.01M17 10h.01");
-        ICONS.put("menu.lyrics", "M5 7h8M5 12h6M5 17h8M16 8l4 4-4 4V8Z");
-        ICONS.put("menu.player", "M8 3H3v5M16 3h5v5M8 21H3v-5M16 21h5v-5");
-        ICONS.put("menu.system", "M4 7h6M14 7h6M4 17h10M18 17h2M10 4v6M14 14v6");
+        ICONS.put("menu.lyrics", "M12 14a4 4 0 0 0 4-4V6a4 4 0 1 0-8 0v4a4 4 0 0 0 4 4Zm-7-4a7 7 0 0 0 14 0M12 17v4M9 21h6");
+        ICONS.put("menu.player", "M5.5 4h13A1.5 1.5 0 0 1 20 5.5v13a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 4 18.5v-13A1.5 1.5 0 0 1 5.5 4ZM10 8.7v6.6l5.2-3.3-5.2-3.3Z");
+        ICONS.put("menu.vinyl", "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18Zm0 6.6a2.4 2.4 0 1 0 0 4.8 2.4 2.4 0 0 0 0-4.8ZM6.6 12A5.4 5.4 0 0 1 12 6.6");
+        ICONS.put("menu.system", "M12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6ZM12 2.8l8 4.6v9.2l-8 4.6-8-4.6V7.4l8-4.6Z");
         ICONS.put("arm.s", "M18 4c1.5 4 .5 8-3 11l-4 4");
         ICONS.put("arm.straight", "M18 4 9 18");
         ICONS.put("arm.j", "M18 4v9c0 3-2 5-5 6");

@@ -1,6 +1,5 @@
 package kr.ivlis.ivlyricsandroid;
 
-import android.app.AlertDialog;
 import android.app.Instrumentation;
 import android.accessibilityservice.AccessibilityServiceInfo;
 import android.content.Intent;
@@ -82,9 +81,8 @@ public final class FirstUseUiRegressionTest {
         } finally {
             try {
                 if (originalAnimatorScale != null) {
-                    shellOutput("null".equals(originalAnimatorScale) ? "settings delete global animator_duration_scale"
-                            : "settings put global animator_duration_scale " + originalAnimatorScale);
-                    awaitSystemAnimatorScale("null".equals(originalAnimatorScale) || Float.parseFloat(originalAnimatorScale) > 0f);
+                    shellOutput("settings put global animator_duration_scale " + originalAnimatorScale);
+                    awaitSystemAnimatorScale(Float.parseFloat(originalAnimatorScale) > 0f);
                 }
             } catch (Exception error) { throw new AssertionError("Restore system animator scale", error); }
             finally {
@@ -126,17 +124,17 @@ public final class FirstUseUiRegressionTest {
         onMain(() -> assertEquals(preferences, activity.getSharedPreferences(AiLyricsSettings.PREFS_NAME, 0).getAll()));
         capture("en-welcome-picker-dismissed-light");
         tap(activity.view("onboardingUiLanguageSelectButton"));
-        // Find the actual native popup row, then use the same input-ownership checked pointer
+        // Find the actual row of the sheet, then use the same input-ownership checked pointer
         // injection as the rest of this suite. No performClick/accessibility click shortcut.
-        final TextView[] korean = new TextView[1];
+        final View[] korean = new View[1];
         onMain(() -> {
             for (View window : android.view.inspector.WindowInspector.getGlobalWindowViews()) {
-                for (TextView text : find(window, TextView.class)) {
-                    if (text.getText().toString().startsWith("한국어 ·")) korean[0] = text;
+                for (View row : find(window, View.class)) {
+                    if ("ko".equals(row.getTag()) && row.isClickable()) korean[0] = row;
                 }
             }
         });
-        assertNotNull("Korean popup choice", korean[0]);
+        assertNotNull("Korean choice of the sheet", korean[0]);
         tap(korean[0]);
         language = "ko";
         onMain(() -> {
@@ -207,7 +205,7 @@ public final class FirstUseUiRegressionTest {
         onMain(() -> { settings().setBackgroundReduceMotion(false); activity.call("updateOnboardingGreetingActivity"); });
         assertGreetingScheduled(true);
 
-        String animatorScale = shellOutput("settings get global animator_duration_scale").trim();
+        String animatorScale = UiDriver.animatorScale(instrumentation);
         AccessibilityServiceInfo service = instrumentation.getUiAutomation().getServiceInfo();
         int feedback = service.feedbackType;
         int flags = service.flags;
@@ -229,8 +227,7 @@ public final class FirstUseUiRegressionTest {
             service.feedbackType = feedback;
             service.flags = flags;
             instrumentation.getUiAutomation().setServiceInfo(service);
-            shellOutput("null".equals(animatorScale) ? "settings delete global animator_duration_scale"
-                    : "settings put global animator_duration_scale " + animatorScale);
+            shellOutput("settings put global animator_duration_scale " + animatorScale);
         }
         tap(activity.view("onboardingNextButton"));
         assertGreetingScheduled(false);
@@ -312,6 +309,17 @@ public final class FirstUseUiRegressionTest {
             SystemClock.sleep(60);
         }
         fail("Greeting did not rotate to " + (korean ? "Korean" : "English"));
+    }
+
+    private void awaitCondition(String what, java.util.function.BooleanSupplier condition) {
+        long deadline = SystemClock.uptimeMillis() + 6500;
+        while (SystemClock.uptimeMillis() < deadline) {
+            final boolean[] matched = {false};
+            onMain(() -> matched[0] = condition.getAsBoolean());
+            if (matched[0]) return;
+            SystemClock.sleep(60);
+        }
+        fail("Still waiting: " + what);
     }
 
     private String shellOutput(String command) throws Exception {
@@ -401,6 +409,23 @@ public final class FirstUseUiRegressionTest {
         capture("en-onboarding-3-restored-light");
     }
 
+    /** Without Spotify one still searches for songs, and the settings belong to that too. */
+    @Test public void settingsOpenWithoutSpotify() throws Exception {
+        launch("ko", 1f, true, false, "dark");
+        onMain(() -> step(2));
+        onMain(() -> activity.call("continueWithoutSpotify"));
+        awaitCondition("the search for songs opens", () -> activity.value("lyricsSearchDialog") != null);
+        onMain(() -> ((SettingsSheet) activity.value("lyricsSearchDialog")).dismiss());
+        onMain(() -> activity.call("showSettingsPanel", new Class<?>[]{boolean.class}, true));
+        awaitCondition("settings open", () -> activity.view("settingsPanel") != null && activity.view("settingsPanel").isShown());
+        onMain(() -> {
+            settings().setUiLang("en");
+            activity.call("applyUiLanguageChange");
+        });
+        awaitCondition("and stay open in another language", () -> activity.view("settingsPanel") != null && activity.view("settingsPanel").isShown());
+        onMain(() -> assertFalse("first use does not come back", activity.view("spotifySetupPanel").isShown()));
+    }
+
     @Test public void germanNarrowLargeTextAndGuide() throws Exception {
         launch("de", 2f, true, false, "light");
         capture("de-onboarding-1-font2-light");
@@ -408,18 +433,32 @@ public final class FirstUseUiRegressionTest {
         tap(activity.view("onboardingNextButton"));
         capture("de-onboarding-2-font2-light");
         onMain(() -> step(2));
-        Button help = button(activity.view("spotifySetupPanel"), ui("onboarding.spotify_help"));
-        tap(help);
-        onMain(() -> assertEquals(true, activity.value("onboardingSpotifyHelpExpanded")));
-        assertControls(activity.view("spotifySetupPanel"));
-        tap(button(activity.view("spotifySetupPanel"), ui("button.next")));
+        onMain(() -> ((EditText) activity.view("spotifySetupClientIdInput")).setText("fixture-client"));
+        tap(button(activity.view("spotifySetupPanel"), ui("onboarding.spotify_help")));
+        SettingsSheet guide = (SettingsSheet) activity.value("spotifyGuideSheet");
+        assertNotNull("the guide is a sheet over the form", guide);
+        View root = guide.getWindow().getDecorView();
+        assertControls(root);
         onMain(() -> {
-            assertEquals(1, activity.value("spotifyInstructionStep"));
-            step(1); step(2);
-            assertEquals(true, activity.value("onboardingSpotifyHelpExpanded"));
-            assertEquals(1, activity.value("spotifyInstructionStep"));
+            for (int step = 0; step < 6; step++) {
+                String title = ui("spotify.step" + step + ".title");
+                assertTrue("step " + (step + 1), find(root, TextView.class).stream().anyMatch(text -> title.contentEquals(text.getText())));
+            }
         });
+        List<Button> copies = buttons(root);
+        copies.removeIf(button -> button.getContentDescription() == null || !button.getContentDescription().toString().startsWith(ui("button.copy")));
+        assertEquals("every value of the guide can be copied", 4, copies.size());
+        // The last one is under the edge of the window at this size: the sheet has to scroll to it.
+        reveal(copies.get(3));
         capture("de-onboarding-3-guide-font2-light");
+        instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK);
+        awaitFocusedWindow();
+        onMain(() -> {
+            assertNull("Back closes only the guide", activity.value("spotifyGuideSheet"));
+            assertEquals(2, activity.value("onboardingStep"));
+            assertEquals("fixture-client", ((EditText) activity.view("spotifySetupClientIdInput")).getText().toString());
+            ((EditText) activity.view("spotifySetupClientIdInput")).setText("");
+        });
         tap(activity.view("onboardingNextButton"));
         capture("de-onboarding-3-action-font2-light");
     }
@@ -568,7 +607,8 @@ public final class FirstUseUiRegressionTest {
         assertFalse(switches(root).get(1).isChecked());
         tap(switches(root).get(1));
         capture("ko-language-reopened-current-dark");
-        tap(find(root, ImageButton.class).get(0));
+        View close = root.findViewWithTag("sheet.close");
+        tap(close);
         assertRule("ja", true, false); // Closing discards uncommitted edits.
         onMain(() -> assertEquals(5, activity.supplementRequests));
     }
@@ -608,7 +648,7 @@ public final class FirstUseUiRegressionTest {
         capture("ar-language-font1.8-light-action");
         tap(switches(root).get(0));
         assertHint(false);
-        onMain(() -> ((AlertDialog) activity.value("firstLanguagePromptDialog")).cancel());
+        onMain(() -> ((SettingsSheet) activity.value("firstLanguagePromptDialog")).cancel());
         onMain(() -> assertEquals(1, activity.supplementRequests));
     }
 
@@ -623,7 +663,7 @@ public final class FirstUseUiRegressionTest {
             // The CI emulator deliberately disables animations. Motion scenarios establish
             // their own OS precondition and restore it even when a native assertion fails.
             try {
-                originalAnimatorScale = shellOutput("settings get global animator_duration_scale").trim();
+                originalAnimatorScale = UiDriver.animatorScale(instrumentation);
                 shellOutput("settings put global animator_duration_scale 1");
                 awaitSystemAnimatorScale(true);
             } catch (Exception error) { throw new AssertionError("Enable system motion for greeting scenario", error); }
@@ -669,9 +709,9 @@ public final class FirstUseUiRegressionTest {
         });
     }
     private View promptRoot() {
-        AlertDialog dialog = (AlertDialog) activity.value("firstLanguagePromptDialog");
-        assertNotNull(dialog);
-        return dialog.getWindow().getDecorView();
+        SettingsSheet sheet = (SettingsSheet) activity.value("firstLanguagePromptDialog");
+        assertNotNull(sheet);
+        return sheet.getWindow().getDecorView();
     }
     private void assertHint(boolean visible) {
         onMain(() -> assertEquals(visible ? View.VISIBLE : View.GONE,
@@ -980,8 +1020,9 @@ public final class FirstUseUiRegressionTest {
     }
 
     private void capture(String name) throws Exception {
-        AlertDialog dialog = (AlertDialog) activity.value("firstLanguagePromptDialog");
-        awaitLayout(dialog == null ? activity.getWindow().getDecorView() : dialog.getWindow().getDecorView());
+        SettingsSheet sheet = (SettingsSheet) activity.value("firstLanguagePromptDialog");
+        if (sheet == null) sheet = (SettingsSheet) activity.value("spotifyGuideSheet");
+        awaitLayout(sheet == null ? activity.getWindow().getDecorView() : sheet.getWindow().getDecorView());
         instrumentation.waitForIdleSync();
         SystemClock.sleep(300);
         saveNativeScreenshot(name);

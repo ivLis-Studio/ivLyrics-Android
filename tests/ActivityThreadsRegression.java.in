@@ -46,7 +46,7 @@ public final class ActivityThreadsRegression {
     private String pollinationsAuthVerificationUrl = "", pollinationsAuthUserCode = "";
     private void applyAiSettingsFromUi(boolean notify) { }
     private void setPollinationsAuthStatus(String message) { }
-    private void updatePollinationsAuthUi(Object snapshot) { }
+    private void updatePollinationsAuthUi() { }
     private void openPollinationsLoginPage() { }
     private void finishPollinationsLogin(String token) { if (token.equals("token")) loggedIn.countDown(); }
     private void failPollinationsLogin(Exception error) { throw new AssertionError(error); }

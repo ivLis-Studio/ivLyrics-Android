@@ -1,8 +1,9 @@
 package kr.ivlis.ivlyricsandroid;
 
 /**
- * Colour tokens of the redesigned settings screen (ivLyrics settings lab): neutral surfaces and
- * one blue that is only used for state. Both themes are chosen manually; there is no automatic mode.
+ * Colour tokens of the settings screen: borderless neutral surfaces, told apart by lightness alone, and
+ * one blue that only marks state and current values. Both themes are chosen manually; there is no
+ * automatic mode.
  */
 final class SettingsPalette {
     static final String THEME_DARK = "dark";
@@ -44,23 +45,23 @@ final class SettingsPalette {
     final int layerTranslation;
 
     static final SettingsPalette DARK = new SettingsPalette(true,
-            0xFF0B0B0C, 0xFF141416, 0xFF19191C, 0xFF212125, 0xFF2C2C31, 0xFF2A2A2F,
-            0x11FFFFFF, 0x1AFFFFFF, 0x2BFFFFFF,
-            0xFFEDEDEF, 0xFFA9A9B1, 0xFF8B8B94, 0xFF58585F,
-            0xFF2563EB, 0xFF7AADFF, 0x243B82F6, 0x8C3B82F6, 0xFFFFFFFF,
-            0xFFEDEDEF, 0xFF0B0B0C,
-            0xFF3FB950, 0x1F3FB950, 0xFFD6A33A, 0x1FD6A33A, 0xFFF2554E, 0x1FF2554E,
-            0xFF7AADFF, 0x1A3B82F6, 0xFF3C3C43, 0x24FFFFFF,
+            0xFF0E0E10, 0xFF1B1B1F, 0xFF28282D, 0xFF323238, 0xFF44444B, 0xFF4A4A52,
+            0x14FFFFFF, 0x1FFFFFFF, 0x33FFFFFF,
+            0xFFF2F2F4, 0xFFBCBCC4, 0xFF97979F, 0xFF6A6A72,
+            0xFF3B82F6, 0xFF86B4FF, 0x2E3B82F6, 0x993B82F6, 0xFFFFFFFF,
+            0xFFF2F2F4, 0xFF0E0E10,
+            0xFF4CC38A, 0x1F4CC38A, 0xFFE0AE4A, 0x1FE0AE4A, 0xFFFF6B63, 0x1FFF6B63,
+            0xFF86B4FF, 0x1F3B82F6, 0xFF3E3E45, 0x1FFFFFFF,
             0xFFD4D4D8, 0xFFE9A23B, 0xFF3FBF8A);
 
     static final SettingsPalette LIGHT = new SettingsPalette(false,
-            0xFFF6F6F7, 0xFFFFFFFF, 0xFFF6F6F7, 0xFFEEEEF0, 0xFFE1E1E5, 0xFFFFFFFF,
-            0x12000000, 0x1C000000, 0x2E000000,
-            0xFF18181B, 0xFF52525B, 0xFF64646D, 0xFFA1A1AA,
-            0xFF2563EB, 0xFF1D4ED8, 0x142563EB, 0x732563EB, 0xFFFFFFFF,
-            0xFF18181B, 0xFFFFFFFF,
+            0xFFF2F3F5, 0xFFFFFFFF, 0xFFF0F1F4, 0xFFE6E7EB, 0xFFD5D7DD, 0xFFFFFFFF,
+            0x14000000, 0x1F000000, 0x33000000,
+            0xFF17181B, 0xFF4B4D54, 0xFF65686F, 0xFF9A9DA5,
+            0xFF1F6FEB, 0xFF1A5FD0, 0x1A1F6FEB, 0x801F6FEB, 0xFFFFFFFF,
+            0xFF17181B, 0xFFFFFFFF,
             0xFF1A7F37, 0x171A7F37, 0xFF9A6700, 0x1A9A6700, 0xFFCF222E, 0x14CF222E,
-            0xFF1D4ED8, 0x122563EB, 0xFFD4D4D9, 0x1A000000,
+            0xFF1A5FD0, 0x141F6FEB, 0xFFCDD0D6, 0x14000000,
             0xFF3F3F46, 0xFFC27612, 0xFF15845A);
 
     private SettingsPalette(

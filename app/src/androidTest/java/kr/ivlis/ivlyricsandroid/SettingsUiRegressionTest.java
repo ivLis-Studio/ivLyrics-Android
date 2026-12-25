@@ -58,12 +58,12 @@ public final class SettingsUiRegressionTest {
         instrumentation.getUiAutomation().setRotation(android.app.UiAutomation.ROTATION_UNFREEZE);
     }
 
-    @Test public void koreanSmallPortrait() throws Exception { scenario("ko", 1f, 320, 640, false); }
-    @Test public void koreanLandscapeLargeText() throws Exception { scenario("ko", 1.6f, 568, 320, true); }
-    @Test public void englishNarrowLargeText() throws Exception { scenario("en", 1.8f, 280, 600, false); }
-    @Test public void englishNarrowLandscapeLargeText() throws Exception { scenario("en", 1.8f, 280, 320, true); }
-    @Test public void germanLandscapeLargeText() throws Exception { scenario("de", 2f, 568, 320, true); }
-    @Test public void arabicRtlLargeText() throws Exception { scenario("ar", 1.6f, 320, 640, false); }
+    @Test public void koreanSmallPortrait() throws Exception { scenario("ko", 1f, 320, 640, false, false); }
+    @Test public void koreanLandscapeLargeText() throws Exception { scenario("ko", 1.6f, 568, 320, true, true); }
+    @Test public void englishNarrowLargeText() throws Exception { scenario("en", 1.8f, 280, 600, false, false); }
+    @Test public void englishNarrowLandscapeLargeText() throws Exception { scenario("en", 1.8f, 280, 320, true, true); }
+    @Test public void germanLandscapeLargeText() throws Exception { scenario("de", 2f, 568, 320, true, false); }
+    @Test public void arabicRtlLargeText() throws Exception { scenario("ar", 1.6f, 320, 640, false, false); }
 
     @Test public void standaloneLyricsSettings() { lyricsSettingsScenario(false, false, 1f); }
     @Test public void standaloneLyricsSettingsLargeText() { lyricsSettingsScenario(false, false, 2f); }
@@ -170,8 +170,9 @@ public final class SettingsUiRegressionTest {
         assertEquals(fontScale, activity.getResources().getConfiguration().fontScale, 0.01f);
     }
 
-    private void scenario(String language, float fontScale, int width, int height, boolean landscape) throws Exception {
-        launch(language, fontScale, landscape);
+    /** @param embedded the settings as they are inside Spotify, without the menus of the app's own player */
+    private void scenario(String language, float fontScale, int width, int height, boolean landscape, boolean embedded) throws Exception {
+        launch(language, fontScale, landscape, embedded);
         final String prefix = language + "-" + width + "x" + height + "-font" + fontScale;
         capturePrefix = prefix;
         screenshot(prefix + "-window-initial");
@@ -180,41 +181,40 @@ public final class SettingsUiRegressionTest {
             assertFalse(((AiLyricsSettings) activity.value("aiLyricsSettings")).snapshot().hasApiKey());
             assertFalse(activity.usesLivePlayback());
         });
-        // "home" is the menu list with the search field; the others are the seven settings menus.
-        for (String tab : new String[]{"home", "general", "ai", "appearance", "lyrics", "player", "providers", "system"}) {
+        // "home" is the menu list with the search field; the others are the settings menus.
+        for (String tab : new String[]{"home", "general", "ai", "appearance", "lyrics", "player", "providers", "system", "vinyl"}) {
+            if (embedded && "vinyl".equals(tab)) continue;
             onMain(() -> activity.settings(tab));
             screenshot(prefix + "-window-settings-" + tab);
             onMain(() -> {
                 View panel = activity.view("settingsPanel");
                 int oldWidth = panel.getWidth(), oldHeight = panel.getHeight();
-                render(panel, width, height);
+                renderSettings(width, height);
                 save(panel, prefix + "-settings-" + tab);
                 assertControls(panel);
-                if ("home".equals(tab)) assertBrandHeading(language);
-                assertMinimum(activity.view("settingsSearchInput"), "settings search");
-                assertChevron((TextView) activity.view("uiLanguageSelectButton"));
-                assertChevron((TextView) activity.view("outputLanguageSelectButton"));
+                assertEquals("the page that was asked for", tab, activity.value("settingsRoute"));
+                if ("home".equals(tab)) {
+                    assertBrandHeading(language);
+                    assertMinimum(activity.view("settingsSearchInput"), "settings search");
+                    assertEquals("LP mode belongs to the app's own player", !embedded,
+                            activity.view("settingsHomeMenus").findViewWithTag("menu:vinyl") != null);
+                }
                 if ("general".equals(tab)) {
-                    // Pronunciation notation is now a set of radio cards instead of a drop-down.
-                    for (View card : ((SettingsKit.Choice) activity.value("pronunciationNotationChoice")).items) {
-                        assertMinimum(card, "pronunciation notation card");
-                    }
+                    assertValueRow((SettingsKit.ValueRow) activity.view("uiLanguageSelectButton"));
+                    assertValueRow((SettingsKit.ValueRow) activity.view("outputLanguageSelectButton"));
+                    assertValueRow((SettingsKit.ValueRow) activity.view("pronunciationNotationRow"));
                 }
                 ScrollView scroll = (ScrollView) activity.value("settingsScrollView");
                 assertTrue("landscape body remains scrollable", scroll.getHeight() >= dp(80));
                 if ("ai".equals(tab)) {
-                    View providers = activity.view("providerButtonsContainer");
-                    assertTrue("AI provider rank badges checked", assertCenteredProviderBadges(providers, dp(24)) > 0);
-                    assertTrue("AI connection initials checked", assertCenteredProviderBadges(
-                            activity.view("aiConnectionsContainer"), dp(34)) > 0);
+                    View providers = assertProviderRows("aiProviderList");
                     int[] child = new int[2], parent = new int[2];
                     providers.getLocationInWindow(child); scroll.getChildAt(0).getLocationInWindow(parent);
                     scroll.scrollTo(0, Math.max(0, child[1] - parent[1]));
                     save(panel, prefix + "-settings-ai-providers");
                 }
                 if ("providers".equals(tab)) {
-                    assertTrue("lyrics provider rank badges checked", assertCenteredProviderBadges(
-                            activity.view("lyricsProviderSettingsContainer"), dp(24)) > 0);
+                    assertProviderRows("lyricsProviderList");
                 }
                 restore(panel, oldWidth, oldHeight);
             });
@@ -234,7 +234,7 @@ public final class SettingsUiRegressionTest {
                 LinearLayout tabs = (LinearLayout) activity.value("lyricsPopupTabButtonsContainer");
                 for (int index = 0; index < tabs.getChildCount(); index++) assertMinimum(tabs.getChildAt(index), "popup tab");
                 if ("language".equals(tab)) {
-                    assertChevron((TextView) activity.view("sourceLanguageSelectButton"));
+                    assertValueRow((SettingsKit.ValueRow) activity.view("sourceLanguageSelectButton"));
                     assertMinimum(activity.view("lyricsRegenerateButton"), "regenerate translation/pronunciation");
                     assertTrue(activity.view("lyricsRegenerateButton").isEnabled());
                     activity.call("setLyricsSupplementLoading", new Class<?>[]{boolean.class, boolean.class}, true, true);
@@ -258,7 +258,7 @@ public final class SettingsUiRegressionTest {
             search.setText(AppI18n.t(language, "setting.metadata_translation"));
             View panel = activity.view("settingsPanel");
             int oldWidth = panel.getWidth(), oldHeight = panel.getHeight();
-            render(activity.view("settingsPanel"), width, height);
+            renderSettings(width, height);
             save(activity.view("settingsPanel"), prefix + "-settings-search-results");
             ViewGroup results = (ViewGroup) activity.view("settingsSearchResults");
             assertTrue("search finds real settings", results.getChildCount() > 0);
@@ -546,6 +546,14 @@ public final class SettingsUiRegressionTest {
         return owner;
     }
 
+    /** The panel keeps clear of a cutout beside the real window, which comes on top of the width to look at. */
+    private void renderSettings(int width, int height) {
+        View panel = activity.view("settingsPanel");
+        android.graphics.Insets beside = panel.getRootWindowInsets().getInsets(
+                WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
+        render(panel, width + Math.round((beside.left + beside.right) / panel.getResources().getDisplayMetrics().density), height);
+    }
+
     private void render(View root, int width, int height) {
         root.measure(View.MeasureSpec.makeMeasureSpec(dp(width), View.MeasureSpec.EXACTLY),
                 View.MeasureSpec.makeMeasureSpec(dp(height), View.MeasureSpec.EXACTLY));
@@ -578,21 +586,29 @@ public final class SettingsUiRegressionTest {
 
     private void assertControls(View root) {
         if (root.getVisibility() != View.VISIBLE) return;
-        if (root instanceof Button || root instanceof EditText || root instanceof android.widget.CompoundButton) {
-            assertMinimum(root, root.getClass().getSimpleName() + " " + ((TextView) root).getText());
-            TextView text = (TextView) root;
-            Layout layout = text.getLayout();
-            assertNotNull("text laid out", layout);
-            if (!(root instanceof EditText)) {
-                for (int line = 0; line < layout.getLineCount(); line++) assertEquals("no clipped ellipsis: " + text.getText(), 0, layout.getEllipsisCount(line));
-                assertTrue("text height fits: " + text.getText(), layout.getHeight()
-                        <= root.getHeight() - text.getCompoundPaddingTop() - text.getCompoundPaddingBottom() + dp(1));
-            }
-            if (root instanceof Switch) assertThumb((Switch) root);
+        if (root instanceof Button || root instanceof EditText || root instanceof android.widget.CompoundButton
+                || root instanceof android.widget.ImageButton || root.isClickable()) {
+            assertMinimum(root, root.getClass().getSimpleName() + " " + root.getContentDescription()
+                    + " " + (root instanceof TextView ? ((TextView) root).getText() : ""));
         }
+        if (root instanceof TextView && !(root instanceof EditText)) assertWhole((TextView) root);
+        if (root instanceof Switch) assertThumb((Switch) root);
         if (root instanceof ViewGroup) {
             ViewGroup group = (ViewGroup) root;
             for (int index = 0; index < group.getChildCount(); index++) assertControls(group.getChildAt(index));
+        }
+    }
+
+    /** Only the title in the bar and the summaries on the start page are kept to one line on purpose. */
+    private void assertWhole(TextView text) {
+        Layout layout = text.getLayout();
+        assertNotNull("text laid out: " + text.getText(), layout);
+        assertTrue("text height fits: " + text.getText(), layout.getHeight()
+                <= text.getHeight() - text.getCompoundPaddingTop() - text.getCompoundPaddingBottom() + dp(1));
+        if (text == activity.view("settingsNavTitle") || text == activity.view("settingsHomeTrack")
+                || ((java.util.Map<?, ?>) activity.value("settingsHomeSummaries")).containsValue(text)) return;
+        for (int line = 0; line < layout.getLineCount(); line++) {
+            assertEquals("no clipped ellipsis: " + text.getText(), 0, layout.getEllipsisCount(line));
         }
     }
 
@@ -664,30 +680,26 @@ public final class SettingsUiRegressionTest {
         return ink;
     }
 
-    private int assertCenteredProviderBadges(View root, int size) {
-        int checked = 0;
-        ViewGroup.LayoutParams params = root.getLayoutParams();
-        if (root instanceof TextView && params != null && params.width == size && params.height == size) {
-            TextView badge = (TextView) root;
-            assertEquals("provider badge text alignment: " + badge.getText(),
-                    View.TEXT_ALIGNMENT_CENTER, badge.getTextAlignment());
-            Layout layout = badge.getLayout();
-            assertNotNull("provider badge has a native text layout", layout);
-            for (int line = 0; line < layout.getLineCount(); line++) {
-                float center = badge.getCompoundPaddingLeft()
-                        + (layout.getLineLeft(line) + layout.getLineRight(line)) / 2f;
-                assertEquals("provider badge drawn text is centered: " + badge.getText(),
-                        badge.getWidth() / 2f, center, 1.5f);
-            }
-            checked++;
-        }
-        if (root instanceof ViewGroup) {
-            ViewGroup group = (ViewGroup) root;
+    /** Rows of providers: a handle for the ones that can be moved, the page behind the name, and the switch. */
+    private View assertProviderRows(String list) {
+        SettingsProviderList providers = (SettingsProviderList) activity.value(list);
+        ViewGroup used = providers.used(), unused = (ViewGroup) providers.view.getChildAt(2);
+        assertTrue("providers in use can be moved", used.getChildCount() > 1);
+        for (ViewGroup group : new ViewGroup[]{used, unused}) {
             for (int index = 0; index < group.getChildCount(); index++) {
-                checked += assertCenteredProviderBadges(group.getChildAt(index), size);
+                ViewGroup row = (ViewGroup) group.getChildAt(index);
+                View handle = row.getChildAt(0), opener = row.getChildAt(1), toggle = row.getChildAt(2);
+                assertEquals("only providers in use have a handle", group == used ? View.VISIBLE : View.GONE, handle.getVisibility());
+                if (group == used) assertMinimum(handle, "drag handle");
+                assertTrue("the name opens the provider", opener.isClickable());
+                assertMinimum(opener, "provider " + row.getTag());
+                assertMinimum(toggle, "switch of " + row.getTag());
+                assertEquals("on and off stand apart", group == used, ((Switch) toggle).isChecked());
+                assertTrue("the whole row is as tall as its text", row.getHeight() >= opener.getHeight()
+                        && opener.getHeight() >= ((ViewGroup) opener).getChildAt(0).getHeight() + ((ViewGroup) opener).getChildAt(1).getHeight());
             }
         }
-        return checked;
+        return providers.view;
     }
 
     private void assertMinimum(View view, String name) {
@@ -695,11 +707,18 @@ public final class SettingsUiRegressionTest {
         assertTrue(name + " width " + view.getMeasuredWidth() + " < 48dp", view.getMeasuredWidth() >= dp(48));
     }
 
-    private void assertChevron(TextView dropdown) {
-        int count = 0;
-        for (Drawable drawable : dropdown.getCompoundDrawablesRelative()) if (drawable != null) count++;
-        assertEquals("one graphical dropdown chevron", 1, count);
-        assertFalse("no additional textual v: " + dropdown.getText(), dropdown.getText().toString().matches(".*\\s[v⌄⌃]\\s*$"));
+    /** A name over its current value; nothing at the end promises another page. */
+    private void assertValueRow(SettingsKit.ValueRow row) {
+        assertMinimum(row, "value row " + row.getText());
+        assertTrue("the current value is shown: " + row.getText(), row.value().length() > 0
+                && row.getText().toString().endsWith("\n" + row.value()));
+        Spanned label = (Spanned) row.getText();
+        android.text.style.ForegroundColorSpan[] colors = label.getSpans(label.length() - 1, label.length(),
+                android.text.style.ForegroundColorSpan.class);
+        assertEquals("the value has the colour of values", 1, colors.length);
+        assertTrue(colors[0].getForegroundColor() == SettingsPalette.DARK.accentText
+                || colors[0].getForegroundColor() == SettingsPalette.LIGHT.accentText);
+        for (Drawable drawable : row.getCompoundDrawablesRelative()) assertNull("no chevron", drawable);
     }
 
     private void assertThumb(Switch toggle) {
@@ -739,7 +758,7 @@ public final class SettingsUiRegressionTest {
 
     private void save(View view, String name) {
         Bitmap bitmap = Bitmap.createBitmap(view.getWidth(), view.getHeight(), Bitmap.Config.ARGB_8888);
-        bitmap.eraseColor(SettingsAppearance.BACKGROUND); view.draw(new Canvas(bitmap));
+        bitmap.eraseColor(SettingsPalette.DARK.bg); view.draw(new Canvas(bitmap));
         write(bitmap, name); bitmap.recycle();
     }
 

@@ -64,6 +64,7 @@ public final class AlbumArtLpRegression {
         String label;
         TextView(String label) { this.label = label; }
         void setPaddingRelative(int left, int top, int right, int bottom) {}
+        void setTextSize(float size) {}
     }
     static class Button extends TextView { Button(String label) { super(label); } }
     static class LinearLayout extends View {
@@ -171,10 +172,9 @@ public final class AlbumArtLpRegression {
         void dismissLyricsMetaTip() {}
         void dismissLyricsMetaMenuPopup() { menusDismissed++; }
         boolean isSettingsPanelVisible() { return settingsVisible; }
-        LinearLayout settingsMenuPage(LinearLayout content, String menuId) {
+        LinearLayout settingsMenuPage(String menuId) {
             settingsMenuSections.put(menuId, new ArrayList<>());
             page = new LinearLayout();
-            content.addView(page, matchWrap());
             return page;
         }
         LinearLayout settingsGroup(LinearLayout section) {
@@ -206,7 +206,7 @@ public final class AlbumArtLpRegression {
                 MenuPlayer player = new MenuPlayer();
                 player.embedded = embedded;
                 player.aiLyricsSettings.setAlbumArtOpenLp(enabled);
-                player.buildCurrentTrackSettingsMenu(new LinearLayout());
+                player.buildCurrentTrackSettingsMenu();
                 check(player.page.children.size() == 1 && player.panelAttachments == 1,
                         "the menu is its summary and the track panel, whose first row holds the modes");
                 check(player.settingsMenuSections.get("current_track").contains("vinyl.mode") != embedded,
@@ -242,7 +242,7 @@ public final class AlbumArtLpRegression {
                 MotionPreferences.enabled = animations;
                 MenuPlayer player = new MenuPlayer();
                 player.embedded = embedded;
-                player.buildCurrentTrackSettingsMenu(new LinearLayout());
+                player.buildCurrentTrackSettingsMenu();
                 List<String> sections = player.settingsMenuSections.get("current_track");
                 check(sections.contains("motion.mode") == animations,
                         "home menu advertises motion lyrics only where it can open, in both products");

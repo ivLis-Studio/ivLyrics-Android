@@ -100,6 +100,9 @@ public final class PageRecreationRegression {
         }
         void showLyricsPage(boolean show) { lyricsPageVisible = show && !isLandscapeLayout(); }
         void rememberSpotifySetupDraft() { }
+        /** Settings are checked on a device, by SettingsInteractionRegressionTest. */
+        void saveSettingsPage(Bundle state) { }
+        void restoreSettingsPage(Bundle state) { }
         /** The turned stage of Spotify's sheet, as far as the window is concerned. */
         void turnMotionStage(boolean turn) {
             if (turn == (motionStageTurn != 0)) return;

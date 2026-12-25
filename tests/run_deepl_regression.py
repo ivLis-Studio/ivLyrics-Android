@@ -23,6 +23,7 @@ static class Snapshot {
     List<String> aiProviderOrder = new ArrayList<>();
     boolean bingTranslateEnabled, googleTranslateEnabled;
     String apiKey = "", model = "";
+    Provider provider = aiProviderById("gemini");
     Snapshot forProvider(String id) { return profiles.get(id); }
     boolean hasApiKey() { return !apiKey.isEmpty(); }
     boolean hasModel() { return !model.isEmpty(); }

@@ -95,7 +95,7 @@ final class SettingsPreviewView extends View {
         float height = getHeight();
         clip.reset();
         rect.set(0, 0, width, height);
-        clip.addRoundRect(rect, dp(10), dp(10), Path.Direction.CW);
+        clip.addRoundRect(rect, dp(22), dp(22), Path.Direction.CW);
         int saved = canvas.save();
         canvas.clipPath(clip);
         if (kind == PIP) {
@@ -166,13 +166,13 @@ final class SettingsPreviewView extends View {
         float padding = dp(7);
         float textWidth = Math.min(text.measureText(label), width * 0.5f);
         String shown = TextUtils.ellipsize(label, text, textWidth, TextUtils.TruncateAt.END).toString();
-        boolean rtl = getLayoutDirection() == LAYOUT_DIRECTION_RTL;
-        float right = rtl ? dp(10) + textWidth + padding * 2 : width - dp(10);
+        // The song title is always on the left, so the tag is on the right in every language.
+        float right = width - dp(14);
         float left = right - textWidth - padding * 2;
-        rect.set(left, dp(10), right, dp(10) + dp(22));
+        rect.set(left, dp(14), right, dp(14) + dp(22));
         fill.setShader(null);
         fill.setColor(0x8C000000);
-        canvas.drawRoundRect(rect, dp(4), dp(4), fill);
+        canvas.drawRoundRect(rect, dp(7), dp(7), fill);
         text.setColor(0xF2FFFFFF);
         canvas.drawText(shown, left + padding, rect.centerY() - (text.ascent() + text.descent()) / 2f, text);
     }
@@ -183,8 +183,8 @@ final class SettingsPreviewView extends View {
         boolean annotation = kind == ANNOTATION;
         drawTag(canvas, annotation ? source.text("setting.cultural_annotations")
                 : source.backgroundModeLabel(snapshot.background == null ? "" : snapshot.background.mode), width);
-        float padding = dp(16);
-        float y = dp(16);
+        float padding = dp(20);
+        float y = dp(18);
         y += drawText(canvas, TITLE, 15f * percent(snapshot, "lyrics_header_title"),
                 weight(snapshot, "lyrics_header_title"), 0xFFFFFFFF, "left", padding, width - padding * 2 - dp(80), y);
         y += dp(3);

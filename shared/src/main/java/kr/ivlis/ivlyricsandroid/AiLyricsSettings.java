@@ -2722,6 +2722,28 @@ final class AiLyricsSettings implements SharedPreferences.OnSharedPreferenceChan
             return Collections.unmodifiableList(snapshots);
         }
 
+        /** Whether this provider can write research, explanations and the direction of motion lyrics. */
+        boolean canResearch() {
+            return !provider.translationOnly() && hasApiKey() && hasModel();
+        }
+
+        /** The providers that can do that now: the ready ones in use, and the chosen one. */
+        List<Snapshot> researchSnapshots() {
+            List<Snapshot> ready = new ArrayList<>(readyAiProviderSnapshots());
+            if (canResearch()) {
+                for (Snapshot candidate : ready) if (candidate.provider.id.equals(provider.id)) return ready;
+                ready.add(this);
+            }
+            return ready;
+        }
+
+        /** These settings with the provider that is asked for it: the chosen one, or else the first ready one in use. */
+        Snapshot forResearch() {
+            if (canResearch()) return this;
+            List<Snapshot> ready = readyAiProviderSnapshots();
+            return ready.isEmpty() ? this : ready.get(0);
+        }
+
         boolean hasReadyAiProvider() {
             return !readyAiProviderSnapshots().isEmpty();
         }

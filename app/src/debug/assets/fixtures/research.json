@@ -1,0 +1,74 @@
+{
+ "version": "mobile-research-v2",
+ "language": "ko",
+ "title": "ぼくらの",
+ "artist": "Eve",
+ "hook": "밝은 멜로디 아래로, 끝까지 버티겠다는 다짐이 조용히 흐른다.",
+ "thesis": "이 곡은 혼자 남겨진 사람이 다시 누군가의 손을 잡기까지의 시간을 그린다.",
+ "thesisExpanded": "후렴은 같은 말을 되풀이하지만, 되풀이할 때마다 화자의 거리가 조금씩 달라진다. 첫 후렴에서 바라보던 길을 마지막 후렴에서는 함께 걷는다.",
+ "sections": [
+  {
+   "id": "lyric_analysis",
+   "headline": "같은 후렴, 달라지는 거리",
+   "paragraphs": [
+    "첫 절의 시점은 과거에 머문다. 함께 걸었던 길을 떠올리는 문장이 이어지고, 동사는 모두 과거형이다.",
+    "두 번째 절부터는 현재형이 섞이기 시작한다. 잊지 않겠다는 말이 다짐으로 바뀌는 지점이다."
+   ],
+   "details": [
+    "1절은 과거형, 2절은 현재형이 중심이다.",
+    "마지막 후렴에서만 주어가 ‘우리’로 바뀐다."
+   ]
+  },
+  {
+   "id": "music_analysis",
+   "headline": "",
+   "paragraphs": [
+    "드럼은 후렴에서 두 배로 촘촘해지지만 기타는 오히려 비워진다. 목소리가 앞으로 나올 자리를 만드는 배치다."
+   ],
+   "details": []
+  }
+ ],
+ "funFacts": [
+  {
+   "title": "제목은 히라가나로만 쓴다",
+   "body": "작가는 인터뷰에서 읽는 사람이 뜻을 고르게 하고 싶었다고 말했다.",
+   "whyInteresting": "같은 소리의 다른 한자를 떠올리게 하는 장치다.",
+   "sourceUrl": "https://example.com/interview"
+  }
+ ],
+ "timeline": [
+  {
+   "date": "2022. 9.",
+   "event": "애니메이션 주제가로 처음 공개됐다.",
+   "whyItMatters": "",
+   "sourceUrl": "https://example.com/news"
+  },
+  {
+   "date": "2022. 11.",
+   "event": "정규 앨범에 실렸다.",
+   "whyItMatters": "앨범판은 도입부가 더 길다.",
+   "sourceUrl": ""
+  }
+ ],
+ "pullQuote": "걷는 속도가 같아질 때 비로소 노래가 끝난다.",
+ "mediaGallery": [
+  {
+   "type": "image",
+   "title": "공식 뮤직비디오",
+   "url": "https://example.com/video",
+   "imageUrl": "https://127.0.0.1:9/none.jpg",
+   "sourceUrl": ""
+  }
+ ],
+ "sources": [
+  {
+   "title": "공식 사이트",
+   "url": "https://example.com/official"
+  },
+  {
+   "title": "",
+   "url": "https://www.example.org/article"
+  }
+ ],
+ "confidence": ""
+}

@@ -16,20 +16,36 @@ def declaration(source, signature):
 
 
 source = (SHARED / "BaseLyricsActivity.java").read_text()
-appearance = (SHARED / "SettingsAppearance.java").read_text()
+kit = (SHARED / "SettingsKit.java").read_text()
+controls = (SHARED / "SettingsControls.java").read_text()
+palette = (SHARED / "SettingsPalette.java").read_text()
+providers = (SHARED / "SettingsProviderList.java").read_text()
+sheet = (SHARED / "SettingsSheet.java").read_text()
 harness = (ROOT / "app/src/debug/java/kr/ivlis/ivlyricsandroid/SettingsUiHarnessActivity.java").read_text()
 native = (ROOT / "app/src/androidTest/java/kr/ivlis/ivlyricsandroid/SettingsUiRegressionTest.java").read_text()
-# Text alignment takes precedence over gravity for TextViews created by SettingsKit.
-# Keep ordinary labels leading-aligned, but center the fixed-size provider badges.
-rank = declaration(source, "private TextView settingsRank(")
-connection_card = declaration(source, "private View aiConnectionCard(")
-assert "view.setTextAlignment(View.TEXT_ALIGNMENT_CENTER)" in rank
-assert "avatar.setTextAlignment(View.TEXT_ALIGNMENT_CENTER)" in connection_card
-assert ' + "  v"' not in source, "dropdown labels must not add a second textual chevron"
-assert "setThumbDrawable" not in appearance and "setThumbTintList(states(" in appearance
-assert "setMinimumHeight(dp(context, 48))" in appearance
-input_method = declaration(source, "private EditText settingEditText(")
-assert input_method.index("input.setInputType(type)") < input_method.index("input.setMinimumHeight(")
+
+# The settings screen is the largest part of the Activity and most visits never open it: it is built when
+# it is first shown, page by page. What reads its fields must not take an unbuilt page for empty input.
+assert "buildSettingsPanel()" not in declaration(source, "private View buildContentView()")
+assert "buildLyricsLanguageSettingsPanel()" not in declaration(source, "private FrameLayout buildLyricsPage()")
+assert "ensureSettingsPanel()" in declaration(source, "private void showSettingsPanel(boolean show, boolean startAtHome)")
+panel = declaration(source, "private FrameLayout buildSettingsPanel()")
+assert not re.search(r"build\w+SettingsMenu\(", panel), "opening settings builds only the page it shows"
+read_back = declaration(source, "private void applyAiSettingsFromUi(boolean updateStatus)")
+assert "aiLyricsSettings == null || apiKeysInput == null" in read_back[:read_back.index("snapshot()")],     "an unbuilt provider page must not erase the stored key"
+assert "ensureAllSettingsPages()" in declaration(source, "private void updateSettingsSearch()"),     "a search covers the pages that were not opened yet"
+
+# A change shows in its control; a message on top of every change only covers the screen.
+for name in ("General", "Appearance", "Behavior", "Player", "Vinyl"):
+    assert "showSavedToast(" not in declaration(source, "private void build" + name + "SettingsMenu()"), name
+
+# Rows keep their views, so that switching or moving one provider never redraws the others.
+assert "rows.get(item.id)" in providers and "removeAllViews" not in providers
+assert "SettingsControls.apply(view, p)" in declaration(kit, "void styleSwitch(Switch view)")
+field = declaration(kit, "EditText field(String hint, boolean multiLine, boolean secret)")
+assert field.index("input.setInputType(type)") < field.index("input.setMinimumHeight("), "the input type resets the height"
+assert "SettingsMotion.enabled(" in controls and "areAnimatorsEnabled" not in controls
+assert "SettingsMotion.enabled(panel)" in declaration(sheet, "public void dismiss()")
 for name in ("requestAiLyrics", "requestCulturalAnnotations", "showVideoSelectionDialog", "performManualLrclibSearch", "requestMetadataTranslation"):
     assert "@Override protected void " + name in harness, "offline callback missing: " + name
 assert "usesLivePlayback() { return false; }" in harness
@@ -63,19 +79,28 @@ assert 'name + ".png.tmp"' in capture
 assert "new FileOutputStream(temporary)" in capture
 assert capture.index("catch (java.io.IOException") < capture.index("temporary.renameTo(complete)")
 assert capture.index("temporary.renameTo(complete)") < capture.index('"Saved " + complete.getAbsolutePath()')
-for signature in ("private View providerButton(", "private View buildLyricsProviderSettingsCard("):
-    assert "ViewGroup.LayoutParams.WRAP_CONTENT, dp(44)" not in declaration(source, signature)
-
 def luminance(color):
     channels = [(color >> shift & 255) / 255 for shift in (16, 8, 0)]
     linear = [value / 12.92 if value <= 0.04045 else ((value + 0.055) / 1.055) ** 2.4 for value in channels]
     return sum(value * weight for value, weight in zip(linear, (0.2126, 0.7152, 0.0722)))
 
-tokens = {name: int(value, 16) for name, value in re.findall(r"static final int (\w+) = 0x([A-Fa-f0-9]+);", appearance)}
-for foreground in ("TEXT", "SECONDARY", "MUTED", "ACCENT"):
-    ratio = (luminance(tokens[foreground]) + .05) / (luminance(tokens["SURFACE"]) + .05)
-    assert ratio >= 4.5, f"{foreground} enabled text contrast {ratio:.2f} <4.5"
-print(f"Enabled settings description/hint contrast: {(luminance(tokens['MUTED'])+.05)/(luminance(tokens['SURFACE'])+.05):.2f}:1")
+names = [name.strip() for block in re.findall(r"^            (?:int|boolean) ([^\n]+?),?$", declaration(palette, "private SettingsPalette("), re.M)
+         for name in block.replace("int ", "").split(",") if name.strip()]
+for theme in ("DARK", "LIGHT"):
+    block = palette[palette.index("static final SettingsPalette " + theme):]
+    values = re.findall(r"true|false|0x[0-9A-F]{8}", block[:block.index(");")])
+    assert len(values) == len(names), (theme, len(values), len(names))
+    tokens = {name: int(value, 16) for name, value in zip(names, values) if value.startswith("0x")}
+    contrast = lambda text, ground: (max(luminance(tokens[text]), luminance(tokens[ground])) + .05)         / (min(luminance(tokens[text]), luminance(tokens[ground])) + .05)
+    # Text, current values and warnings stand on rows; section titles and their notes on the page itself.
+    for text, ground in (("text", "surface"), ("text2", "surface"), ("text3", "surface"), ("accentText", "surface"),
+                         ("danger", "surface"), ("warn", "surface"), ("text2", "bg"), ("text3", "bg"),
+                         ("text", "surface2"), ("text3", "surface2"), ("inkText", "ink")):
+        assert contrast(text, ground) >= 4.5, f"{theme} {text} on {ground}: {contrast(text, ground):.2f} < 4.5"
+    if theme == "LIGHT":
+        assert contrast("text3", "surface3") >= 4.5, "options that are not chosen, on the grey of the page"
+    assert contrast("accent", "surface") >= 3 and contrast("switchOff", "surface") >= 1.3, theme
+    print(f"{theme}: descriptions on rows {contrast('text3', 'surface'):.2f}:1, on the page {contrast('text3', 'bg'):.2f}:1")
 
 work = REPORTS / "settings-ui"
 work.mkdir(parents=True, exist_ok=True)
@@ -85,9 +110,10 @@ import java.util.*;
 public final class SettingsUiContractRegression {
     static int checks;
     static void check(boolean ok) { checks++; if (!ok) throw new AssertionError("check " + checks); }
-    static class View { static final int ACCESSIBILITY_LIVE_REGION_POLITE = 1; }
+    static class View { static final int ACCESSIBILITY_LIVE_REGION_POLITE = 1, VISIBLE = 0, GONE = 8; }
     static class Widget {
-        boolean enabled; String text; float alpha;
+        boolean enabled; String text; float alpha; int visibility;
+        void setVisibility(int value) { visibility = value; }
         void setEnabled(boolean value) { enabled = value; }
         boolean isEnabled() { return enabled; }
         void setText(String value) { text = value; }
@@ -95,6 +121,7 @@ public final class SettingsUiContractRegression {
         void setAccessibilityLiveRegion(int unused) {}
     }
     static class Result { List<String> lines = new ArrayList<>(); }
+    static class Settings { boolean culturalAnnotationsEnabled; Settings snapshot() { return this; } }
     static class State {
         Object currentTrack;
         Result currentBaseLyricsResult;
@@ -102,6 +129,7 @@ public final class SettingsUiContractRegression {
             lyricsSupplementTranslationLoading, lyricsSupplementFuriganaLoading, lyricsCulturalAnnotationsLoading;
         Widget lyricsRegenerateButton = new Widget(), culturalAnnotationRegenerateButton = new Widget();
         String language;
+        final Settings aiLyricsSettings = new Settings();
         String ui(String key) { return AppI18n.t(language, key); }
         // METHOD
     }
@@ -122,7 +150,9 @@ public final class SettingsUiContractRegression {
                 state.lyricsSupplementTranslationLoading = (mask & 8) != 0;
                 state.lyricsSupplementFuriganaLoading = (mask & 16) != 0;
                 state.lyricsCulturalAnnotationsLoading = (mask & 32) != 0;
+                state.aiLyricsSettings.culturalAnnotationsEnabled = (mask & 1) != 0;
                 state.updateLyricsRegenerateActions();
+                check(state.culturalAnnotationRegenerateButton.visibility == ((mask & 1) != 0 ? View.VISIBLE : View.GONE));
                 boolean enabled = track == 1 && base == 2 && mask == 0;
                 check(state.lyricsRegenerateButton.enabled == enabled);
                 check(state.culturalAnnotationRegenerateButton.enabled == enabled);

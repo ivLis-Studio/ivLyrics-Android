@@ -13,22 +13,28 @@ public final class AiModelPickerRegression {
     private final TextView aiModelPickerButton = new TextView();
     private final TextView aiSettingsStatusView = new TextView();
     private final EditText apiKeysInput = new EditText();
-    private final EditText modelInput = new EditText();
+    /** The production field saves what is typed into it to the provider whose page is open. */
+    private final EditText modelInput = new EditText() {
+        @Override void setText(String text) { super.setText(text); aiLyricsSettings.model = text; }
+    };
     private final EditText baseUrlInput = new EditText();
     private final QueueExecutor aiModelExecutor = new QueueExecutor();
     private int aiModelRequestId;
-    private AlertDialog dialog;
+    private final SettingsKit settingsKit = new SettingsKit();
+    private SettingsSheet sheet;
     private String toast = "";
     private boolean destroyed;
 
     // PRODUCTION_METHODS
 
+    private AiLyricsSettings.Snapshot openProviderSnapshot() { return aiLyricsSettings.snapshot(); }
     private boolean isFinishing() { return false; }
     private boolean isDestroyed() { return destroyed; }
     private String ui(String key) { return key; }
     private String textOf(EditText view) { return view.text.trim(); }
     private void appendLog(String message) {}
     private void showSavedToast(String message) { toast = message; }
+    private void buildProviderButtons() {}
     private void runOnUiThread(Runnable runnable) { runnable.run(); }
     private void applyAiSettingsFromUi(boolean updateStatus) {
         aiLyricsSettings.apiKeys = textOf(apiKeysInput);
@@ -36,7 +42,9 @@ public final class AiModelPickerRegression {
     }
     static class View { static int VISIBLE = 0, GONE = 8; }
     static class TextView {
-        String text = ""; boolean enabled = true; int visibility;
+        String text = ""; boolean enabled = true; int visibility; Object tag;
+        Object getTag() { return tag; }
+        void setTag(Object value) { tag = value; }
         void setText(String text) { this.text = text; }
         void setEnabled(boolean value) { enabled = value; }
         void setVisibility(int value) { visibility = value; }
@@ -50,7 +58,6 @@ public final class AiModelPickerRegression {
     static class AiLyricsSettings {
         Provider provider = new Provider("perplexity");
         String apiKeys = "", baseUrl = provider.defaultBaseUrl, token = "", model = "saved-custom";
-        void setModel(String model) { this.model = model; }
         Snapshot snapshot() { return new Snapshot(provider, apiKeys, baseUrl, token); }
         static class Provider {
             final String id, defaultBaseUrl; final boolean keyless;
@@ -66,20 +73,23 @@ public final class AiModelPickerRegression {
             }
         }
     }
-    static class AlertDialog {
-        interface Listener { void onClick(AlertDialog dialog, int index); }
-        Listener listener; boolean dismissed; int selected; String[] labels;
-        void dismiss() { dismissed = true; }
-        static class Builder {
-            final AiModelPickerRegression owner; final AlertDialog dialog = new AlertDialog();
-            Builder(AiModelPickerRegression owner) { this.owner = owner; }
-            Builder setTitle(String title) { return this; }
-            Builder setSingleChoiceItems(String[] labels, int selected, Listener listener) {
-                dialog.labels = labels; dialog.selected = selected; dialog.listener = listener; return this;
-            }
-            Builder setNegativeButton(String title, Listener listener) { return this; }
-            void show() { owner.dialog = dialog; }
+    static class SettingsKit {
+        static class Option {
+            final String value, label;
+            Option(String value, String label, String description) { this.value = value; this.label = label; }
         }
+    }
+    /** The production sheet closes itself before it reports a choice. */
+    static class SettingsSheet {
+        interface ChoiceListener { void onChoice(String value); }
+        final AiModelPickerRegression owner;
+        List<SettingsKit.Option> options; String selected; ChoiceListener listener;
+        SettingsSheet(AiModelPickerRegression owner, SettingsKit kit, String title, String description) { this.owner = owner; }
+        void setChoices(List<SettingsKit.Option> options, String selected, ChoiceListener listener) {
+            this.options = options; this.selected = selected; this.listener = listener;
+        }
+        void show() { owner.sheet = this; }
+        void choose(int index) { listener.onChoice(options.get(index).value); }
     }
     private static int count;
     private static void check(boolean condition, String message) {
@@ -114,39 +124,48 @@ public final class AiModelPickerRegression {
         ui.loadAiModels();
         check(ui.aiModelExecutor.queue.isEmpty(), "DeepL never requests an AI model catalog");
         ui.aiLyricsSettings.provider = new AiLyricsSettings.Provider("perplexity");
+        ui.updateAiModelPickerUi(ui.aiLyricsSettings.snapshot());
         ui.apiKeysInput.setText("fixture-key");
         ui.loadAiModels();
         check(!ui.aiModelPickerButton.enabled, "Loading disables button");
         ui.aiModelExecutor.drain();
-        check(ui.dialog != null && ui.aiModelPickerButton.enabled, "Blank base URL uses provider default and opens catalog");
+        check(ui.sheet != null && ui.aiModelPickerButton.enabled, "Blank base URL uses provider default and opens catalog");
         check(ui.modelInput.text.equals("saved-custom"), "Loading preserves custom selection");
-        check(ui.dialog.labels[0].equals("perplexity/sonar"), "Perplexity's default model leads its catalog");
-        ui.dialog.listener.onClick(ui.dialog, 1);
-        check(ui.modelInput.text.equals("openai/gpt-6-luna") && ui.aiLyricsSettings.model.equals("openai/gpt-6-luna") && ui.dialog.dismissed, "Selection is saved and dialog closes");
+        check(ui.sheet.options.get(0).label.equals("perplexity/sonar"), "Perplexity's default model leads its catalog");
+        check(ui.sheet.selected.equals("saved-custom"), "The sheet starts from the model in the field");
+        ui.sheet.choose(1);
+        check(ui.modelInput.text.equals("openai/gpt-6-luna") && ui.aiLyricsSettings.model.equals("openai/gpt-6-luna"), "Selection is saved");
 
-        ui.dialog = null;
+        ui.sheet = null;
+        ui.loadAiModels();
+        ui.updateAiModelPickerUi(ui.aiLyricsSettings.snapshot());
+        check(!ui.aiModelPickerButton.enabled, "A change elsewhere in the settings leaves a request running");
+        ui.aiModelExecutor.drain();
+        check(ui.sheet != null && ui.aiModelPickerButton.enabled, "and its answer still opens the catalog");
+
+        ui.sheet = null;
         ui.loadAiModels();
         ui.aiLyricsSettings.provider = new AiLyricsSettings.Provider("chatgpt");
         ui.updateAiModelPickerUi(ui.aiLyricsSettings.snapshot());
         ui.aiModelExecutor.drain();
-        check(ui.dialog == null && ui.aiModelPickerButton.enabled, "Old provider response is ignored");
+        check(ui.sheet == null && ui.aiModelPickerButton.enabled, "Old provider response is ignored");
 
         ui.aiLyricsSettings.provider = new AiLyricsSettings.Provider("perplexity");
         ui.loadAiModels();
         ui.apiKeysInput.setText("new-key");
         ui.aiModelExecutor.drain();
-        check(ui.dialog == null && ui.aiModelPickerButton.enabled, "Old credentials response is ignored");
+        check(ui.sheet == null && ui.aiModelPickerButton.enabled, "Old credentials response is ignored");
 
         ui.apiKeysInput.setText("fixture-key");
         ui.loadAiModels(); ui.aiModelExecutor.drain();
-        var opened = ui.dialog;
+        var opened = ui.sheet;
         ui.aiLyricsSettings.provider = new AiLyricsSettings.Provider("chatgpt");
-        opened.listener.onClick(opened, 0);
-        check(ui.aiLyricsSettings.model.equals("openai/gpt-6-luna"), "An old dialog cannot change another provider");
-        ui.dialog = null;
+        opened.choose(0);
+        check(ui.aiLyricsSettings.model.equals("openai/gpt-6-luna"), "An old sheet cannot change another provider");
+        ui.sheet = null;
         ui.apiKeysInput.setText("");
         ui.loadAiModels(); ui.aiModelExecutor.drain();
-        check(ui.dialog == null && ui.aiModelPickerButton.enabled && ui.toast.equals("toast.model_load_failed"), "Failed fetch re-enables picker without changing the model");
+        check(ui.sheet == null && ui.aiModelPickerButton.enabled && ui.toast.equals("toast.model_load_failed"), "Failed fetch re-enables picker without changing the model");
         System.out.println("AI model picker regression: " + count + " checks passed");
     }
 }

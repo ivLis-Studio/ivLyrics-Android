@@ -124,7 +124,7 @@ assert opened.index("motionLyricsUnavailableMessage()") < opened.index("dismissL
 modes = declaration(activity, "private void updatePlayerModeRow()")
 assert "MotionPreferences.animationsEnabled(this)" in modes and "motionLyricsUnavailableMessage() == null" in modes
 assert "updatePlayerModeRow();" in declaration(activity, "private void setLyricsResultOnViews(LyricsResult result)")
-menu = declaration(activity, "private void buildCurrentTrackSettingsMenu(LinearLayout content)")
+menu = declaration(activity, "private void buildCurrentTrackSettingsMenu()")
 assert "settingsAction(" not in menu and 'sections.add(ui("motion.mode"))' in menu and "attachTrackPanelToSettings()" in menu
 
 # Opening the mode from settings closes them as the window turns: the rebuild must not bring them
@@ -142,7 +142,7 @@ assert "detachFromParent(settingsTrackPanel)" in attach and "settingsTrackPanel 
 # The page's position reports are fresh readings, and the song is resent only when it changed.
 sync = declaration(activity, "private void syncMotionLyricsMode()")
 assert "currentLyricsResult != motionSongLyrics" in sync and "currentLyricsPlaybackPosition(track)" in sync
-assert "!settings.provider.translationOnly() && settings.hasApiKey() && settings.hasModel()" in sync
+assert "aiLyricsSettings.snapshot().forResearch()" in sync and "settings.canResearch()" in sync
 assert 'new RawResponseDiskCache(context.getApplicationContext(), "motion_direction", 500)' in repository
 assert "motionDirectionDiskCache.clear()" in declaration(repository, "void clearCache()")
 

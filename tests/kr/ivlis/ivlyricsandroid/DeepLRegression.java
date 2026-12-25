@@ -61,6 +61,33 @@ public final class DeepLRegression {
         deepl.apiKey=""; check(!settings.hasAnyTranslationProvider(), "missing key is not ready");
         deepl.apiKey="fixture"; settings.aiProviderEnabled.put("deepl",false); check(!settings.hasAnyTranslationProvider(), "disabled DeepL is not ready");
         settings.googleTranslateEnabled=true; check(settings.hasAnyTranslationProvider(), "existing keyless readiness retained");
+        researchProvider();
         System.out.println("DeepL regression: " + checks + " checks passed");
+    }
+
+    /** Research, explanations and the AI direction ask the chosen provider, and another one only while that is not ready. */
+    private static void researchProvider() {
+        ProviderGates.Snapshot settings = new ProviderGates.Snapshot();
+        for (String id : new String[]{"gemini", "claude", "chatgpt", "deepl"}) {
+            ProviderGates.Snapshot profile = new ProviderGates.Snapshot();
+            profile.provider = ProviderGates.aiProviderById(id);
+            settings.profiles.put(id, profile);
+            settings.aiProviderOrder.add(id);
+            settings.aiProviderEnabled.put(id, true);
+        }
+        check(settings.forResearch() == settings && settings.researchSnapshots().isEmpty(), "nothing is ready");
+        ProviderGates.Snapshot chatgpt = settings.profiles.get("chatgpt"), claude = settings.profiles.get("claude"), deepl = settings.profiles.get("deepl");
+        deepl.apiKey = "fixture"; deepl.model = "legacy-model";
+        check(settings.researchSnapshots().isEmpty(), "DeepL writes no research");
+        chatgpt.apiKey = "fixture"; chatgpt.model = "model";
+        check(settings.forResearch() == chatgpt, "the ready provider answers for a chosen one without a key");
+        claude.apiKey = "fixture"; claude.model = "model";
+        check(settings.forResearch() == claude && settings.researchSnapshots().equals(java.util.Arrays.asList(claude, chatgpt)), "the first one of the list");
+        settings.aiProviderEnabled.put("claude", false);
+        check(settings.forResearch() == chatgpt, "a provider that is off is not asked");
+        settings.apiKey = "fixture"; settings.model = "model";
+        check(settings.forResearch() == settings, "the chosen provider answers when it is ready");
+        settings.aiProviderEnabled.put("gemini", false);
+        check(settings.forResearch() == settings && settings.researchSnapshots().equals(java.util.Arrays.asList(chatgpt, settings)), "also while it is off for lyrics, as before");
     }
 }
