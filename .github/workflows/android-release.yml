@@ -103,6 +103,7 @@ jobs:
           python3 tests/run_lyrics_interval_regression.py
           python3 tests/run_provider_overlap_regression.py
           python3 tests/run_provider_network_regression.py
+          python3 tests/run_open_db_regression.py
           python3 tests/run_keyless_translation_regression.py
           python3 tests/run_same_language_lyrics_regression.py
           python3 tests/run_renderer_overlap_regression.py
@@ -113,8 +114,10 @@ jobs:
           python3 tests/run_idle_controls_regression.py
           python3 tests/run_player_rtl_regression.py
           python3 tests/run_lyrics_metadata_cache_regression.py
+          python3 tests/run_lyrics_disk_cache_regression.py
           python3 tests/run_lyrics_canvas_regression.py
           python3 tests/run_sync_metadata_reporting_regression.py
+          python3 tests/run_creator_support_regression.py
           python3 tests/run_lrclib_playback_regression.py
           python3 tests/run_sync_v6_regression.py
           python3 tests/run_lrcred_regression.py
@@ -122,6 +125,8 @@ jobs:
           python3 tests/run_local_lyrics_import_regression.py
           python3 tests/run_local_lyrics_bridge_regression.py
           python3 tests/run_openai_request_params_regression.py
+          python3 tests/run_provider_key_regression.py
+          python3 tests/run_research_document_regression.py
           python3 tests/run_karaoke_motion_regression.py
           python3 tests/run_karaoke_expressive_regression.py
           python3 tests/run_card_presence_regression.py
@@ -141,11 +146,15 @@ jobs:
           python3 tests/run_native_surface_idle_regression.py
           node --test tests/furigana_bridge.test.mjs
           python3 tests/run_metadata_refresh_loading_regression.py
+          python3 tests/run_activity_threads_regression.py
           python3 tests/run_ai_models_regression.py
           python3 tests/run_openai_connections_regression.py
+          python3 tests/run_saved_keys_regression.py
           python3 tests/run_appearance_regression.py
           python3 tests/run_album_art_lp_regression.py
           python3 tests/run_video_timing_share_regression.py
+          python3 tests/run_video_lookup_regression.py
+          python3 tests/run_video_selection_regression.py
           python3 tests/run_vinyl_regression.py
           python3 tests/run_motion_lyrics_regression.py
           python3 tests/run_ios_pr_port_regression.py
