@@ -947,10 +947,18 @@ public class BaseLyricsActivity extends Activity implements
             requestOrientationQuietly(state.getInt("motion_lyrics.orientation"));
         }
         if (IvLyricsBridge.isEmbedded(this)) return;
+        boolean lyricsPageOpen = state.getBoolean("lyrics_page.open");
+        if (isPictureInPictureUiActive()) {
+            // No mode change is reported to an instance that starts in the window.
+            pendingOpenLyricsPageFromIntent = false;
+            lyricsPageVisibleBeforePictureInPicture = lyricsPageOpen;
+            setPictureInPictureUiVisible(true);
+            return;
+        }
         // The launch intent still tells how the first instance opened.
-        pendingOpenLyricsPageFromIntent = state.getBoolean("lyrics_page.open");
+        pendingOpenLyricsPageFromIntent = lyricsPageOpen;
         // Behind motion lyrics the page waits for an upright window, as when the mode closes.
-        lyricsPageOpenBeforeMotionMode = pendingOpenLyricsPageFromIntent && isLandscapeLayout();
+        lyricsPageOpenBeforeMotionMode = lyricsPageOpen && isLandscapeLayout();
     }
 
     private void observeLocalLyricsChanges() {
@@ -996,7 +1004,8 @@ public class BaseLyricsActivity extends Activity implements
         if (motionStageTurn != 0 || (motionModeVisible && !IvLyricsBridge.isEmbedded(this))) {
             outState.putInt("motion_lyrics.orientation", orientationBeforeMotionMode);
         }
-        outState.putBoolean("lyrics_page.open", lyricsPageVisible || lyricsPageOpenBeforeMotionMode);
+        outState.putBoolean("lyrics_page.open", isPictureInPictureUiActive()
+                ? lyricsPageVisibleBeforePictureInPicture : lyricsPageVisible || lyricsPageOpenBeforeMotionMode);
         super.onSaveInstanceState(outState);
     }
 

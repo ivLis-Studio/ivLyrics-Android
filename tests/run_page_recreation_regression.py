@@ -4,6 +4,7 @@
 A theme, font size or keyboard change replaces the Activity. The production methods that save, restore
 and open its pages run on a stub Activity whose window outlives the instances, as the system's does.
 An open lyrics page is open again and a closed one stays closed, whatever intent first launched the app.
+In picture-in-picture, where the system tells the new instance nothing, it shows that window's page.
 Motion lyrics' hold on the orientation ends with the instance that asked for it. The version of 2.0.34
 runs through the same steps and must still show the defects. No device or rendering.
 """
@@ -33,11 +34,14 @@ def page(name, source, restores):
     methods = "\n".join(declaration(source, signature) for signature in (
         "protected void onSaveInstanceState(Bundle outState)", "private void holdLandscapeForMotionLyrics(boolean hold)",
         "private void requestOrientationQuietly(int orientation)", "private void handleLaunchIntent(Intent intent)",
-        "private void consumeOpenLyricsPageRequest()", "private void reopenLyricsPageAfterMotionMode()")
+        "private void consumeOpenLyricsPageRequest()", "private void reopenLyricsPageAfterMotionMode()",
+        "private boolean isPictureInPictureUiActive()",
+        "public void onPictureInPictureModeChanged(boolean isInPictureInPictureMode, Configuration newConfig)")
         + (("private void restorePages(Bundle state)",) if restores else ()))
     # They are called through the stub page.
-    for name_and_arguments in ("handleLaunchIntent(Intent", "consumeOpenLyricsPageRequest(", "reopenLyricsPageAfterMotionMode("):
-        methods = methods.replace("private void " + name_and_arguments, "void " + name_and_arguments)
+    for called in ("void handleLaunchIntent(Intent", "void consumeOpenLyricsPageRequest(",
+                   "void reopenLyricsPageAfterMotionMode(", "boolean isPictureInPictureUiActive("):
+        methods = methods.replace("private " + called, called)
     # onCreate builds the whole page, so only its last steps run here.
     created = declaration(source, "protected void onCreate(Bundle savedInstanceState)")
     assert (LAUNCH + RESTORE in created) == restores and LAUNCH in created

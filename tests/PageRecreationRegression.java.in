@@ -15,7 +15,7 @@ public final class PageRecreationRegression {
     static final class Window {
         int orientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED, smallestWidthDp = 400;
         /** The phone is held upright; the window turns with it unless something holds it. */
-        boolean heldUpright = true;
+        boolean heldUpright = true, pictureInPicture;
         final Configuration configuration = new Configuration(this);
     }
     static final class Configuration {
@@ -62,8 +62,16 @@ public final class PageRecreationRegression {
         Resources getResources() { return new Resources(window); }
         int getRequestedOrientation() { return window.orientation; }
         void setRequestedOrientation(int value) { window.orientation = value; }
+        boolean isInPictureInPictureMode() { return window.pictureInPicture; }
         void onSaveInstanceState(Bundle state) { }
+        void onPictureInPictureModeChanged(boolean active, Configuration configuration) { }
     }
+    static final class Build {
+        static final class VERSION { static int SDK_INT = 33; }
+        static final class VERSION_CODES { static final int O = 26; }
+    }
+    static final class NowPlayingService { static void register(Object page) { } static void requestRefresh(Object page) { } }
+    static final class Track { boolean playing; }
 
     /** What the extracted methods use of the rest of the page. */
     static abstract class Page extends Activity {
@@ -76,9 +84,19 @@ public final class PageRecreationRegression {
         int orientationBeforeMotionMode = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED;
         boolean embedded, onboardingSpotifyHelpExpanded, motionModeVisible, setUp = true;
         boolean lyricsPageVisible, lyricsPageOpenBeforeMotionMode, pendingOpenLyricsPageFromIntent;
+        boolean pictureInPictureUiActive, pictureInPictureActionsInitialized, lyricsPageVisibleBeforePictureInPicture;
+        boolean pictureInPictureUiShown;
+        final Track currentTrack = null;
+        void setPictureInPictureUiVisible(boolean visible) { pictureInPictureUiShown = visible; }
+        void updatePictureInPictureActionsIfNeeded(boolean playing) { }
+        void startPlaybackClock() { }
+        void applySystemBarsForOrientation() { }
+        void applyLandscapeControlsAutoHideSetting() { }
+        void requestDefaultRemoteFocus(boolean force) { }
         boolean isInitialSetupComplete() { return setUp; }
         boolean isLandscapeLayout() {
-            return !embedded && (window.orientation == ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE || !window.heldUpright);
+            return !embedded && (window.pictureInPicture || !window.heldUpright
+                    || window.orientation == ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
         }
         void showLyricsPage(boolean show) { lyricsPageVisible = show && !isLandscapeLayout(); }
         void rememberSpotifySetupDraft() { }
@@ -94,7 +112,21 @@ public final class PageRecreationRegression {
         abstract void consumeOpenLyricsPageRequest();
         abstract void reopenLyricsPageAfterMotionMode();
         abstract void handleLaunchIntent(Intent intent);
-        void resume() { consumeOpenLyricsPageRequest(); handler.run(); }
+        abstract boolean isPictureInPictureUiActive();
+        void resume() {
+            consumeOpenLyricsPageRequest();
+            if (!isPictureInPictureUiActive()) setPictureInPictureUiVisible(false);
+            handler.run();
+        }
+        void pictureInPicture(boolean active) {
+            if (active) {
+                lyricsPageVisibleBeforePictureInPicture = lyricsPageVisible;
+                setPictureInPictureUiVisible(true);
+            }
+            window.pictureInPicture = active;
+            onPictureInPictureModeChanged(active, null);
+            handler.run();
+        }
         /** The window turned: the page is laid out again and the lyrics page closes in landscape. */
         void turned() { showLyricsPage(lyricsPageVisible); reopenLyricsPageAfterMotionMode(); }
     }
@@ -207,10 +239,25 @@ public final class PageRecreationRegression {
                 && recreate(current, open(current, new Window(), true, null)).lyricsPageVisible, "Spotify's sheet is that page");
     }
 
+    static void pictureInPicture(boolean current) {
+        for (boolean lyricsOpen : new boolean[]{true, false}) {
+            Page page = open(current, new Window(), false, null, new Intent(!lyricsOpen), true);
+            page.showLyricsPage(lyricsOpen);
+            page.pictureInPicture(true);
+            check(page.pictureInPictureUiShown, "the window shows its own page");
+            page = recreate(current, recreate(current, page));
+            check(page.pictureInPictureUiShown == current, "also in an instance that starts in it");
+            page.pictureInPicture(false);
+            check(!page.pictureInPictureUiShown, "which goes when the window expands");
+            check(!current || page.lyricsPageVisible == lyricsOpen, "to the page it was opened from");
+        }
+    }
+
     public static void main(String[] arguments) {
         for (boolean current : new boolean[]{false, true}) {
             orientation(current);
             lyricsPage(current);
+            pictureInPicture(current);
         }
         System.out.println("PAGE_RECREATION_PASSED checks=" + checks);
     }
