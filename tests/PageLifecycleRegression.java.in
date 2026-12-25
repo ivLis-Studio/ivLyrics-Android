@@ -40,6 +40,7 @@ public final class PageLifecycleRegression {
     static final class Settings { Object snapshot() { return null; } }
     static final class Preview { boolean isShown() { return false; } boolean needsHostFrames() { return false; } }
     static final class Vinyl { Preview lyricView() { return new Preview(); } }
+    static final class Video { boolean stopped; void setPageStopped(boolean value) { stopped = value; } }
     static final class IvLyricsBridge {
         static boolean isEmbedded(Object page) { return ((Page) page).embedded; }
         static void setLyricsPageForeground(Object page, boolean foreground) { }
@@ -74,6 +75,7 @@ public final class PageLifecycleRegression {
         final Settings aiLyricsSettings = new Settings();
         final Preview lyricPreviewView = null;
         final Vinyl vinylPlayerModeView = null;
+        final Video youtubeBackgroundView = new Video();
         Runnable pendingLrclibEndpointSave;
         Track currentTrack = new Track();
         boolean embedded, motionModeVisible, vinylModeVisible, onboardingResumed, pictureInPictureUiActive;
@@ -165,14 +167,18 @@ public final class PageLifecycleRegression {
         expect(page, LIVE, "an open page follows playback");
         page.onPause();
         expect(page, IDLE, "a paused page rests");
+        check(!page.youtubeBackgroundView.stopped, "a page under a dialog or beside another app keeps its video");
         page.onStop();
         expect(page, IDLE, "a stopped page rests");
+        check(page.youtubeBackgroundView.stopped, "and leaves its video alone");
         page.onStart();
         expect(page, IDLE, "a started page waits for its resume");
+        check(!page.youtubeBackgroundView.stopped, "its video goes on with the next playback state");
         page.onResume();
         expect(page, LIVE, "and follows playback again");
 
         page.enterPictureInPicture();
+        check(!page.youtubeBackgroundView.stopped, "picture-in-picture keeps its video in sync");
         page.onStop();
         expect(page, IDLE, "picture-in-picture rests while the screen is off");
         page.onStart();

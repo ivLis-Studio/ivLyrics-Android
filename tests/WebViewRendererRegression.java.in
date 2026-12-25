@@ -245,6 +245,19 @@ public final class WebViewRendererRegression {
         int synced = first.scripts.size();
         Handler.elapse();
         check(first.scripts.size() > synced, "the playing video is kept in sync");
+        background.setPageStopped(true);
+        synced = first.scripts.size();
+        background.setPlaybackState(5500L, true, 1000L, 0);
+        Handler.drain();
+        Handler.elapse();
+        check(first.scripts.size() == synced && Handler.READY.isEmpty() && Handler.DELAYED.isEmpty(),
+                "nothing steers the video of a page that is not on screen");
+        background.setPageStopped(false);
+        check(Handler.READY.isEmpty(), "the page's own playback state goes on with the video");
+        background.setPlaybackState(42_000L, true, 1000L, 0);
+        Handler.drain();
+        check(first.scripts.size() == synced + 1 && first.scripts.get(synced).startsWith("window.ivLyricsSyncVideo(42.0"),
+                "a page on screen again steers it at once, from the current position");
         set(background, "videoBlurRadius", 12f);
 
         check(first.gone(true), "a crashed renderer is handled, so the app (Spotify) keeps running");

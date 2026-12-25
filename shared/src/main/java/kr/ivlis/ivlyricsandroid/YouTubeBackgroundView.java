@@ -90,6 +90,7 @@ public final class YouTubeBackgroundView extends FrameLayout {
     private boolean enabled;
     private boolean playerReady;
     private boolean syncLoopStarted;
+    private boolean pageStopped;
     private boolean lastVisibleState;
     private long suppressHardSyncUntilElapsedMs;
     private int videoScalePercent = 100;
@@ -383,8 +384,17 @@ public final class YouTubeBackgroundView extends FrameLayout {
         super.onDetachedFromWindow();
     }
 
+    /** Nothing steers the video of a page that does not show. The next playback state goes on with it. */
+    void setPageStopped(boolean stopped) {
+        pageStopped = stopped;
+        if (stopped) {
+            handler.removeCallbacks(syncRunnable);
+            syncLoopStarted = false;
+        }
+    }
+
     private void ensureSyncLoop() {
-        if (!enabled || currentInfo == null || syncLoopStarted) {
+        if (!enabled || currentInfo == null || syncLoopStarted || pageStopped) {
             return;
         }
         syncLoopStarted = true;

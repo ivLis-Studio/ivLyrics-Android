@@ -990,6 +990,7 @@ public class BaseLyricsActivity extends Activity implements
     @Override
     protected void onStart() {
         super.onStart();
+        if (youtubeBackgroundView != null) youtubeBackgroundView.setPageStopped(false);
         // The screen going off stops such a page, and it can show again without a resume.
         if (usesLivePlayback() && showsWhilePaused()) {
             SpotifyShortcutOverlayController.setIvLyricsForeground(true);
@@ -1353,6 +1354,7 @@ public class BaseLyricsActivity extends Activity implements
     @Override
     protected void onStop() {
         stopFollowingPlayback();
+        if (youtubeBackgroundView != null) youtubeBackgroundView.setPageStopped(true);
         super.onStop();
     }
 
