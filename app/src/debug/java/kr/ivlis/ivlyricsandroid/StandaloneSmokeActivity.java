@@ -6,6 +6,10 @@ import android.content.ContextWrapper;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.SharedPreferences;
+import android.graphics.Bitmap;
+import android.graphics.Canvas;
+import android.graphics.Color;
+import android.graphics.Paint;
 import android.graphics.Rect;
 import android.media.MediaMetadata;
 import android.media.session.MediaSession;
@@ -62,6 +66,10 @@ public final class StandaloneSmokeActivity extends BaseLyricsActivity {
     private static final String EXTRA_TRACK = "track";
     private static final String EXTRA_PLAY = "play";
     private static final String EXTRA_POSITION = "position";
+    /** A playback broadcast with this only turns the page's "loading translation" state on or off. */
+    private static final String EXTRA_LOADING = "loading";
+    /** Gives each track an album cover. */
+    private static final String EXTRA_COVER = "cover";
     /** Opens motion lyrics once the first track's rows are in. */
     private static final String EXTRA_MOTION = "motion";
     /**
@@ -107,6 +115,10 @@ public final class StandaloneSmokeActivity extends BaseLyricsActivity {
     private final BroadcastReceiver playbackControl = new BroadcastReceiver() {
         @Override public void onReceive(Context context, Intent intent) {
             if (intent == null || session == null) return;
+            if (intent.hasExtra(EXTRA_LOADING)) {
+                showSupplementLoading(intent.getBooleanExtra(EXTRA_LOADING, false));
+                return;
+            }
             boolean play = intent.getBooleanExtra(EXTRA_PLAY, false);
             long position = Math.max(0L, intent.getLongExtra(EXTRA_POSITION, 6000L));
             String track = intent.getStringExtra(EXTRA_TRACK);
@@ -255,6 +267,7 @@ public final class StandaloneSmokeActivity extends BaseLyricsActivity {
         sessionTrack = track;
         int generation = ++deliveryGeneration;
         session.setMetadata(new MediaMetadata.Builder()
+                .putBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART, getIntent().getBooleanExtra(EXTRA_COVER, false) ? cover(track) : null)
                 .putString(MediaMetadata.METADATA_KEY_MEDIA_ID, EmbeddedSmokeActivity.fixtureUri(track))
                 .putString(MediaMetadata.METADATA_KEY_TITLE, "Integration fixture " + track)
                 .putString(MediaMetadata.METADATA_KEY_ARTIST, "ivLyrics test")
@@ -287,6 +300,17 @@ public final class StandaloneSmokeActivity extends BaseLyricsActivity {
         });
     }
 
+    private void showSupplementLoading(boolean loading) {
+        try {
+            java.lang.reflect.Method set = BaseLyricsActivity.class.getDeclaredMethod(
+                    "setLyricsSupplementLoading", boolean.class, boolean.class);
+            set.setAccessible(true);
+            set.invoke(this, false, loading);
+        } catch (ReflectiveOperationException error) {
+            throw new AssertionError(error);
+        }
+    }
+
     /** Hands the page a video for the current track, as a finished lookup would, and lets it load. */
     private void showFixtureVideo() {
         try {
@@ -311,6 +335,17 @@ public final class StandaloneSmokeActivity extends BaseLyricsActivity {
         } catch (ReflectiveOperationException error) {
             throw new AssertionError(error);
         }
+    }
+
+    /** A plain cover of its own colour for each track. */
+    private static Bitmap cover(String track) {
+        Bitmap cover = Bitmap.createBitmap(480, 480, Bitmap.Config.ARGB_8888);
+        int hue = Math.floorMod(track.hashCode(), 360);
+        cover.eraseColor(Color.HSVToColor(new float[]{hue, 0.55f, 0.75f}));
+        Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        paint.setColor(Color.HSVToColor(new float[]{(hue + 150) % 360, 0.5f, 0.95f}));
+        new Canvas(cover).drawCircle(240f, 240f, 120f, paint);
+        return cover;
     }
 
     private static void setState(boolean play, long position) {

@@ -171,6 +171,8 @@ public class BaseLyricsActivity extends Activity implements
     private static final String KEY_LAST_AUTO_UPDATE_CHECK_MS = "last_auto_update_check_ms";
     private static final long AUTO_UPDATE_CHECK_INTERVAL_MS = 24L * 60L * 60L * 1000L;
     private static final int ONBOARDING_STEP_COUNT = 3;
+    /** Dense enough to read over the lyrics that scroll under it. */
+    private static final int LOADING_PILL_COLOR = 0xD92A2C34;
     private static final int LYRICS_PAGE_TOP_PADDING_EXPANDED_DP = 46;
     private static final int LYRICS_PAGE_TOP_PADDING_COMPACT_DP = 22;
     private static final int LYRICS_PAGE_TOP_PADDING_SHRINK_DISTANCE_DP = 120;
@@ -3605,13 +3607,16 @@ public class BaseLyricsActivity extends Activity implements
 
         playerProgressView = new PlayerProgressView(this);
         playerProgressView.setOnSeekListener(this::seekPlayerToPosition);
+        playerProgressView.setOnPreviewListener(this::updateProgressLabels);
+        // Taller than the bar looks, for the finger: it reaches into the space above and the times below.
         LinearLayout.LayoutParams progressParams = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
-                dp(24)
+                dp(48)
         );
         progressParams.leftMargin = dp(2);
         progressParams.rightMargin = dp(2);
-        progressParams.topMargin = dp(26);
+        progressParams.topMargin = dp(14);
+        progressParams.bottomMargin = dp(-12);
         main.addView(playerProgressView, progressParams);
 
         LinearLayout times = new LinearLayout(this);
@@ -4172,13 +4177,15 @@ public class BaseLyricsActivity extends Activity implements
 
         playerProgressView = new PlayerProgressView(this);
         playerProgressView.setOnSeekListener(this::seekPlayerToPosition);
+        playerProgressView.setOnPreviewListener(this::updateProgressLabels);
         LinearLayout.LayoutParams progressParams = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
-                dp(22)
+                dp(42)
         );
         progressParams.leftMargin = dp(10);
         progressParams.rightMargin = dp(10);
-        progressParams.topMargin = dp(12);
+        progressParams.topMargin = dp(2);
+        progressParams.bottomMargin = dp(-10);
         landscapeControls.addView(playerProgressView, progressParams);
 
         LinearLayout times = new LinearLayout(this);
@@ -4730,24 +4737,10 @@ public class BaseLyricsActivity extends Activity implements
         attachLyricsMetaSwipe(lyricsTitleView);
         attachLyricsMetaSwipe(lyricsArtistView);
 
+        // The status floats over the upper edge of the lyrics: a row of its own pushed the line being sung down
+        // when it came and back up when it went.
+        FrameLayout lyricsArea = new FrameLayout(this);
         lyricsSupplementLoadingIndicator = createLyricsSupplementLoadingIndicator();
-        // Keep status on its own row in both modes: it must never displace settings.
-        lyricsSupplementLoadingIndicator.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
-        lyricsSupplementLoadingIndicator.setBackgroundColor(Color.TRANSPARENT);
-        lyricsSupplementLoadingIndicator.setPadding(0, 0, 0, 0);
-        TextView loadingText = (TextView) lyricsSupplementLoadingIndicator.getChildAt(1);
-        loadingText.setSingleLine(true);
-        loadingText.setEllipsize(TextUtils.TruncateAt.END);
-        LinearLayout.LayoutParams loadingTextParams = new LinearLayout.LayoutParams(
-                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
-        );
-        loadingTextParams.leftMargin = dp(5);
-        loadingText.setLayoutParams(loadingTextParams);
-        LinearLayout.LayoutParams loadingParams = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(24)
-        );
-        loadingParams.topMargin = dp(6);
-        content.addView(lyricsSupplementLoadingIndicator, loadingParams);
         setLoadingIndicatorVisible(
                 lyricsSupplementLoadingIndicator,
                 lyricsSupplementPronunciationLoading || lyricsSupplementTranslationLoading || lyricsSupplementFuriganaLoading,
@@ -4776,13 +4769,19 @@ public class BaseLyricsActivity extends Activity implements
         lyricsView.setTypographySettings(aiLyricsSettings.snapshot().typography);
         lyricsView.setLyricTextAlignment(aiLyricsSettings.snapshot().lyricsTextAlignment);
         lyricsView.setOnSeekListener(this::seekToPosition);
+        lyricsArea.addView(lyricsView, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+        ));
+        lyricsArea.addView(lyricsSupplementLoadingIndicator, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, dp(28), Gravity.START | Gravity.TOP));
         LinearLayout.LayoutParams lyricsParams = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 0,
                 1f
         );
         lyricsParams.topMargin = dp(16);
-        content.addView(lyricsView, lyricsParams);
+        content.addView(lyricsArea, lyricsParams);
 
         lyricsProviderAttributionView = createLyricsProviderAttributionView(false);
         LinearLayout.LayoutParams attributionParams = new LinearLayout.LayoutParams(
@@ -11671,6 +11670,13 @@ public class BaseLyricsActivity extends Activity implements
         if (getResources().getConfiguration().orientation != Configuration.ORIENTATION_LANDSCAPE) {
             // Upright, the video fills the screen whatever the landscape setting kept clear.
             insetVideoBackground(0, 0, 0, 0);
+            // The buttons at the top must stay below a tall status bar, which takes the touches on it.
+            if (mainPage != null && !IvLyricsBridge.isEmbedded(this)) {
+                int statusBar = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
+                        ? insets.getInsetsIgnoringVisibility(WindowInsets.Type.statusBars() | WindowInsets.Type.displayCutout()).top
+                        : insets.getSystemWindowInsetTop();
+                mainPage.setPadding(dp(24), Math.max(dp(20), statusBar - dp(8)), dp(24), dp(26));
+            }
             return;
         }
         int left, right, top, bottom;
@@ -13573,6 +13579,15 @@ public class BaseLyricsActivity extends Activity implements
         return normalized.isEmpty() ? "en" : normalized;
     }
 
+    /** The title and artist of another song, or their translation, fade in where the old ones were. */
+    private static void showTrackText(TextView view, String text) {
+        if (view == null || TextUtils.equals(view.getText(), text)) return;
+        view.setText(text);
+        if (!SettingsMotion.enabled(view)) return;
+        view.setAlpha(0f);
+        view.animate().alpha(1f).setDuration(240L).start();
+    }
+
     private void updateTrackMetadataTextViews(TrackSnapshot snapshot) {
         if (snapshot == null || !snapshot.hasUsableMetadata()) {
             return;
@@ -13583,11 +13598,11 @@ public class BaseLyricsActivity extends Activity implements
         String artist = translatedTrackArtist == null || translatedTrackArtist.trim().isEmpty()
                 ? snapshot.artist
                 : translatedTrackArtist.trim();
-        if (titleView != null) titleView.setText(title);
-        if (artistView != null) artistView.setText(artist);
+        showTrackText(titleView, title);
+        showTrackText(artistView, artist);
         applyNowPlayingTextColors();
-        lyricsTitleView.setText(title);
-        lyricsArtistView.setText(artist);
+        showTrackText(lyricsTitleView, title);
+        showTrackText(lyricsArtistView, artist);
         updatePictureInPictureMetadataText(title, artist);
         updateVinylDisplayMetadata(vinylPlayerModeView, snapshot);
     }
@@ -16555,7 +16570,7 @@ public class BaseLyricsActivity extends Activity implements
         if (lyricsWordSyncFailed) {
             return ui("status.word_sync_failed");
         }
-        return ui("loading.generating");
+        return "";
     }
 
     /** The indicator reports a word timing failure only when nothing else is loading. */
@@ -16579,14 +16594,19 @@ public class BaseLyricsActivity extends Activity implements
         if (indicator == null || indicator.getChildCount() < 2) {
             return;
         }
+        // Once nothing is left to wait for, the indicator fades out with its last words.
+        String text = supplementLoadingText();
+        if (text.isEmpty()) {
+            return;
+        }
         boolean failure = showingWordSyncFailure();
         indicator.getChildAt(0).setVisibility(failure ? View.GONE : View.VISIBLE);
-        indicator.setBackground(roundDrawable(failure ? Color.argb(214, 112, 26, 34) : Color.argb(38, 255, 255, 255), dp(14)));
-        boolean onlyWordSync = lyricsWordSyncLoading && supplementLoadingText().equals(ui("loading.word_sync"));
+        indicator.setBackground(roundDrawable(failure ? Color.argb(214, 112, 26, 34) : LOADING_PILL_COLOR, dp(14)));
+        boolean onlyWordSync = lyricsWordSyncLoading && text.equals(ui("loading.word_sync"));
         indicator.setContentDescription(onlyWordSync ? ui("loading.word_sync_desc") : null);
         View child = indicator.getChildAt(1);
         if (child instanceof TextView) {
-            ((TextView) child).setText(supplementLoadingText());
+            ((TextView) child).setText(text);
             ((TextView) child).setTextColor(failure ? Color.rgb(255, 213, 215) : Color.argb(205, 255, 255, 255));
         }
     }
@@ -17486,6 +17506,8 @@ public class BaseLyricsActivity extends Activity implements
     private void updateProgressViews(long position, long duration) {
         if (playerProgressView != null) {
             playerProgressView.setProgress(position, duration);
+            // While the bar is dragged the times belong to the finger.
+            if (playerProgressView.isDragging()) return;
         }
         updateProgressLabels(position, duration);
     }
@@ -18480,6 +18502,7 @@ public class BaseLyricsActivity extends Activity implements
             applyMainPageRevealClip(height);
             lyricsPage.animate()
                     .translationY(0f)
+                    .setInterpolator(SettingsMotion.EMPHASIZED)
                     .setUpdateListener(animation -> applyMainPageRevealClip(lyricsPage.getTranslationY()))
                     .setDuration(330L)
                     .withEndAction(() -> {
@@ -18499,6 +18522,7 @@ public class BaseLyricsActivity extends Activity implements
             applyMainPageRevealClip(lyricsPage.getTranslationY());
             lyricsPage.animate()
                     .translationY(height)
+                    .setInterpolator(new DecelerateInterpolator(1.2f))
                     .setUpdateListener(animation -> applyMainPageRevealClip(lyricsPage.getTranslationY()))
                     .setDuration(280L)
                     .withEndAction(() -> {
@@ -19812,6 +19836,7 @@ public class BaseLyricsActivity extends Activity implements
         }
         lyricsPage.animate()
                 .translationY(0f)
+                .setInterpolator(SettingsMotion.EMPHASIZED)
                 .setUpdateListener(animation -> applyMainPageRevealClip(lyricsPage.getTranslationY()))
                 .setDuration(210L)
                 .withEndAction(() -> {
@@ -20054,35 +20079,8 @@ public class BaseLyricsActivity extends Activity implements
         if (pictureInPictureBackgroundView != null) {
             pictureInPictureBackgroundView.setArtwork(artwork, artworkKey);
         }
-        if (artwork != null) {
-            if (artworkView != null) {
-                artworkView.setBackground(albumFallbackDrawable());
-                artworkView.setScaleType(ImageView.ScaleType.FIT_CENTER);
-                artworkView.setImageBitmap(artwork);
-            }
-            if (lyricsArtworkView != null) {
-                lyricsArtworkView.setBackground(albumFallbackDrawable());
-                lyricsArtworkView.setScaleType(ImageView.ScaleType.FIT_CENTER);
-                lyricsArtworkView.setImageBitmap(artwork);
-            }
-            if (pictureInPictureArtworkView != null) {
-                pictureInPictureArtworkView.setBackground(albumFallbackDrawable());
-                pictureInPictureArtworkView.setScaleType(ImageView.ScaleType.FIT_CENTER);
-                pictureInPictureArtworkView.setImageBitmap(artwork);
-            }
-        } else {
-            if (artworkView != null) {
-                artworkView.setImageDrawable(null);
-                artworkView.setBackground(albumFallbackDrawable());
-            }
-            if (lyricsArtworkView != null) {
-                lyricsArtworkView.setImageDrawable(null);
-                lyricsArtworkView.setBackground(albumFallbackDrawable());
-            }
-            if (pictureInPictureArtworkView != null) {
-                pictureInPictureArtworkView.setImageDrawable(null);
-                pictureInPictureArtworkView.setBackground(albumFallbackDrawable());
-            }
+        for (ImageView cover : new ImageView[]{artworkView, lyricsArtworkView, pictureInPictureArtworkView}) {
+            if (cover != null) CoverDrawable.show(cover, artwork);
         }
     }
 
@@ -20183,7 +20181,7 @@ public class BaseLyricsActivity extends Activity implements
         indicator.setOrientation(LinearLayout.HORIZONTAL);
         indicator.setGravity(Gravity.CENTER);
         indicator.setPadding(dp(8), 0, dp(9), 0);
-        indicator.setBackground(roundDrawable(Color.argb(38, 255, 255, 255), dp(14)));
+        indicator.setBackground(roundDrawable(LOADING_PILL_COLOR, dp(14)));
         indicator.setVisibility(View.GONE);
 
         ProgressBar loadingSpinner = new ProgressBar(this, null, android.R.attr.progressBarStyleSmall);
@@ -20193,7 +20191,9 @@ public class BaseLyricsActivity extends Activity implements
         }
         indicator.addView(loadingSpinner, new LinearLayout.LayoutParams(dp(14), dp(14)));
 
-        TextView loadingText = label(supplementLoadingText(), 11f, Color.argb(205, 255, 255, 255), AppFonts.semiBold(this));
+        TextView loadingText = label(supplementLoadingText(), 11.5f, Color.argb(205, 255, 255, 255), AppFonts.semiBold(this));
+        loadingText.setSingleLine(true);
+        loadingText.setEllipsize(TextUtils.TruncateAt.END);
         LinearLayout.LayoutParams loadingTextParams = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
@@ -20274,11 +20274,8 @@ public class BaseLyricsActivity extends Activity implements
         clipRoundView(lyricsPage, radiusDp);
     }
 
-    private GradientDrawable albumFallbackDrawable() {
-        GradientDrawable drawable = new GradientDrawable();
-        drawable.setColor(Color.rgb(34, 35, 40));
-        drawable.setCornerRadius(dp(14));
-        return drawable;
+    private Drawable albumFallbackDrawable() {
+        return CoverDrawable.placeholder(this, Color.rgb(34, 35, 40), dp(14));
     }
 
     private GradientDrawable roundDrawable(int color, float radius) {

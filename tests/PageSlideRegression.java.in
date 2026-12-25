@@ -122,13 +122,37 @@ public final class PageSlideRegression {
         void cancelDiscordLogin() { cancels++; }
     }
 
-    /** Android's translation animation: from the value when translationY() is called, AccelerateDecelerate. */
+    interface TimeInterpolator { double at(double fraction); }
+
+    static final class DecelerateInterpolator implements TimeInterpolator {
+        final double factor;
+        DecelerateInterpolator(float factor) { this.factor = factor; }
+        @Override public double at(double fraction) { return 1 - Math.pow(1 - fraction, 2 * factor); }
+    }
+
+    static final class SettingsMotion {
+        /** PathInterpolator(0.2, 0, 0, 1). */
+        static final TimeInterpolator EMPHASIZED = fraction -> {
+            if (fraction <= 0 || fraction >= 1) return Math.max(0, Math.min(1, fraction));
+            double low = 0, high = 1;
+            for (int step = 0; step < 40; step++) {
+                double t = (low + high) / 2;
+                if (3 * (1 - t) * (1 - t) * t * 0.2 + t * t * t < fraction) low = t; else high = t;
+            }
+            double t = (low + high) / 2;
+            return 3 * (1 - t) * t * t + t * t * t;
+        };
+    }
+
+    /** Android's translation animation: from the value when translationY() is called, AccelerateDecelerate by default. */
     static final class ViewPropertyAnimator {
         static final class Running {
-            float from, to; long duration; Runnable endAction; double startTime = -1;
+            float from, to; long duration; Runnable endAction; double startTime = -1; TimeInterpolator curve;
         }
         final View view;
         long duration = 300L;
+        // Like the duration, it stays for the animator's later animations.
+        TimeInterpolator interpolator = PageSlideRegression::accelerateDecelerate;
         ValueAnimator.AnimatorUpdateListener updateListener;
         Runnable pendingEndAction;
         boolean pendingTranslation;
@@ -148,6 +172,12 @@ public final class PageSlideRegression {
             return this;
         }
         ViewPropertyAnimator setDuration(long value) { duration = value; return this; }
+        /** Set while frames are compared with the baseline, whose lyrics page had the default curve. */
+        static boolean oneCurve;
+        ViewPropertyAnimator setInterpolator(TimeInterpolator value) {
+            if (!oneCurve) interpolator = value;
+            return this;
+        }
         ViewPropertyAnimator withEndAction(Runnable action) { pendingEndAction = action; return this; }
         void start() {
             if (pendingTranslation) {
@@ -156,6 +186,7 @@ public final class PageSlideRegression {
                 next.to = pendingTo;
                 next.duration = duration;
                 next.endAction = pendingEndAction;
+                next.curve = interpolator;
                 running = next;
             }
             pendingTranslation = false;
@@ -171,7 +202,7 @@ public final class PageSlideRegression {
             if (current == null) return;
             if (current.startTime < 0) current.startTime = frameTime;
             double fraction = current.duration <= 0 ? 1 : Math.min(1, (frameTime - current.startTime) / current.duration);
-            view.translationY = (float) (current.from + (current.to - current.from) * accelerateDecelerate(fraction));
+            view.translationY = (float) (current.from + (current.to - current.from) * current.curve.at(fraction));
             if (updateListener != null) updateListener.onAnimationUpdate(null);
             if (fraction >= 1 && running == current) {
                 running = null;
@@ -292,6 +323,8 @@ public final class PageSlideRegression {
         final AccessibleWebView browserContent = new AccessibleWebView();
         final CreatorPrivacyRepository creatorPrivacyRepository = new CreatorPrivacyRepository();
         View debugPanel;
+        final View settingsPanel = new View("settings");
+        boolean isSettingsPanelVisible() { return false; }
         View coveredMainPage;
         LyricsView pictureInPictureLyricsView, landscapeLyricsView;
         LyricsActivityHost lyricsActivityHost;
@@ -984,11 +1017,25 @@ public final class PageSlideRegression {
         }
     }
 
+    /** The page comes in fast and settles, and follows a fling out; no slide keeps the curve of the one before. */
+    static void slideCurves(java.util.function.Supplier<PageFields> candidate) {
+        Run run = new Run(candidate.get());
+        run.page.open();
+        check(run.page.lyricsPage.animate().running.curve == SettingsMotion.EMPHASIZED, "opening settles");
+        run.page.lyricsPage.animate().cancel();
+        run.page.lyricsPage.translationY = 0f;
+        run.page.close();
+        check(run.page.lyricsPage.animate().running.curve instanceof DecelerateInterpolator, "closing keeps the finger's speed");
+    }
+
     public static void main(String[] args) {
         interruptedSlides(BaselinePage::new, CandidatePage::new);
+        ViewPropertyAnimator.oneCurve = true;
         normalPaths(BaselinePage::new, CandidatePage::new);
         titleJitterAtRest(BaselinePage::new, CandidatePage::new);
         closingSheetDrag(BaselinePage::new, CandidatePage::new);
+        ViewPropertyAnimator.oneCurve = false;
+        slideCurves(CandidatePage::new);
         interruptedBrowserSlides(BaselinePage::new, CandidatePage::new);
         normalBrowserPaths(BaselinePage::new, CandidatePage::new);
         browserHandleJitterAtRest(BaselinePage::new, CandidatePage::new);

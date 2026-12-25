@@ -2,12 +2,14 @@ package kr.ivlis.ivlyricsandroid;
 
 import android.content.Context;
 import android.graphics.Canvas;
-import android.graphics.Color;
 import android.graphics.Paint;
+import android.os.Bundle;
 import android.util.AttributeSet;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.View;
+import android.view.accessibility.AccessibilityNodeInfo;
+import android.widget.SeekBar;
 
 public final class PlayerProgressView extends View {
     private static final int TRACK_COLOR = 0x42FFFFFF;
@@ -21,6 +23,7 @@ public final class PlayerProgressView extends View {
     private long drawnDurationMs = -1L;
     private boolean dragging;
     private OnSeekListener seekListener;
+    private OnPreviewListener previewListener;
 
     public PlayerProgressView(Context context) {
         super(context);
@@ -56,6 +59,15 @@ public final class PlayerProgressView extends View {
 
     void setOnSeekListener(OnSeekListener seekListener) {
         this.seekListener = seekListener;
+    }
+
+    /** Hears where the finger is while it drags, before anything is sought. */
+    void setOnPreviewListener(OnPreviewListener previewListener) {
+        this.previewListener = previewListener;
+    }
+
+    boolean isDragging() {
+        return dragging;
     }
 
     private void init() {
@@ -116,6 +128,7 @@ public final class PlayerProgressView extends View {
                 performClick();
                 return true;
             case MotionEvent.ACTION_CANCEL:
+                // The next playback position puts the bar and its times back.
                 dragging = false;
                 if (getParent() != null) {
                     getParent().requestDisallowInterceptTouchEvent(false);
@@ -162,7 +175,7 @@ public final class PlayerProgressView extends View {
 
         paint.setStyle(Paint.Style.FILL);
         paint.setColor(THUMB_COLOR);
-        canvas.drawCircle(endX, centerY, thumbRadius, paint);
+        canvas.drawCircle(endX, centerY, dragging ? thumbRadius * 1.6f : thumbRadius, paint);
     }
 
     private float progressEndX() {
@@ -185,7 +198,48 @@ public final class PlayerProgressView extends View {
                 ? 0f
                 : Math.max(0f, Math.min(1f, (x - trackStart) / (trackEnd - trackStart)));
         positionMs = Math.round(durationMs * progress);
+        if (previewListener != null) previewListener.onSeekPreview(positionMs, durationMs);
         invalidate();
+    }
+
+    @Override
+    public void onInitializeAccessibilityNodeInfo(AccessibilityNodeInfo info) {
+        super.onInitializeAccessibilityNodeInfo(info);
+        info.setClassName(SeekBar.class.getName());
+        info.setContentDescription(time(positionMs) + " / " + time(durationMs));
+        if (durationMs <= 0L) return;
+        info.setRangeInfo(AccessibilityNodeInfo.RangeInfo.obtain(AccessibilityNodeInfo.RangeInfo.RANGE_TYPE_INT,
+                0f, durationMs / 1000f, positionMs / 1000f));
+        if (seekListener == null) return;
+        if (positionMs < durationMs) info.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_FORWARD);
+        if (positionMs > 0L) info.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_BACKWARD);
+        info.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SET_PROGRESS);
+    }
+
+    @Override
+    public boolean performAccessibilityAction(int action, Bundle arguments) {
+        if (durationMs > 0L && seekListener != null) {
+            long target = -1L;
+            if (action == AccessibilityNodeInfo.ACTION_SCROLL_FORWARD) {
+                target = positionMs + 10_000L;
+            } else if (action == AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD) {
+                target = positionMs - 10_000L;
+            } else if (action == AccessibilityNodeInfo.AccessibilityAction.ACTION_SET_PROGRESS.getId() && arguments != null) {
+                target = Math.round(arguments.getFloat(AccessibilityNodeInfo.ACTION_ARGUMENT_PROGRESS_VALUE) * 1000d);
+            }
+            if (target != -1L) {
+                positionMs = Math.max(0L, Math.min(durationMs, target));
+                seekListener.onSeekRequested(positionMs);
+                invalidate();
+                return true;
+            }
+        }
+        return super.performAccessibilityAction(action, arguments);
+    }
+
+    private static String time(long ms) {
+        long seconds = Math.max(0L, ms) / 1000L;
+        return seconds / 60L + (seconds % 60L < 10L ? ":0" : ":") + seconds % 60L;
     }
 
     private float dp(float value) {
@@ -194,5 +248,9 @@ public final class PlayerProgressView extends View {
 
     interface OnSeekListener {
         void onSeekRequested(long positionMs);
+    }
+
+    interface OnPreviewListener {
+        void onSeekPreview(long positionMs, long durationMs);
     }
 }
