@@ -1,0 +1,165 @@
+package kr.ivlis.ivlyricsandroid;
+
+import android.os.Handler;
+import java.io.*;
+import java.lang.reflect.Field;
+import java.net.*;
+import java.nio.charset.StandardCharsets;
+import java.util.*;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.TimeUnit;
+
+/** The production AI client and model lists. Servers, settings and Android dispatch are synthetic. */
+public final class ProviderKeyRegression {
+    private static final String KEY = "sk-fixture-not-a-real-key";
+    private static final String MODELS = "{\"data\":[{\"id\":\"fixture\",\"type\":\"model\"}],"
+            + "\"models\":[{\"name\":\"models/fixture\",\"supportedGenerationMethods\":[\"generateContent\"]}]}";
+    private static final List<Request> requests = new CopyOnWriteArrayList<>();
+    private static int checks;
+
+    private record Request(URL url, String method, Map<String, String> headers) {
+        boolean carriesKey() { return url.toString().contains(KEY) || headers.values().stream().anyMatch(value -> value.contains(KEY)); }
+    }
+    private record Reply(int status, String location, String body) { }
+
+    private static Reply answer(URL url) {
+        return switch (url.getHost() + url.getPath()) {
+            // A company gateway sends requests without its session cookie to a login page elsewhere.
+            case "gateway.fixture/v1/messages", "gateway.fixture/v1/models" -> new Reply(302, "https://login.fixture/authorize", "");
+            case "gateway.fixture/slash/models" -> new Reply(308, "/slash/models/", "");
+            case "moved.fixture/models" -> new Reply(301, "https://public.fixture/models", "");
+            case "loop.fixture/models" -> new Reply(302, "https://loop.fixture/models", "");
+            case "plain.fixture/models" -> new Reply(301, "http://plain.fixture/models", "");
+            case "gateway.fixture/slash/models/", "public.fixture/models" -> new Reply(200, null, MODELS);
+            case "login.fixture/authorize" -> new Reply(200, null, "<!doctype html>");
+            default -> throw new AssertionError("Unexpected request: " + url);
+        };
+    }
+
+    /** Follows redirects as Android's HttpURLConnection does: as a GET, without Authorization on another host. */
+    private static final class Connection extends HttpURLConnection {
+        private final Map<String, String> headers = new HashMap<>();
+        private Reply reply;
+        Connection(URL url) { super(url); }
+        public void connect() { }
+        public void disconnect() { }
+        public boolean usingProxy() { return false; }
+        public void setRequestProperty(String name, String value) { headers.put(name.toLowerCase(Locale.ROOT), value); }
+        public OutputStream getOutputStream() { return new ByteArrayOutputStream(); }
+        private Reply send() throws IOException {
+            for (int redirects = 0; reply == null; redirects++) {
+                requests.add(new Request(url, method, Map.copyOf(headers)));
+                Reply next = answer(url);
+                URL target = next.location == null ? null : new URL(url, next.location);
+                if (target == null || !getInstanceFollowRedirects() || !target.getProtocol().equals(url.getProtocol())) {
+                    reply = next;
+                } else {
+                    if (redirects == 20) throw new ProtocolException("Too many follow-up requests: 21");
+                    if (!target.getHost().equals(url.getHost())) headers.remove("authorization");
+                    method = "GET";
+                    url = target;
+                }
+            }
+            return reply;
+        }
+        public int getResponseCode() throws IOException { return send().status; }
+        public String getHeaderField(String name) { return "Location".equalsIgnoreCase(name) ? reply.location : null; }
+        public InputStream getInputStream() throws IOException { return new ByteArrayInputStream(send().body.getBytes(StandardCharsets.UTF_8)); }
+        public InputStream getErrorStream() { return new ByteArrayInputStream(reply.body.getBytes(StandardCharsets.UTF_8)); }
+    }
+
+    private static void check(boolean value, String message) { checks++; if (!value) throw new AssertionError(message); }
+    private static void put(Object target, String name, Object value) throws Exception {
+        Field field = target.getClass().getDeclaredField(name); field.setAccessible(true); field.set(target, value);
+    }
+    private static AiLyricsSettings.Snapshot settings(String providerId, String baseUrl) throws Exception {
+        Field unsafe = sun.misc.Unsafe.class.getDeclaredField("theUnsafe"); unsafe.setAccessible(true);
+        AiLyricsSettings.Snapshot settings = (AiLyricsSettings.Snapshot)
+                ((sun.misc.Unsafe) unsafe.get(null)).allocateInstance(AiLyricsSettings.Snapshot.class);
+        for (Field field : AiLyricsSettings.Snapshot.class.getDeclaredFields()) {
+            field.setAccessible(true);
+            if (field.getType() == String.class) field.set(settings, "");
+            if (field.getType() == Map.class) field.set(settings, Map.of());
+            if (field.getType() == List.class) field.set(settings, List.of());
+        }
+        AiLyricsSettings.Provider provider = AiLyricsSettings.aiProviderById(providerId);
+        put(settings, "provider", provider);
+        put(settings, "uiLang", "en");
+        put(settings, "outputLang", "en");
+        put(settings, "apiKeys", KEY);
+        put(settings, "model", "fixture");
+        put(settings, "baseUrl", baseUrl);
+        put(settings, "maxTokens", 1000);
+        put(settings, "metadataTranslationEnabled", true);
+        put(settings, "defaultRule", new AiLyricsSettings.LanguageRule("default", true, false, "en"));
+        put(settings, "aiProviderOrder", List.of(providerId));
+        put(settings, "aiProviderEnabled", Map.of(providerId, true));
+        put(settings, "providerProfiles", Map.of(providerId,
+                new AiLyricsSettings.ProviderProfile(KEY, baseUrl, "fixture", 1000, .3f)));
+        return settings;
+    }
+    private static final TrackSnapshot SONG = new TrackSnapshot("曲名", "歌手", "Album", "com.spotify.music",
+            "spotify:track:0123456789012345678901", "", 10000, 1000, 1000, 1, true, null, "");
+    private static final LyricsResult LYRICS = new LyricsResult(List.of(new LyricsLine(1000, 4000, "君の声", List.of())), "fixture", "base", false);
+
+    /** Everything the page or its log can show. */
+    private static List<String> failedRequest(String errorCallback, java.util.function.BiConsumer<AiLyricsRepository, AiLyricsRepository.Callback> load)
+            throws Exception {
+        List<String> shown = new CopyOnWriteArrayList<>();
+        boolean[] failed = {false};
+        AiLyricsRepository.Callback callback = (AiLyricsRepository.Callback) java.lang.reflect.Proxy.newProxyInstance(
+                AiLyricsRepository.Callback.class.getClassLoader(), new Class<?>[]{AiLyricsRepository.Callback.class}, (proxy, method, args) -> {
+                    for (Object argument : args) if (argument instanceof String text) shown.add(text);
+                    if (method.getName().equals(errorCallback)) failed[0] = true;
+                    return null;
+                });
+        AiLyricsRepository repository = new AiLyricsRepository();
+        try {
+            load.accept(repository, callback);
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+            while (!failed[0] && System.nanoTime() < deadline) { Handler.drain(); Thread.sleep(2); }
+            check(failed[0], "the failure is reported: " + shown);
+        } finally { repository.shutdown(); Handler.drain(); }
+        return shown;
+    }
+
+    private static void redirectedRequest() throws Exception {
+        requests.clear();
+        AiLyricsSettings.Snapshot settings = settings("claude", "https://gateway.fixture/v1");
+        List<String> shown = failedRequest("onAiLyricsTaskError",
+                (repository, callback) -> repository.loadSupplements(SONG, LYRICS, settings, "ja", false, callback));
+        check(requests.stream().anyMatch(request -> request.method.equals("POST") && request.carriesKey()), "the gateway gets the request");
+        check(requests.stream().allMatch(request -> request.url.getHost().equals("gateway.fixture")),
+                "the key stays with the gateway: " + requests);
+        check(shown.stream().anyMatch(text -> text.contains("302")), "the redirect is reported: " + shown);
+    }
+
+    private static void redirectedModelLists() throws Exception {
+        for (String provider : List.of("claude", "gemini", "chatgpt")) {
+            requests.clear();
+            check(AiProviderModels.fetch(provider, "https://gateway.fixture/slash", KEY).models.size() == 1
+                    && requests.size() == 2 && requests.get(1).carriesKey(), provider + " keeps its key on the same host");
+            requests.clear();
+            check(AiProviderModels.fetch(provider, "https://moved.fixture", KEY).models.size() == 1 && requests.size() == 2,
+                    provider + " still follows a redirect to another host");
+            check(requests.get(0).carriesKey() && !requests.get(1).carriesKey()
+                    && "application/json".equals(requests.get(1).headers.get("accept")),
+                    provider + " leaves its key behind: " + requests.get(1));
+            requests.clear();
+            try { AiProviderModels.fetch(provider, "https://loop.fixture", KEY); throw new AssertionError("Endless redirect accepted"); }
+            catch (IOException expected) { check(requests.size() == 21, provider + " stops an endless redirect"); }
+            requests.clear();
+            try { AiProviderModels.fetch(provider, "https://plain.fixture", KEY); throw new AssertionError("Unencrypted redirect accepted"); }
+            catch (IOException expected) { check(requests.size() == 1, provider + " never continues without encryption"); }
+        }
+    }
+
+    public static void main(String[] args) throws Exception {
+        URL.setURLStreamHandlerFactory(protocol -> protocol.startsWith("http") ? new URLStreamHandler() {
+            protected URLConnection openConnection(URL url) { return new Connection(url); }
+        } : null);
+        redirectedRequest();
+        redirectedModelLists();
+        System.out.println("PASS " + checks + " checks: provider keys and redirects");
+    }
+}

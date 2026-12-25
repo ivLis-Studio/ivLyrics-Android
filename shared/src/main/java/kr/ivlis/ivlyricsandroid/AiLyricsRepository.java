@@ -3927,16 +3927,7 @@ final class AiLyricsRepository {
     }
 
     private String getText(String endpoint, Map<String, String> headers) throws IOException {
-        HttpURLConnection connection = (HttpURLConnection) new URL(endpoint).openConnection();
-        connection.setRequestMethod("GET");
-        connection.setConnectTimeout(CONNECT_TIMEOUT_MS);
-        connection.setReadTimeout(READ_TIMEOUT_MS);
-        connection.setUseCaches(false);
-        if (headers != null) {
-            for (Map.Entry<String, String> header : headers.entrySet()) {
-                connection.setRequestProperty(header.getKey(), header.getValue());
-            }
-        }
+        HttpURLConnection connection = AiProviderModels.openGet(endpoint, headers, CONNECT_TIMEOUT_MS, READ_TIMEOUT_MS);
         try {
             int code = connection.getResponseCode();
             String response = readResponse(connection, code >= 400);
@@ -4060,6 +4051,9 @@ final class AiLyricsRepository {
         connection.setConnectTimeout(CONNECT_TIMEOUT_MS);
         connection.setReadTimeout(READ_TIMEOUT_MS);
         connection.setDoOutput(true);
+        // Android repeats a redirected POST as a GET without its body, which no provider answers, and
+        // sends every header but Authorization with it, so another host would receive Claude's key.
+        connection.setInstanceFollowRedirects(false);
         if (sse) {
             connection.setRequestProperty("Accept", "text/event-stream");
         }

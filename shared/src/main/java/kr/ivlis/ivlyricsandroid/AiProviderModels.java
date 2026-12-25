@@ -11,6 +11,7 @@ import java.net.URL;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashSet;
@@ -22,6 +23,12 @@ import java.util.Set;
 
 /** Model discovery for the same base URL and credentials used for generation. */
 final class AiProviderModels {
+    private static final Set<String> KEY_HEADERS = new HashSet<>(Arrays.asList(
+            "authorization", "x-api-key", "x-goog-api-key"
+    ));
+    /** The limit of Android's HttpURLConnection. */
+    private static final int MAX_REDIRECTS = 20;
+
     static final class Model {
         final String id;
         final String name;
@@ -90,14 +97,59 @@ final class AiProviderModels {
         return headers;
     }
 
-    private static JSONObject request(String provider, String endpoint, String apiKey) throws Exception {
-        HttpURLConnection connection = (HttpURLConnection) new URL(endpoint).openConnection();
-        connection.setRequestMethod("GET");
-        connection.setConnectTimeout(12_000);
-        connection.setReadTimeout(12_000);
-        for (Map.Entry<String, String> header : headers(provider, apiKey).entrySet()) {
-            connection.setRequestProperty(header.getKey(), header.getValue());
+    /**
+     * Sends a GET and follows redirects like HttpURLConnection. That class drops only Authorization when a
+     * redirect leaves the host, so the key headers of Claude and Gemini would be sent to the other host.
+     */
+    static HttpURLConnection openGet(
+            String endpoint,
+            Map<String, String> headers,
+            int connectTimeoutMs,
+            int readTimeoutMs
+    ) throws IOException {
+        URL url = new URL(endpoint);
+        boolean sameHost = true;
+        for (int redirects = 0; ; redirects++) {
+            HttpURLConnection connection = (HttpURLConnection) url.openConnection();
+            connection.setRequestMethod("GET");
+            connection.setConnectTimeout(connectTimeoutMs);
+            connection.setReadTimeout(readTimeoutMs);
+            connection.setUseCaches(false);
+            connection.setInstanceFollowRedirects(false);
+            for (Map.Entry<String, String> header : headers.entrySet()) {
+                if (sameHost || !KEY_HEADERS.contains(header.getKey().toLowerCase(Locale.ROOT))) {
+                    connection.setRequestProperty(header.getKey(), header.getValue());
+                }
+            }
+            URL target;
+            try {
+                target = redirects < MAX_REDIRECTS ? redirectTarget(connection, url) : null;
+            } catch (IOException error) {
+                connection.disconnect();
+                throw error;
+            }
+            if (target == null) return connection;
+            connection.disconnect();
+            sameHost &= target.getHost().equalsIgnoreCase(url.getHost()) && port(target) == port(url);
+            url = target;
         }
+    }
+
+    /** Where this response redirects to, or null. Like HttpURLConnection, never between http and https. */
+    private static URL redirectTarget(HttpURLConnection connection, URL url) throws IOException {
+        int status = connection.getResponseCode();
+        if ((status < 300 || status > 303) && status != 307 && status != 308) return null;
+        String location = connection.getHeaderField("Location");
+        URL target = location == null ? null : new URL(url, location);
+        return target == null || !target.getProtocol().equals(url.getProtocol()) ? null : target;
+    }
+
+    private static int port(URL url) {
+        return url.getPort() < 0 ? url.getDefaultPort() : url.getPort();
+    }
+
+    private static JSONObject request(String provider, String endpoint, String apiKey) throws Exception {
+        HttpURLConnection connection = openGet(endpoint, headers(provider, apiKey), 12_000, 12_000);
         try {
             int status = connection.getResponseCode();
             if (status < 200 || status >= 300) throw new IOException("Model request failed (" + status + ")");
