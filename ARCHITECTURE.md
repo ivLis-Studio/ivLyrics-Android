@@ -176,6 +176,26 @@ the ivLyrics engine, generated in the PC repository by `.github/scripts/build_pr
   in `convert`; the page contract (`PronunciationLabProtocol`) and request bookkeeping
   (`PronunciationLabDispatcher`) are plain Java with JVM tests.
 
+## Settings, first use and sheets
+
+The settings, the first-use flow and every dialog are built from the same parts, with native widgets for input,
+focus and accessibility.
+
+- `SettingsPalette` holds the colours of both themes. Surfaces differ in lightness only, and one blue marks state
+  and current values.
+- `SettingsKit` makes rows, groups, value rows, segments, picture tiles, buttons and sliders. `SettingsControls` draws
+  the switch and the slider. `SettingsProviderList` and `SettingsReorder` are the provider lists with their drag handle, which
+  screen readers replace by "move up" and "move down" actions.
+- `SettingsSheet` is the bottom sheet for choices, confirmations and forms. `ResearchSheet` is the research page on top
+  of it, and `ReleaseNotes` picks the reader's language out of a GitHub release for the update sheet.
+- `SettingsMotion` has the durations and curves and animates page changes and rows that come and go. Every animation
+  goes straight to its end when system animations are off.
+
+`BaseLyricsActivity` builds the settings when they are first opened and each page when it is first shown. While the
+settings stand still, `prebuildNextSettingsPage` prepares the remaining pages one at a time, so opening one only shows it.
+Code outside the settings must expect their views to be null. `applyUiDirection` turns a finished page in the direction of
+the app language, which can differ from the system's.
+
 ## Editing policy
 
 Appearance controls live in shared settings and cloud sync. Video fallback selects the existing

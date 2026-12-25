@@ -145,11 +145,11 @@ The first-use regression executes the production permission action, credential v
 draft capture/restoration and in-flight button state with a controlled token validator. It also
 replays production touch dispatch with a hidden player control beneath the onboarding form:
 the form receives the gesture without revealing/consuming the underlying player controls. No Spotify
-requests are sent. `FirstUseUiRegressionTest` runs the production onboarding and first-language dialog
-in an unexported debug fixture with isolated storage. It covers light/dark, native 48dp switches and
-touches, large text/landscape/RTL scrolling, language-rule persistence, Original only/cancel/stale-song
-handling, closing uncommitted edits, and unsaved credentials across back/language changes/Activity
-recreation. Landscape tests assert the real Activity orientation and native window dimensions.
+requests are sent. `FirstUseUiRegressionTest` runs the production onboarding, the Spotify guide and the
+first-language sheet in an unexported debug fixture with isolated storage. It covers light/dark, native
+48dp switches and touches, large text/landscape/RTL scrolling, language-rule persistence, Original
+only/cancel/stale-song handling, closing uncommitted edits, and unsaved credentials across back/language
+changes/the guide/Activity recreation. Landscape tests assert the real Activity orientation and native window dimensions.
 Native taps require an attached, focused, laid-out target, completed UI frame/traversal, and
 400ms of unconditional native draw quiet (longer than stock 250ms scrolling and the regression's
 300ms queued-scroll cadence). The isolated fixture pauses only decorative background drift;
@@ -450,15 +450,43 @@ The render-idle regression also compares preview ruby draw arguments with frozen
 
 `python3 tests/run_settings_ui_regression.py` runs SDK-independent contracts against
 the production regeneration-state method and all 22 production locale tables. It
-also guards the input-height order, single dropdown chevron and debug-only offline
-callback boundaries. This is not a native layout or visual acceptance test.
+also guards the input-height order, that a page is built when it is first shown,
+and the debug-only offline callback boundaries. This is not a native layout or visual acceptance test.
 
-Run the actual Android widgets on an API 35 emulator with a software keyboard:
+Run the actual Android widgets on an API 35 emulator with a software keyboard (`hw.keyboard=no`, otherwise
+the keyboard shrinks to a small floating bar and the keyboard scenarios fail):
 
 ```sh
 ./gradlew :app:connectedDebugAndroidTest \
   -Pandroid.testInstrumentationRunnerArguments.class=kr.ivlis.ivlyricsandroid.SettingsUiRegressionTest
 ```
+
+Five classes share the work:
+
+- `SettingsUiRegressionTest` renders every page and track-popup tab in six combinations of language, size
+  and font, and taps through the production callbacks.
+- `SettingsInteractionRegressionTest` uses the pages with fingers, a remote, a keyboard and the actions of a
+  screen reader: double taps, early swipes, typed numbers, the keyboard over a field, rows that apply only
+  sometimes, rotation, a language change, Activity recreation, and the menus over the lyrics.
+- `SettingsProviderRegressionTest` drags providers, switches them during a drag, opens their pages, and checks
+  that a page edits only its own provider and that pages built ahead leave typed text and running requests alone.
+- `SettingsSheetRegressionTest` opens every sheet, leaves it in every way, searches and chooses, and types
+  with the keyboard over it.
+- `SettingsLayoutRegressionTest` gives the display other sizes (320dp to 800dp, upright and on its side, with
+  fonts up to 2×) and looks at every page, provider, popup tab and sheet. It reports each text that is
+  clipped, ends in an ellipsis or is torn inside a word, each control under 48dp, without a name or without a
+  role, and in both themes each text with a contrast under 4.5:1. The options of motion lyrics must show safe
+  mode without scrolling on a phone in landscape. It covers the languages that break first. All 22 take about
+  half an hour:
+
+```sh
+./gradlew :app:connectedDebugAndroidTest \
+  -Pandroid.testInstrumentationRunnerArguments.class=kr.ivlis.ivlyricsandroid.SettingsLayoutRegressionTest \
+  -Pandroid.testInstrumentationRunnerArguments.languages=all
+```
+
+The last four extend `UiDriver`. It sends real touches to views that are at rest and whose window would
+receive them, waits for states instead of times, and puts the display, rotation and animation settings back.
 
 Runner: `androidx.test.runner.AndroidJUnitRunner`. The unexported
 `SettingsUiHarnessActivity` is in `app/src/debug` only. It builds the production
@@ -468,9 +496,10 @@ search at debug overrides. No Spotify installation, account, API key or real
 repository request is needed. Actual `MotionEvent` taps verify saved switch state,
 regeneration loading/duplicate-click protection, and video/search callback wiring.
 
-Five scenarios cover Korean 320×640 dp portrait, Korean 568×320 dp landscape at
-1.6× font, English 280 dp width at 1.8×, German landscape at 2× and Arabic RTL at
-1.6×. Native view captures named `settings-*`/`track-*` use those deterministic
+The six scenarios of `SettingsUiRegressionTest` cover Korean 320×640 dp portrait, Korean
+568×320 dp landscape at 1.6× font, English 280 dp width at 1.8× upright and in
+landscape, German landscape at 2× and Arabic RTL at 1.6×. Two of them show the
+settings as they are inside Spotify. Native view captures named `settings-*`/`track-*` use those deterministic
 component dimensions. Separate `window-*` captures are real emulator windows,
 including tapped controls and the software keyboard. Files ending in
 `-software-root-diagnostic.png` always use `View.draw` on the actual window tree;
@@ -480,7 +509,7 @@ The keyboard phase restores the real window, taps its native search editor,
 waits for a focused/active input connection, and requires actual IME visibility
 from the activity's framework window insets (not just a successful show request).
 Tests measure 48 dp inputs,
-buttons and visible hit rectangles, text clipping, exactly one dropdown chevron,
+buttons and visible hit rectangles, text clipping, provider rows and value rows,
 and the actual rendered switch-thumb aspect and drawable padding (including
 disabled-state alpha). Native editor checks also verify that positive/negative
 text scrolling does not move the clipped touch frame; pointer coordinates use

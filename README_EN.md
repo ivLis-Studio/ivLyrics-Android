@@ -91,7 +91,7 @@ Translations and pronunciation are cached. Clear AI cache, current-song lyrics, 
 
 ## Make it your own
 
-- Use **Appearance** for fonts, alignment, and backgrounds, and **Player** for landscape, PiP, and Vinyl options. Tapping the title opens Spotify by default; the action is configurable.
+- Use **Appearance** for fonts, alignment, and backgrounds, **Player** for landscape and PiP, and **Vinyl mode** for the record screen. Tapping the title opens Spotify by default; the action is configurable.
 - Adjust timing globally, per song, or per Bluetooth device in 10ms, 50ms, or 100ms steps. **Positive values show lyrics earlier; negative values show them later.**
 - Monthly supporters signed in with Discord can save Android settings to the cloud under **Advanced**. API keys, account information, per-song offsets, and downloaded models are excluded.
 
