@@ -245,11 +245,58 @@ public final class LyricsCanvasDriver {
             if (frame == 120) view.setResult(LyricsResult.empty("No lyrics for this song"));
             return position;
         });
-        // Annotated rows; the annotations are there before any row is laid out.
-        play("annotated", 1500, 5_000d, view -> {
-            karaoke.apply(view);
-            view.setCulturalAnnotations(annotations(), AiLyricsSettings.CULTURAL_FONT_PRETENDARD, 14, 300, 60);
-        }, (view, frame, position) -> frame == 600 ? position + 20_000d : position);
+        // The frozen view loses markers of rows it wraps ahead (see annotationMarkers), so these arrive after that.
+        play("annotated", 1500, 5_000d, karaoke, (view, frame, position) -> {
+            if (frame == 40) view.setCulturalAnnotations(annotations(), AiLyricsSettings.CULTURAL_FONT_PRETENDARD, 14, 300, 60);
+            return frame == 600 ? position + 20_000d : position;
+        });
+    }
+
+    /** Notes under a line whose lyric does not show their marker, after the page changed its width. */
+    private static int annotationMarkers() {
+        List<LyricsLine> lines = new ArrayList<>();
+        List<CulturalAnnotation> notes = new ArrayList<>();
+        for (int index = 0; index < 24; index++) {
+            String text = "word" + index + " in a line";
+            List<LyricsLine.VocalPart> parts = index % 4 != 3 ? Collections.emptyList()
+                    : List.of(new LyricsLine.VocalPart("lead", "lead", "", "vocal", text, syllables(text, index * 2_000L, index * 2_000L + 1_800L, 3)));
+            lines.add(new LyricsLine(index * 2_000L, index * 2_000L + 1_800L, text,
+                    index % 2 == 0 ? Collections.emptyList() : syllables(text, index * 2_000L, index * 2_000L + 1_800L, 2), "", "vocal", parts));
+            notes.add(new CulturalAnnotation(index, "word" + index, "Note " + index));
+        }
+        LyricsView view = view(created -> {
+            created.setResult(new LyricsResult(lines, "Fixture", "", false));
+            created.setCulturalAnnotations(notes, AiLyricsSettings.CULTURAL_FONT_PRETENDARD, 14, 300, 60);
+        });
+        Canvas canvas = new Canvas();
+        long nanos = SystemClock.now * 1_000_000L;
+        int lost = 0;
+        String shown = "";
+        for (int frame = 0; frame < 24 * 120; frame++) {
+            nanos += FRAME_NANOS;
+            SystemClock.now = nanos / 1_000_000L + 2L;
+            view.runQueue();
+            if (frame == 60) view.size(980, 1720);
+            view.setPlaybackFrame(frame * FRAME_NANOS / 1_000_000d, nanos);
+            canvas.target = new StringBuilder();
+            if (view.frame(canvas, nanos / 1_000_000L)) shown = canvas.target.toString();
+            if (frame % 120 != 100) continue;
+            int line = frame / 120;
+            StringBuilder texts = new StringBuilder();
+            String last = "";
+            for (String operation : shown.split("\n")) {
+                if (!operation.startsWith("text \"")) continue;
+                String text = operation.substring(6, operation.indexOf('"', 6));
+                // A sung piece is drawn twice, the filled one over the unsung one.
+                if (!text.equals(last)) texts.append(text);
+                last = text;
+            }
+            // Rows are drawn from the top: this line's lyric stands between the note above it and its own.
+            int note = texts.lastIndexOf("1. Note " + line);
+            if (note < 0) throw new AssertionError("note " + line + " is not shown");
+            if (!texts.substring(Math.max(0, texts.lastIndexOf("1. Note ", note - 1)), note).contains("[1]")) lost++;
+        }
+        return lost;
     }
 
     private static LyricsResult partly(int supplemented) {
@@ -306,6 +353,10 @@ public final class LyricsCanvasDriver {
     }
 
     public static void main(String[] arguments) throws Exception {
+        if (arguments[0].equals("markers")) {
+            System.out.println(annotationMarkers());
+            return;
+        }
         if (arguments[0].equals("measure")) {
             Setup karaoke = view -> {
                 view.setJapaneseFuriganaEnabled(true);

@@ -1852,6 +1852,8 @@ public final class LyricsView extends View {
         if (line == null) {
             return;
         }
+        // The same rows, under the same keys, as buildLyricGroups: annotated text included.
+        List<CulturalAnnotation> annotations = lineRenderInput(line, lineIndex).annotations;
         if (line.vocalParts != null && !line.vocalParts.isEmpty()) {
             int renderIndex = 0;
             for (int rolePass = 0; rolePass < 2; rolePass++) {
@@ -1862,9 +1864,9 @@ public final class LyricsView extends View {
                     }
                     cachedRows(
                             "line:" + lineIndex + ":part:" + partKey(part, renderIndex) + typographyCacheKey(AiLyricsSettings.TYPO_LYRICS_ORIGINAL),
-                            part.text,
+                            CulturalAnnotation.annotateText(part.text, annotations),
                             japaneseFuriganaEnabled ? part.furiganaText : "",
-                            part.syllables,
+                            CulturalAnnotation.annotateSyllables(part.text, part.syllables, annotations),
                             part.startTimeMs,
                             part.endTimeMs,
                             textSize
@@ -1874,7 +1876,15 @@ public final class LyricsView extends View {
             }
             return;
         }
-        cachedRows("line:" + lineIndex + typographyCacheKey(AiLyricsSettings.TYPO_LYRICS_ORIGINAL), line.text, japaneseFuriganaEnabled ? line.furiganaText : "", line.syllables, line.startTimeMs, line.endTimeMs, textSize);
+        cachedRows(
+                "line:" + lineIndex + typographyCacheKey(AiLyricsSettings.TYPO_LYRICS_ORIGINAL),
+                CulturalAnnotation.annotateText(line.text, annotations),
+                japaneseFuriganaEnabled ? line.furiganaText : "",
+                CulturalAnnotation.annotateSyllables(line.text, line.syllables, annotations),
+                line.startTimeMs,
+                line.endTimeMs,
+                textSize
+        );
     }
 
     private boolean hasTimedKaraokeData(List<LyricsLine> lyricLines) {

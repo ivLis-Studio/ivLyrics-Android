@@ -5,6 +5,7 @@ Both versions run on recording Android stubs (tests/canvas) and play the same so
 timing, every script, effect and speaker, duets, supplements that stream in, interludes, furigana,
 annotations, seeks, pauses, a manual scroll, resizes and changed settings. Every canvas call with its
 exact arguments and paint is compared for every display frame. No device rasterization or frame rate.
+Annotated lines must also keep their markers after a resize, which the frozen version lost.
 """
 from pathlib import Path
 import subprocess
@@ -40,13 +41,14 @@ for view in VIEWS:
     (frozen / f"{view}.java").write_bytes(subprocess.check_output(["git", "show", f"{BASELINE}:{path}"], cwd=ROOT))
 versions = {"baseline": build("baseline", sorted(frozen.glob("*.java"))),
             "candidate": build("candidate", [SHARED / f"{view}.java" for view in VIEWS])}
-frames, output = {}, {}
+frames, output, lost_markers = {}, {}, {}
 for name, entries in versions.items():
     log = work / f"{name}-frames.txt"
     command = [java_tool("java"), "-cp", entries, "kr.ivlis.ivlyricsandroid.LyricsCanvasDriver"]
     output[name] = (subprocess.check_output(command + [str(log)], text=True)
                     + subprocess.check_output(command + ["measure"], text=True)).splitlines()
     frames[name] = log.read_text().splitlines()
+    lost_markers[name] = int(subprocess.check_output(command + ["markers"], text=True))
 
 report = [f"Frozen baseline: {BASELINE}"]
 failed = False
@@ -60,6 +62,11 @@ for before, after in zip(frames["baseline"], frames["candidate"]):
 for scenario, differing in first.items():
     failed = True
     report.append(f"FAIL: {scenario}: {len(differing)} frames show something else, first {differing[0]}")
+# Rows wrapped ahead after a resize used to replace the annotated ones: their [n] markers were gone.
+report.append(f"annotated lines without their marker after a resize: {lost_markers['baseline']} -> {lost_markers['candidate']}")
+if lost_markers["candidate"] or not lost_markers["baseline"]:
+    failed = True
+    report.append("FAIL: annotation markers")
 report += [f"{name}: {line}" for name in versions for line in output[name]]
 report.append(f"{len(frames['candidate'])} display frames compared")
 (work / "result.txt").write_text("\n".join(report) + "\n")
