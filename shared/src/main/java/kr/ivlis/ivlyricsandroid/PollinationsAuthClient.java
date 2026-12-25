@@ -6,8 +6,10 @@ import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
+import java.io.InterruptedIOException;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
+import java.net.SocketTimeoutException;
 import java.net.URL;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
@@ -47,7 +49,16 @@ final class PollinationsAuthClient {
     TokenPollResult pollDeviceToken(String deviceCode) throws IOException {
         JSONObject body = new JSONObject();
         put(body, "device_code", deviceCode == null ? "" : deviceCode.trim());
-        JSONObject data = postJsonAllowPollPending(AUTH_BASE_URL + "/api/device/token", body);
+        JSONObject data;
+        try {
+            data = postJsonAllowPollPending(AUTH_BASE_URL + "/api/device/token", body);
+        } catch (IOException error) {
+            boolean interrupted = error instanceof InterruptedIOException && !(error instanceof SocketTimeoutException);
+            if (interrupted || error instanceof LoginRejectedException) throw error;
+            // The browser covers the app during the login, and Android can cut off its network there, for
+            // example with Data Saver. The code stays valid, so the caller asks again until it expires.
+            return TokenPollResult.pending(false);
+        }
         String error = data.optString("error", "").trim();
         if ("authorization_pending".equals(error) || "slow_down".equals(error)) {
             return TokenPollResult.pending("slow_down".equals(error));
@@ -129,7 +140,7 @@ final class PollinationsAuthClient {
                 return data;
             }
             if (code < 200 || code >= 300 || !error.trim().isEmpty()) {
-                throw new IOException(extractErrorMessage(response, code));
+                throw new LoginRejectedException(extractErrorMessage(response, code));
             }
             return data;
         } catch (Exception error) {
@@ -227,6 +238,13 @@ final class PollinationsAuthClient {
 
     private String urlQuery(String value) throws IOException {
         return URLEncoder.encode(value == null ? "" : value, StandardCharsets.UTF_8.name());
+    }
+
+    /** The server answered and ended the login, for example because the code expired or was denied. */
+    private static final class LoginRejectedException extends IOException {
+        LoginRejectedException(String message) {
+            super(message);
+        }
     }
 
     static final class DeviceCode {

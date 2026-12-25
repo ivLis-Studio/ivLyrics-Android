@@ -92,6 +92,53 @@ public final class AiModelsRegression {
             try { AiProviderModels.fetch("chatgpt", base + "/denied", "fixture"); throw new AssertionError("401 accepted"); }
             catch (java.io.IOException expected) { check(expected.getMessage().contains("401"), "HTTP error propagated"); }
         } finally { server.stop(0); }
+        deviceLogin();
         System.out.println("AI model regression: " + checks + " checks passed");
+    }
+
+    /** The user logs in with a browser on top of the app, where Android may cut off the app's network. */
+    private static void deviceLogin() throws Exception {
+        Object[] answer = new Object[1];
+        java.net.URL.setURLStreamHandlerFactory(protocol -> !protocol.equals("https") ? null : new java.net.URLStreamHandler() {
+            protected java.net.URLConnection openConnection(java.net.URL url) {
+                return new java.net.HttpURLConnection(url) {
+                    public void connect() { }
+                    public void disconnect() { }
+                    public boolean usingProxy() { return false; }
+                    public java.io.OutputStream getOutputStream() { return new java.io.ByteArrayOutputStream(); }
+                    public int getResponseCode() throws java.io.IOException {
+                        if (answer[0] instanceof java.io.IOException failure) throw failure;
+                        return Integer.parseInt(((String) answer[0]).substring(0, 3));
+                    }
+                    public java.io.InputStream getErrorStream() { return getInputStream(); }
+                    public java.io.InputStream getInputStream() {
+                        return new java.io.ByteArrayInputStream(((String) answer[0]).substring(4).getBytes(StandardCharsets.UTF_8));
+                    }
+                };
+            }
+        });
+        PollinationsAuthClient client = new PollinationsAuthClient();
+        answer[0] = "400 {\"error\":\"authorization_pending\"}";
+        check(client.pollDeviceToken("code").pending && !client.pollDeviceToken("code").slowDown, "An open login is pending");
+        answer[0] = "400 {\"error\":\"slow_down\"}";
+        check(client.pollDeviceToken("code").slowDown, "The server can slow polling down");
+        for (java.io.IOException failure : List.of(new java.net.UnknownHostException("Unable to resolve host"),
+                new java.net.ConnectException("Network is unreachable"), new java.net.SocketException("Connection reset"),
+                new java.net.SocketTimeoutException("timeout"))) {
+            answer[0] = failure;
+            check(client.pollDeviceToken("code").pending, "A lost connection does not end the login: " + failure);
+        }
+        answer[0] = "502 <html>Bad gateway</html>";
+        check(client.pollDeviceToken("code").pending, "A gateway page does not end the login");
+        answer[0] = "200 {\"access_token\":\"token\"}";
+        check(client.pollDeviceToken("code").accessToken.equals("token"), "The login completes after a lost connection");
+        for (String error : List.of("expired_token", "access_denied")) {
+            answer[0] = "400 {\"error\":\"" + error + "\"}";
+            try { client.pollDeviceToken("code"); throw new AssertionError(error + " accepted"); }
+            catch (java.io.IOException expected) { check(expected.getMessage().equals(error), error + " ends the login"); }
+        }
+        answer[0] = new java.io.InterruptedIOException("thread interrupted");
+        try { client.pollDeviceToken("code"); throw new AssertionError("Interruption ignored"); }
+        catch (java.io.InterruptedIOException expected) { check(true, "A closed page ends the login"); }
     }
 }
