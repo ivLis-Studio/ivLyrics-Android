@@ -8,6 +8,7 @@ slide through SlidingTextView the same way. Every canvas call with its exact arg
 compared for every display frame. No device rasterization or frame rate.
 Annotated lines must also keep their markers after a resize, which the frozen version lost, and a page
 scrolled while paused must return to the current line with animations off, which it did not after a fling.
+Titles must stand at the side the page or a right-to-left title begins at, which the frozen one ignored.
 """
 from pathlib import Path
 import subprocess
@@ -43,7 +44,7 @@ for view in VIEWS:
     (frozen / f"{view}.java").write_bytes(subprocess.check_output(["git", "show", f"{BASELINE}:{path}"], cwd=ROOT))
 versions = {"baseline": build("baseline", sorted(frozen.glob("*.java"))),
             "candidate": build("candidate", [SHARED / f"{view}.java" for view in VIEWS])}
-frames, output, lost_markers, stranded = {}, {}, {}, {}
+frames, output, lost_markers, stranded, misplaced = {}, {}, {}, {}, {}
 for name, entries in versions.items():
     log = work / f"{name}-frames.txt"
     command = [java_tool("java"), "-cp", entries, "kr.ivlis.ivlyricsandroid.LyricsCanvasDriver"]
@@ -52,6 +53,7 @@ for name, entries in versions.items():
     frames[name] = log.read_text().splitlines()
     lost_markers[name] = int(subprocess.check_output(command + ["markers"], text=True))
     stranded[name] = int(subprocess.check_output(command + ["scrolls"], text=True))
+    misplaced[name] = int(subprocess.check_output(command + ["titles"], text=True))
 
 report = [f"Frozen baseline: {BASELINE}"]
 failed = False
@@ -75,6 +77,10 @@ report.append(f"paused scrolls that never return with animations off: {stranded[
 if stranded["candidate"] or not stranded["baseline"]:
     failed = True
     report.append("FAIL: return to playback")
+report.append(f"titles at the wrong side in right-to-left text or layout: {misplaced['baseline']} -> {misplaced['candidate']}")
+if misplaced["candidate"] or not misplaced["baseline"]:
+    failed = True
+    report.append("FAIL: right-to-left titles")
 report += [f"{name}: {line}" for name in versions for line in output[name]]
 report.append(f"{len(frames['candidate'])} display frames compared")
 (work / "result.txt").write_text("\n".join(report) + "\n")

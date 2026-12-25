@@ -7,6 +7,7 @@ package android.graphics;
 public class Canvas {
     public StringBuilder target;
     public long calls, layers;
+    public float textX;
     private int depth = 1;
 
     private boolean begin(String name, float... values) {
@@ -41,6 +42,7 @@ public class Canvas {
     public void drawPath(Path path, Paint paint) { calls++; if (target != null) { target.append("path ").append(path); end(paint); } }
     public void drawText(String text, float x, float y, Paint paint) {
         calls++;
+        textX = x;
         if (target != null) { target.append("text \"").append(text).append("\" "); begin("at", x, y); end(paint); }
     }
 }

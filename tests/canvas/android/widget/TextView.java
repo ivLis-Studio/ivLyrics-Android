@@ -2,12 +2,13 @@ package android.widget;
 
 import android.content.Context;
 import android.text.TextPaint;
+import android.view.Gravity;
 import android.view.View;
 
 public class TextView extends View {
     private final TextPaint paint = new TextPaint();
     private CharSequence text = "";
-    private int color = 0xFFFFFFFF, gravity;
+    private int color = 0xFFFFFFFF, gravity = Gravity.TOP | Gravity.START;
     public TextView(Context context) { super(context); setText(""); }
     public TextView(Context context, android.util.AttributeSet attributes) { this(context); }
     public TextPaint getPaint() { return paint; }

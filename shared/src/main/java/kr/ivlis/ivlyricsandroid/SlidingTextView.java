@@ -9,6 +9,7 @@ import android.graphics.PorterDuff;
 import android.graphics.PorterDuffXfermode;
 import android.graphics.Shader;
 import android.os.SystemClock;
+import android.text.TextDirectionHeuristics;
 import android.util.AttributeSet;
 import android.util.TypedValue;
 import android.view.Gravity;
@@ -91,6 +92,11 @@ final class SlidingTextView extends TextView {
         float fadeWidth = edgeFadeWidth(availableWidth);
         float startX = availableLeft + fadeWidth;
         float endX = availableRight - fadeWidth - textWidth;
+        if (beginsAtRight(text)) {
+            float leftEnd = startX;
+            startX = endX;
+            endX = leftEnd;
+        }
         long moveMs = slideMoveMs(textWidth, availableWidth);
         long elapsed = (SystemClock.uptimeMillis() - animationStartMs) % (2L * (EDGE_HOLD_MS + moveMs));
         float x = startX + (endX - startX) * slideFraction(elapsed, moveMs);
@@ -110,16 +116,22 @@ final class SlidingTextView extends TextView {
 
     private void drawStaticText(Canvas canvas, String text, float textWidth, float left, float right) {
         Paint paint = getPaint();
-        int horizontalGravity = getGravity() & Gravity.HORIZONTAL_GRAVITY_MASK;
+        int horizontalGravity = Gravity.getAbsoluteGravity(getGravity(), getLayoutDirection())
+                & Gravity.HORIZONTAL_GRAVITY_MASK;
         float x;
         if (horizontalGravity == Gravity.CENTER_HORIZONTAL) {
             x = left + (right - left - textWidth) * 0.5f;
-        } else if (horizontalGravity == Gravity.END) {
+        } else if (textWidth > right - left ? beginsAtRight(text) : horizontalGravity == Gravity.RIGHT) {
+            // Too long to fit and not sliding, a title shows its beginning.
             x = right - textWidth;
         } else {
             x = left;
         }
         canvas.drawText(text, x, baseline(), paint);
+    }
+
+    private static boolean beginsAtRight(String text) {
+        return TextDirectionHeuristics.FIRSTSTRONG_LTR.isRtl(text, 0, text.length());
     }
 
     private long slideMoveMs(float textWidth, float availableWidth) {

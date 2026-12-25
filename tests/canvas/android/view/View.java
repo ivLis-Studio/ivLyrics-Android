@@ -10,9 +10,10 @@ import java.util.List;
 public class View {
     public static final int VISIBLE = 0, INVISIBLE = 4, GONE = 8, NO_ID = -1;
     public static final int IMPORTANT_FOR_ACCESSIBILITY_YES = 1;
+    public static final int LAYOUT_DIRECTION_LTR = 0, LAYOUT_DIRECTION_RTL = 1;
     private final Context context;
     private final List<Object[]> queue = new ArrayList<>();
-    private int width, height, paddingLeft, paddingTop, paddingRight, paddingBottom;
+    private int width, height, paddingLeft, paddingTop, paddingRight, paddingBottom, layoutDirection;
     private boolean dirty = true, dirtyNextFrame;
     private long drawingTime;
     public long draws;
@@ -29,6 +30,8 @@ public class View {
     public int getPaddingTop() { return paddingTop; }
     public int getPaddingRight() { return paddingRight; }
     public int getPaddingBottom() { return paddingBottom; }
+    public void setLayoutDirection(int value) { layoutDirection = value; dirty = true; }
+    public int getLayoutDirection() { return layoutDirection; }
     public ViewParent getParent() { return null; }
     public long getDrawingTime() { return drawingTime; }
     public void getLocationOnScreen(int[] location) { location[0] = location[1] = 0; }

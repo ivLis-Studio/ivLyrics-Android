@@ -238,9 +238,10 @@ resizes, settings changed under a playing song and disabled motion. Annotated li
 their `[1]` markers when the page changes width, which the frozen view lost. A page scrolled while
 paused must return to the current line with animations off, where the frozen view stayed after a
 fling or a cancelled drag. Titles that slide because they are too long play the same way at 60 and
-120 Hz; the view may draw fewer frames, never show a different one. It also prints the bytes each
-version allocates per frame, for comparison only. Text widths are synthetic; it does not claim
-device rasterization or frame rate.
+120 Hz; the view may draw fewer frames, never show a different one. In a right-to-left layout a
+title stands at the right, and one in a right-to-left script slides from its own beginning, both of
+which the frozen view had at the left. It also prints the bytes each version allocates per frame, for
+comparison only. Text widths are synthetic; it does not claim device rasterization or frame rate.
 
 The frame-layout-pool regression reproduces the eleventh-row overflow in frozen
 commit `1c8314c`, then runs the current production frame bounds and layout pool.

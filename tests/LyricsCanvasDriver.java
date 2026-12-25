@@ -203,6 +203,45 @@ public final class LyricsCanvasDriver {
         System.out.println("draws " + name + ' ' + view.draws + ' ' + frames);
     }
 
+    /**
+     * Where titles stand in both layout directions: against the side the page begins at, or, too long
+     * for the page, at their own beginning, from which they slide. Returns how many stand wrong.
+     */
+    private static int misplacedTitles() {
+        String latin = "Someone With A Long Name (Original Television Soundtrack) [Remastered]";
+        String arabic = "أغنية طويلة جدا لا يتسع لها عرض الصفحة في التطبيق أبدا (نسخة جديدة)";
+        int misplaced = 0;
+        for (boolean rtl : new boolean[]{false, true}) {
+            for (String title : new String[]{"Short", "قصير", latin, arabic}) {
+                for (boolean animated : new boolean[]{true, false}) {
+                    SystemClock.now = 100_000L;
+                    ValueAnimator.enabled = animated;
+                    SlidingTextView view = new SlidingTextView(new Context());
+                    view.setEdgeFadeEnabled(false);
+                    view.attach();
+                    view.setLayoutDirection(rtl ? android.view.View.LAYOUT_DIRECTION_RTL : android.view.View.LAYOUT_DIRECTION_LTR);
+                    view.setText(title);
+                    view.getPaint().setTextSize(77f);
+                    view.size(932, 104);
+                    float right = 932f - view.getPaint().measureText(title);
+                    if ((right < 0f) != (title.length() > 10)) throw new AssertionError(title + " is not of the length meant");
+                    Canvas canvas = new Canvas();
+                    view.frame(canvas, SystemClock.now);
+                    boolean wrong = canvas.textX != ((right < 0f ? title == arabic : rtl) ? right : 0f);
+                    if (right < 0f && animated) {
+                        // It rests, slides for at most 5.6 seconds and rests at its end.
+                        SystemClock.now += 7_000L;
+                        view.invalidate();
+                        view.frame(canvas, SystemClock.now);
+                        wrong |= canvas.textX != (title == arabic ? 0f : right);
+                    }
+                    if (wrong) misplaced++;
+                }
+            }
+        }
+        return misplaced;
+    }
+
     private static double paused(double position) { return -position - 1d; }
 
     /** Seeks both ways, pauses, a manual scroll with a fling, a drag another window cancels, a page resize and a cover. */
@@ -431,6 +470,10 @@ public final class LyricsCanvasDriver {
     public static void main(String[] arguments) throws Exception {
         if (arguments[0].equals("markers")) {
             System.out.println(annotationMarkers());
+            return;
+        }
+        if (arguments[0].equals("titles")) {
+            System.out.println(misplacedTitles());
             return;
         }
         if (arguments[0].equals("scrolls")) {
