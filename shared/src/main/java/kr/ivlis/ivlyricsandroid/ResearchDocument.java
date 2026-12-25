@@ -8,6 +8,7 @@ import org.json.JSONTokener;
 import java.net.URL;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -284,6 +285,7 @@ final class ResearchDocument {
 
     static ResearchDocument fromProviderJson(JSONObject root, String targetLang) {
         if (root == null) return null;
+        dropNulls(root);
         JSONObject metadata = root.optJSONObject("metadata");
         JSONObject thesisObject = root.optJSONObject("editorial_thesis");
         JSONObject hookObject = thesisObject == null ? null : thesisObject.optJSONObject("hook");
@@ -332,6 +334,27 @@ final class ResearchDocument {
                 quality == null ? "" : quality.optString("confidence", "")
         );
         return result.hasContent() ? result : null;
+    }
+
+    /** AI providers may write null for a field without evidence, and Android's optString reads it as "null". */
+    private static void dropNulls(Object value) {
+        if (value instanceof JSONObject) {
+            JSONObject object = (JSONObject) value;
+            List<String> unknown = new ArrayList<>();
+            Iterator<String> keys = object.keys();
+            while (keys.hasNext()) {
+                String key = keys.next();
+                if (object.isNull(key)) unknown.add(key);
+                else dropNulls(object.opt(key));
+            }
+            for (String key : unknown) object.remove(key);
+        } else if (value instanceof JSONArray) {
+            JSONArray array = (JSONArray) value;
+            for (int index = array.length() - 1; index >= 0; index--) {
+                if (array.isNull(index)) array.remove(index);
+                else dropNulls(array.opt(index));
+            }
+        }
     }
 
     static String buildPrompt(TrackSnapshot track, LyricsResult lyrics, AiLyricsSettings.Language language) {
@@ -412,7 +435,7 @@ final class ResearchDocument {
                 "core_interpretation", "literary_interpretation", "music_interpretation", "career_interpretation",
                 "reinterpretation", "editorial_note"};
         for (String field : scalarFields) addUnique(output, object.optString(field, ""));
-        java.util.Iterator<String> keys = object.keys();
+        Iterator<String> keys = object.keys();
         while (keys.hasNext() && output.size() < 14) {
             String key = keys.next();
             if ("paragraphs".equals(key) || "headline".equals(key) || "title".equals(key)

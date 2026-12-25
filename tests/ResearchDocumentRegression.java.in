@@ -1,0 +1,66 @@
+package kr.ivlis.ivlyricsandroid;
+
+import java.util.List;
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+/** The desktop JSON library reads null as the fallback; these classes read it like Android's. */
+public final class ResearchDocumentRegression {
+    private static int checks;
+    private static void check(boolean value, String message) { checks++; if (!value) throw new AssertionError(message); }
+
+    private static final class AndroidObject extends JSONObject {
+        @Override public String optString(String key) { return optString(key, ""); }
+        @Override public String optString(String key, String fallback) {
+            Object value = opt(key);
+            return value == null ? fallback : value.toString();
+        }
+    }
+    private static final class AndroidArray extends JSONArray {
+        @Override public String optString(int index) { return optString(index, ""); }
+        @Override public String optString(int index, String fallback) {
+            Object value = opt(index);
+            return value == null ? fallback : value.toString();
+        }
+    }
+    private static Object android(Object value) {
+        if (value instanceof JSONObject source) {
+            AndroidObject result = new AndroidObject();
+            for (String key : source.keySet()) result.put(key, android(source.get(key)));
+            return result;
+        }
+        if (value instanceof JSONArray source) {
+            AndroidArray result = new AndroidArray();
+            for (int index = 0; index < source.length(); index++) result.put(android(source.get(index)));
+            return result;
+        }
+        return value;
+    }
+
+    private static final String ANSWER = """
+            {"language":"en","metadata":{"title":"Song","title_original":null,"artist":null,"artist_original":"Artist"},
+             "editorial_thesis":{"one_sentence":"A thesis","expanded":null,"hook":{"surprise":null}},
+             "introduction":{"headline":null,"paragraphs":["First",null,"Second"],"editorial_note":null},
+             "music_analysis":{"headline":"Sound","tempo":null,"vocal":"Soft","paragraphs":null},
+             "trivia":{"items":[{"title":null,"body":"A fact","why_interesting":null,"source_url":null},null],
+               "timeline":[{"date":"2020","event":null,"title":"Release","source_url":null}]},
+             "final_critique":{"one_line":null},"sources":[{"title":null,"url":"https://example.com/a"}],
+             "research_quality":{"confidence":null}}""";
+
+    public static void main(String[] args) throws Exception {
+        ResearchDocument document = ResearchDocument.fromProviderJson((JSONObject) android(new JSONObject(ANSWER)), "en");
+        String shown = document.toJson().toString();
+        check(!shown.contains("null"), "unknown values are not shown: " + shown);
+        check(document.title.equals("Song") && document.artist.equals("Artist") && document.thesis.equals("A thesis"), "known values and fallbacks stay");
+        check(document.sections.get(0).paragraphs.equals(List.of("First", "Second")), "paragraphs keep their order: " + document.sections.get(0).paragraphs);
+        check(document.sections.stream().anyMatch(section -> section.headline.equals("Sound") && section.details.contains("Soft")), "details stay");
+        check(document.funFacts.size() == 1 && document.funFacts.get(0).body.equals("A fact"), "facts stay");
+        check(document.timeline.get(0).event.equals("Release"), "an unknown event falls back to its title");
+        check(document.sources.get(0).displayTitle().equals("example.com"), "a source without a title shows its site");
+        check(document.pullQuote.isEmpty() && document.confidence.isEmpty(), "optional values stay empty");
+        ResearchDocument untouched = ResearchDocument.fromProviderJson(
+                (JSONObject) android(new JSONObject("{\"metadata\":{\"title\":\"null\"},\"editorial_thesis\":{\"one_sentence\":\"About null\"}}")), "en");
+        check(untouched.title.equals("null") && untouched.thesis.equals("About null"), "a title that really is \"null\" stays");
+        System.out.println("PASS " + checks + " checks: unknown values in AI research answers");
+    }
+}

@@ -39,6 +39,7 @@ python3 tests/run_supplement_loading_regression.py
 python3 tests/run_repository_completion_regression.py
 python3 tests/run_saved_keys_regression.py
 python3 tests/run_provider_key_regression.py
+python3 tests/run_research_document_regression.py
 python3 tests/run_furigana_loading_regression.py
 python3 tests/run_furigana_webview_regression.py
 python3 tests/run_pronunciation_lab_regression.py
@@ -278,6 +279,8 @@ The provider-key regression sends lyrics requests and model list requests to syn
 redirects are followed as Android's HttpURLConnection follows them. An API key must never reach another
 host, while a redirect on the same host and a public model list elsewhere keep working. An error that
 quotes a Gemini URL must not show or log the key in it.
+The research-document regression parses an AI research answer with null values the way Android's JSON
+classes read them, as the text "null". None of them may appear on the page.
 The furigana-loading regression checks that in-flight requests survive cache resets
 and finish through success, error or the existing timeout. It also covers repeated
 cold/warm loads, ignored superseded requests, track changes and a distinct furigana
