@@ -4155,7 +4155,14 @@ public class BaseLyricsActivity extends Activity implements
                 ViewGroup.LayoutParams.MATCH_PARENT
         ));
 
-        LinearLayout player = new LinearLayout(this);
+        LinearLayout player = new LinearLayout(this) {
+            @Override protected void onMeasure(int widthSpec, int heightSpec) {
+                // As ever, the buttons may use the space the page keeps clear at its lower end.
+                fitLandscapeArtwork(View.MeasureSpec.getSize(widthSpec),
+                        View.MeasureSpec.getSize(heightSpec) + page.getPaddingBottom() - dp(4));
+                super.onMeasure(widthSpec, heightSpec);
+            }
+        };
         player.setOrientation(LinearLayout.VERTICAL);
         player.setGravity(Gravity.CENTER_HORIZONTAL);
         player.setClipChildren(false);
@@ -4485,6 +4492,23 @@ public class BaseLyricsActivity extends Activity implements
                 Math.round(metrics.widthPixels * widthFraction)
         );
         return Math.max(dp(tablet ? 190 : 132), size);
+    }
+
+    /** The cover gives way in a low window. The buttons under it were cut off by the edge of the screen. */
+    private void fitLandscapeArtwork(int width, int room) {
+        int exact = View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY);
+        int free = View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED);
+        landscapeMetaContainer.measure(exact, free);
+        landscapeControlsContainer.measure(exact, free);
+        // Counted with the buttons, also while they are hidden, so that the cover keeps its size.
+        int below = landscapeMetadataTopMargin(true) + landscapeMetaContainer.getMeasuredHeight()
+                + landscapeControlsContainer.getMeasuredHeight();
+        int size = Math.min(landscapeArtworkSize(), Math.max(dp(72), room - below));
+        ViewGroup.LayoutParams params = artworkView.getLayoutParams();
+        if (params.height == size) return;
+        params.width = params.height = size;
+        artworkView.forceLayout();
+        landscapeHeroContainer.forceLayout();
     }
 
     @SuppressWarnings("deprecation")
