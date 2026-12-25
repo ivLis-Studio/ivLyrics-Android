@@ -97,8 +97,9 @@ where the page beside the app in use is paused and must still follow playback.
 
 The page-recreation regression replaces the Activity as a theme, font size or keyboard change does,
 with a stub window that outlives its instances. The production methods that save and restore the pages
-must leave the new instance as the last one was: the orientation motion lyrics held goes back to what
-was asked for before it. The version of 2.0.34 runs through the same steps and still shows the defects.
+must leave the new instance as the last one was: an open lyrics page is open again, a closed one stays
+closed whatever intent launched the app, and the orientation motion lyrics held goes back to what was
+asked for before it. The version of 2.0.34 runs through the same steps and still shows the defects.
 
 The idle-controls regression steps the clock over the controls that hide a few seconds after the last
 touch: the pronunciation-first button, Spotify's vocal control and the landscape player controls.

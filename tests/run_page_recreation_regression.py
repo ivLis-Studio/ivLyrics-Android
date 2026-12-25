@@ -3,6 +3,7 @@
 
 A theme, font size or keyboard change replaces the Activity. The production methods that save, restore
 and open its pages run on a stub Activity whose window outlives the instances, as the system's does.
+An open lyrics page is open again and a closed one stays closed, whatever intent first launched the app.
 Motion lyrics' hold on the orientation ends with the instance that asked for it. The version of 2.0.34
 runs through the same steps and must still show the defects. No device or rendering.
 """
@@ -13,6 +14,7 @@ from regression_runtime import ROOT, SHARED, REPORTS, java_tool
 
 BASELINE = "61e6dc862174b8de9650ea758f55651077aa0505"
 PATH = "shared/src/main/java/kr/ivlis/ivlyricsandroid/BaseLyricsActivity.java"
+LAUNCH = "        handleLaunchIntent(getIntent());\n"
 RESTORE = "        if (savedInstanceState != null) restorePages(savedInstanceState);\n"
 
 
@@ -30,14 +32,27 @@ def declaration(source, signature):
 def page(name, source, restores):
     methods = "\n".join(declaration(source, signature) for signature in (
         "protected void onSaveInstanceState(Bundle outState)", "private void holdLandscapeForMotionLyrics(boolean hold)",
-        "private void requestOrientationQuietly(int orientation)") + (("private void restorePages(Bundle state)",) if restores else ()))
+        "private void requestOrientationQuietly(int orientation)", "private void handleLaunchIntent(Intent intent)",
+        "private void consumeOpenLyricsPageRequest()", "private void reopenLyricsPageAfterMotionMode()")
+        + (("private void restorePages(Bundle state)",) if restores else ()))
+    # They are called through the stub page.
+    for name_and_arguments in ("handleLaunchIntent(Intent", "consumeOpenLyricsPageRequest(", "reopenLyricsPageAfterMotionMode("):
+        methods = methods.replace("private void " + name_and_arguments, "void " + name_and_arguments)
     # onCreate builds the whole page, so only its last steps run here.
-    assert (RESTORE in declaration(source, "protected void onCreate(Bundle savedInstanceState)")) == restores
+    created = declaration(source, "protected void onCreate(Bundle savedInstanceState)")
+    assert (LAUNCH + RESTORE in created) == restores and LAUNCH in created
     return f"""static final class {name} extends Page {{
 {methods}
-void motionLyrics(boolean show) {{ motionModeVisible = show; holdLandscapeForMotionLyrics(show); }}
+void motionLyrics(boolean show) {{
+    if (show) {{
+        lyricsPageOpenBeforeMotionMode = !embedded && lyricsPageVisible && !isLandscapeLayout();
+        if (!embedded) showLyricsPage(false);
+    }}
+    motionModeVisible = show;
+    holdLandscapeForMotionLyrics(show);
+}}
 void create(Bundle savedInstanceState) {{
-{RESTORE if restores else ""}}}
+{LAUNCH}{RESTORE if restores else ""}}}
 }}"""
 
 

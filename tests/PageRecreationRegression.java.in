@@ -14,6 +14,8 @@ public final class PageRecreationRegression {
     /** What the system keeps for an Activity while its instances come and go. */
     static final class Window {
         int orientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED, smallestWidthDp = 400;
+        /** The phone is held upright; the window turns with it unless something holds it. */
+        boolean heldUpright = true;
         final Configuration configuration = new Configuration(this);
     }
     static final class Configuration {
@@ -42,8 +44,21 @@ public final class PageRecreationRegression {
     static final class IvLyricsBridge { static boolean isEmbedded(Object page) { return ((Page) page).embedded; } }
     static final class Greeting { boolean isKorean() { return false; } boolean hasLanguageInteraction() { return false; } }
 
+    static final class Intent {
+        final boolean openLyrics;
+        Intent(boolean openLyrics) { this.openLyrics = openLyrics; }
+        boolean getBooleanExtra(String name, boolean fallback) { return openLyrics; }
+    }
+    static final class Handler {
+        final List<Runnable> posted = new ArrayList<>();
+        void postDelayed(Runnable action, long delay) { posted.add(action); }
+        void run() { List<Runnable> due = new ArrayList<>(posted); posted.clear(); for (Runnable action : due) action.run(); }
+    }
+
     static class Activity {
         Window window;
+        Intent intent;
+        Intent getIntent() { return intent; }
         Resources getResources() { return new Resources(window); }
         int getRequestedOrientation() { return window.orientation; }
         void setRequestedOrientation(int value) { window.orientation = value; }
@@ -52,12 +67,20 @@ public final class PageRecreationRegression {
 
     /** What the extracted methods use of the rest of the page. */
     static abstract class Page extends Activity {
+        static final String EXTRA_OPEN_LYRICS_PAGE = "open";
+        final Handler handler = new Handler();
         final Greeting onboardingGreetingRotation = new Greeting();
         String localLyricsImportKey, onboardingClientIdDraft, onboardingClientSecretDraft;
         long localLyricsImportDuration;
         int onboardingStep, spotifyInstructionStep, motionStageTurn;
         int orientationBeforeMotionMode = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED;
-        boolean embedded, onboardingSpotifyHelpExpanded, motionModeVisible;
+        boolean embedded, onboardingSpotifyHelpExpanded, motionModeVisible, setUp = true;
+        boolean lyricsPageVisible, lyricsPageOpenBeforeMotionMode, pendingOpenLyricsPageFromIntent;
+        boolean isInitialSetupComplete() { return setUp; }
+        boolean isLandscapeLayout() {
+            return !embedded && (window.orientation == ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE || !window.heldUpright);
+        }
+        void showLyricsPage(boolean show) { lyricsPageVisible = show && !isLandscapeLayout(); }
         void rememberSpotifySetupDraft() { }
         /** The turned stage of Spotify's sheet, as far as the window is concerned. */
         void turnMotionStage(boolean turn) {
@@ -68,14 +91,27 @@ public final class PageRecreationRegression {
         }
         abstract void motionLyrics(boolean show);
         abstract void create(Bundle state);
+        abstract void consumeOpenLyricsPageRequest();
+        abstract void reopenLyricsPageAfterMotionMode();
+        abstract void handleLaunchIntent(Intent intent);
+        void resume() { consumeOpenLyricsPageRequest(); handler.run(); }
+        /** The window turned: the page is laid out again and the lyrics page closes in landscape. */
+        void turned() { showLyricsPage(lyricsPageVisible); reopenLyricsPageAfterMotionMode(); }
     }
     // INSERT_PAGES
 
     static Page open(boolean current, Window window, boolean embedded, Bundle state) {
+        return open(current, window, embedded, state, new Intent(embedded), true);
+    }
+
+    static Page open(boolean current, Window window, boolean embedded, Bundle state, Intent intent, boolean setUp) {
         Page page = current ? new Current() : new Frozen();
         page.window = window;
         page.embedded = embedded;
+        page.intent = intent;
+        page.setUp = setUp;
         page.create(state);
+        page.resume();
         return page;
     }
 
@@ -83,7 +119,7 @@ public final class PageRecreationRegression {
     static Page recreate(boolean current, Page page) {
         Bundle state = new Bundle();
         page.onSaveInstanceState(state);
-        return open(current, page.window, page.embedded, state);
+        return open(current, page.window, page.embedded, state, page.intent, page.setUp);
     }
 
     static void orientation(boolean current) {
@@ -126,9 +162,55 @@ public final class PageRecreationRegression {
                 : ActivityInfo.SCREEN_ORIENTATION_LOCKED), "which a sheet that was not turned keeps");
     }
 
+    static void lyricsPage(boolean current) {
+        Page page = open(current, new Window(), false, null);
+        check(!page.lyricsPageVisible, "the app opens on its player");
+        check(!recreate(current, page).lyricsPageVisible, "and stays there");
+        page.showLyricsPage(true);
+        page = recreate(current, page);
+        check(page.lyricsPageVisible == current, "a lyrics page that was open is open again");
+        check(recreate(current, page).lyricsPageVisible == current, "every time");
+
+        Intent bubble = new Intent(true);
+        page = open(current, new Window(), false, null, bubble, true);
+        check(page.lyricsPageVisible, "the shortcut opens the lyrics page");
+        page.showLyricsPage(false);
+        page = recreate(current, page);
+        check(page.lyricsPageVisible != current, "a page closed since then stays closed");
+        page.showLyricsPage(false);
+        page.handleLaunchIntent(bubble);
+        page.resume();
+        check(page.lyricsPageVisible, "the next tap on the shortcut opens it");
+        check(!open(current, new Window(), false, null, bubble, false).lyricsPageVisible, "the first use comes before it");
+
+        Window sideways = new Window();
+        sideways.heldUpright = false;
+        check(!recreate(current, open(current, sideways, false, null, bubble, true)).lyricsPageVisible,
+                "a wide window has no lyrics page");
+
+        page = open(current, new Window(), false, null);
+        page.showLyricsPage(true);
+        page.motionLyrics(true);
+        check(!page.lyricsPageVisible, "motion lyrics closes the page it opened from");
+        page = recreate(current, page);
+        page.turned();
+        check(page.lyricsPageVisible == current, "it returns once the window is upright, though the mode does not");
+
+        Window tablet = new Window();
+        tablet.smallestWidthDp = 800;
+        page = open(current, tablet, false, null);
+        page.showLyricsPage(true);
+        page.motionLyrics(true);
+        check(recreate(current, page).lyricsPageVisible == current, "at once where the window was never turned");
+
+        check(recreate(current, open(current, new Window(), true, null)).pendingOpenLyricsPageFromIntent == false
+                && recreate(current, open(current, new Window(), true, null)).lyricsPageVisible, "Spotify's sheet is that page");
+    }
+
     public static void main(String[] arguments) {
         for (boolean current : new boolean[]{false, true}) {
             orientation(current);
+            lyricsPage(current);
         }
         System.out.println("PAGE_RECREATION_PASSED checks=" + checks);
     }
