@@ -3616,6 +3616,8 @@ public class BaseLyricsActivity extends Activity implements
 
         LinearLayout times = new LinearLayout(this);
         times.setOrientation(LinearLayout.HORIZONTAL);
+        // Playback runs from left to right in every language, like its bar and its icons.
+        times.setLayoutDirection(View.LAYOUT_DIRECTION_LTR);
         times.setGravity(Gravity.CENTER_VERTICAL);
         elapsedView = label("0:00", 12f, Color.argb(204, 255, 255, 255), AppFonts.regular(this));
         remainingView = label("-0:00", 12f, Color.argb(174, 255, 255, 255), AppFonts.regular(this));
@@ -3629,6 +3631,7 @@ public class BaseLyricsActivity extends Activity implements
 
         LinearLayout controls = new LinearLayout(this);
         controls.setOrientation(LinearLayout.HORIZONTAL);
+        controls.setLayoutDirection(View.LAYOUT_DIRECTION_LTR);
         controls.setGravity(Gravity.CENTER);
         LinearLayout.LayoutParams controlsParams = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -4180,6 +4183,8 @@ public class BaseLyricsActivity extends Activity implements
 
         LinearLayout times = new LinearLayout(this);
         times.setOrientation(LinearLayout.HORIZONTAL);
+        // Playback runs from left to right in every language, like its bar and its icons.
+        times.setLayoutDirection(View.LAYOUT_DIRECTION_LTR);
         times.setGravity(Gravity.CENTER_VERTICAL);
         elapsedView = label("0:00", 11f, Color.argb(204, 255, 255, 255), AppFonts.regular(this));
         remainingView = label("-0:00", 11f, Color.argb(174, 255, 255, 255), AppFonts.regular(this));
@@ -4196,6 +4201,7 @@ public class BaseLyricsActivity extends Activity implements
 
         LinearLayout controls = new LinearLayout(this);
         controls.setOrientation(LinearLayout.HORIZONTAL);
+        controls.setLayoutDirection(View.LAYOUT_DIRECTION_LTR);
         controls.setGravity(Gravity.CENTER);
         LinearLayout.LayoutParams controlsParams = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,

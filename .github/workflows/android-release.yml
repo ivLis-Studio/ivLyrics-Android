@@ -111,6 +111,7 @@ jobs:
           python3 tests/run_page_lifecycle_regression.py
           python3 tests/run_page_recreation_regression.py
           python3 tests/run_idle_controls_regression.py
+          python3 tests/run_player_rtl_regression.py
           python3 tests/run_lyrics_metadata_cache_regression.py
           python3 tests/run_lyrics_canvas_regression.py
           python3 tests/run_sync_metadata_reporting_regression.py

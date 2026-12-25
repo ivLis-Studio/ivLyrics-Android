@@ -1,0 +1,100 @@
+import java.util.*;
+
+public final class PlayerRtlRegression {
+    static int checks;
+    static void check(boolean value, String message) {
+        checks++;
+        if (!value) throw new AssertionError(message);
+    }
+
+    static class View {
+        static final int LAYOUT_DIRECTION_LTR = 0, LAYOUT_DIRECTION_RTL = 1, LAYOUT_DIRECTION_INHERIT = 2;
+        LinearLayout parent;
+        int direction = LAYOUT_DIRECTION_INHERIT;
+        String name = getClass().getSimpleName();
+        void setLayoutDirection(int value) { direction = value; }
+        int getLayoutDirection() {
+            return direction != LAYOUT_DIRECTION_INHERIT ? direction : parent == null ? LAYOUT_DIRECTION_LTR : parent.getLayoutDirection();
+        }
+        void setContentDescription(String value) { name = value; }
+        interface OnClickListener { void onClick(View view); }
+        void setOnClickListener(OnClickListener listener) { }
+    }
+    static class ViewGroup extends View {
+        static class LayoutParams { static final int MATCH_PARENT = -1, WRAP_CONTENT = -2; }
+    }
+    static class LinearLayout extends ViewGroup {
+        static final int HORIZONTAL = 0;
+        static class LayoutParams extends ViewGroup.LayoutParams {
+            int topMargin, leftMargin, rightMargin;
+            LayoutParams(int width, int height) { }
+            LayoutParams(int width, int height, float weight) { }
+        }
+        final List<View> children = new ArrayList<>();
+        LinearLayout(Object context) { }
+        void setOrientation(int value) { check(value == HORIZONTAL, "a row"); }
+        void setGravity(int value) { }
+        void setMinimumHeight(int value) { }
+        void addView(View view, ViewGroup.LayoutParams params) { view.parent = this; children.add(view); }
+        /** What a row shows from left to right. */
+        String shown() {
+            List<String> names = new ArrayList<>();
+            for (View child : children) names.add(child.name);
+            if (getLayoutDirection() == LAYOUT_DIRECTION_RTL) Collections.reverse(names);
+            return String.join(" ", names);
+        }
+    }
+    static final class TextView extends View { int gravity; void setGravity(int value) { gravity = value; } }
+    static final class TransportButtonView extends View {
+        static final int TYPE_PREVIOUS = 0, TYPE_PLAY_PAUSE = 1, TYPE_NEXT = 2;
+        TransportButtonView(Object context, int type, boolean primary) { }
+    }
+    static final class Gravity { static final int CENTER = 17, CENTER_VERTICAL = 16, END = 0x00800005; }
+    static final class Color { static int argb(int alpha, int red, int green, int blue) { return alpha; } }
+    static final class AppFonts { static Object regular(Object context) { return null; } }
+    static final class NowPlayingService {
+        static void skipToPrevious() { }
+        static void togglePlayback() { }
+        static void skipToNext() { }
+    }
+
+    static abstract class Page {
+        TextView elapsedView, remainingView;
+        TransportButtonView playPauseButton;
+        int dp(float value) { return Math.round(value); }
+        String ui(String key) { return key.substring(key.indexOf('.') + 1); }
+        TextView label(String value, float size, int color, Object typeface) {
+            TextView view = new TextView();
+            view.name = value;
+            return view;
+        }
+        void runTransportCommand(Runnable command) { }
+        LinearLayout.LayoutParams fixedControlParams(int size, int margin) { return new LinearLayout.LayoutParams(size, size); }
+        abstract void upright(LinearLayout main);
+        abstract void sideways(LinearLayout landscapeControls);
+    }
+    // INSERT_ROWS
+
+    static void rows(Page page, boolean sideways, int direction, boolean mirrored) {
+        LinearLayout player = new LinearLayout(null);
+        player.setLayoutDirection(direction);
+        if (sideways) page.sideways(player); else page.upright(player);
+        List<String> rows = new ArrayList<>();
+        for (View row : player.children) rows.add(((LinearLayout) row).shown());
+        List<String> playing = List.of("0:00 -0:00", "prev_track play_pause next_track");
+        check(rows.equals(mirrored ? List.of("-0:00 0:00", "next_track play_pause prev_track") : playing),
+                page.getClass().getSimpleName() + " shows " + rows);
+        // The remaining time ends where the bar does.
+        check((page.remainingView.getLayoutDirection() == View.LAYOUT_DIRECTION_RTL) == mirrored, "remaining time's own end");
+    }
+
+    public static void main(String[] arguments) {
+        for (boolean sideways : new boolean[]{false, true}) {
+            rows(new Frozen(), sideways, View.LAYOUT_DIRECTION_LTR, false);
+            rows(new Frozen(), sideways, View.LAYOUT_DIRECTION_RTL, true);
+            rows(new Current(), sideways, View.LAYOUT_DIRECTION_LTR, false);
+            rows(new Current(), sideways, View.LAYOUT_DIRECTION_RTL, false);
+        }
+        System.out.println("PLAYER_RTL_PASSED checks=" + checks);
+    }
+}

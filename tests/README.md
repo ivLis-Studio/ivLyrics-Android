@@ -34,6 +34,7 @@ python3 tests/run_playback_scheduler_regression.py
 python3 tests/run_page_lifecycle_regression.py
 python3 tests/run_page_recreation_regression.py
 python3 tests/run_idle_controls_regression.py
+python3 tests/run_player_rtl_regression.py
 python3 tests/run_card_presence_regression.py
 python3 tests/run_karaoke_controller_regression.py
 python3 tests/run_inline_gate_regression.py
@@ -106,6 +107,10 @@ The idle-controls regression steps the clock over the controls that hide a few s
 touch: the pronunciation-first button, Spotify's vocal control and the landscape player controls.
 They must stay while touch exploration is on, since a screen reader takes the touches that would
 bring them back, and hide and return as before without it. It runs no TalkBack.
+
+The player-rtl regression runs the code that builds the player's times and transport buttons on stub
+views that order a row as Android does. In a right-to-left language both rows keep the playing order
+of the bar above them, upright and sideways, where the version of 2.0.34 mirrored them.
 
 The provider-network regression uses production mirror orchestration and the lyrics repository with
 synthetic HTTP, bitmap decoding and Android dispatch. It covers staggered mirror fallback, healthy
