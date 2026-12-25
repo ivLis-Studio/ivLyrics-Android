@@ -263,7 +263,8 @@ changed in one settings instance must reach the others at once, without blocking
 It also counts keystore operations: other settings changes must not decrypt the saved values again.
 The provider-key regression sends lyrics requests and model list requests to synthetic servers whose
 redirects are followed as Android's HttpURLConnection follows them. An API key must never reach another
-host, while a redirect on the same host and a public model list elsewhere keep working.
+host, while a redirect on the same host and a public model list elsewhere keep working. An error that
+quotes a Gemini URL must not show or log the key in it.
 The furigana-loading regression checks that in-flight requests survive cache resets
 and finish through success, error or the existing timeout. It also covers repeated
 cold/warm loads, ignored superseded requests, track changes and a distinct furigana

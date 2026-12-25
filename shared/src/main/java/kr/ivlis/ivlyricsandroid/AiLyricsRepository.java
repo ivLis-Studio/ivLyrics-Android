@@ -1582,7 +1582,7 @@ final class AiLyricsRepository {
                 MetadataTranslation resolvedTranslation = translation;
                 mainHandler.post(() -> callback.onAiMetadataTranslationLoaded(trackKey, resolvedTranslation));
             } catch (Exception error) {
-                String message = error.getMessage() == null ? error.getClass().getSimpleName() : error.getMessage();
+                String message = errorMessage(error);
                 log.write("ai metadata error: " + message);
                 mainHandler.post(() -> callback.onAiMetadataTranslationError(trackKey, message));
             }
@@ -1660,7 +1660,7 @@ final class AiLyricsRepository {
                 putTmiToPrefs(cacheKey, info);
                 mainHandler.post(() -> callback.onAiTmiLoaded(trackKey, info));
             } catch (Exception error) {
-                String message = error.getMessage() == null ? error.getClass().getSimpleName() : error.getMessage();
+                String message = errorMessage(error);
                 log.write("ai tmi error: " + message);
                 String shown = userErrorMessage(error, settings.uiLang);
                 mainHandler.post(() -> callback.onAiTmiError(trackKey, shown));
@@ -2516,7 +2516,7 @@ final class AiLyricsRepository {
 
             partialDispatcher.taskCompleted(combinedCacheKey);
         } catch (Exception error) {
-            String message = error.getMessage() == null ? error.getClass().getSimpleName() : error.getMessage();
+            String message = errorMessage(error);
             if (SUPPLEMENT_TASK_PRONUNCIATION.equals(task)) {
                 session.markPronunciationFailed();
                 log.write("ai pronunciation error: " + message);
@@ -4835,6 +4835,9 @@ final class AiLyricsRepository {
         return value == null ? "" : value;
     }
 
+    // Gemini takes its key in the URL, and the error for a URL that cannot be opened quotes that URL.
+    private static final Pattern URL_KEY_PATTERN = Pattern.compile("([?&]key=)[^&\\s\"]+");
+
     private static String errorMessage(Exception error) {
         if (error == null) {
             return "unknown error";
@@ -4842,7 +4845,7 @@ final class AiLyricsRepository {
         String message = error.getMessage();
         return message == null || message.trim().isEmpty()
                 ? error.getClass().getSimpleName()
-                : message.trim();
+                : URL_KEY_PATTERN.matcher(message.trim()).replaceAll("$1***");
     }
 
     /** The text shown for a failed request: provider failures in the UI language, the detail stays in the log. */

@@ -154,12 +154,33 @@ public final class ProviderKeyRegression {
         }
     }
 
+    /** Gemini takes its key in the URL. An address without https:// fails with an error that quotes the URL. */
+    private static void keyInErrorText() throws Exception {
+        requests.clear();
+        AiLyricsSettings.Snapshot settings = settings("gemini", "generativelanguage.googleapis.com/v1beta");
+        Map<String, List<String>> shown = new LinkedHashMap<>();
+        shown.put("lyrics", failedRequest("onAiLyricsTaskError",
+                (repository, callback) -> repository.loadSupplements(SONG, LYRICS, settings, "ja", false, callback)));
+        shown.put("title", failedRequest("onAiMetadataTranslationError",
+                (repository, callback) -> repository.loadMetadataTranslation(SONG, settings, "ja", false, callback)));
+        shown.put("song info", failedRequest("onAiTmiError",
+                (repository, callback) -> repository.loadTmi(SONG, LYRICS, settings, false, callback)));
+        for (Map.Entry<String, List<String>> request : shown.entrySet()) {
+            check(request.getValue().stream().noneMatch(text -> text.contains(KEY)),
+                    "the " + request.getKey() + " request never shows or logs the key: " + request.getValue());
+            check(request.getValue().stream().anyMatch(text -> text.contains("no protocol: generativelanguage.googleapis.com")),
+                    "the " + request.getKey() + " request still explains the failure: " + request.getValue());
+        }
+        check(requests.isEmpty(), "no request was sent");
+    }
+
     public static void main(String[] args) throws Exception {
         URL.setURLStreamHandlerFactory(protocol -> protocol.startsWith("http") ? new URLStreamHandler() {
             protected URLConnection openConnection(URL url) { return new Connection(url); }
         } : null);
         redirectedRequest();
         redirectedModelLists();
-        System.out.println("PASS " + checks + " checks: provider keys and redirects");
+        keyInErrorText();
+        System.out.println("PASS " + checks + " checks: provider keys, redirects and error texts");
     }
 }
