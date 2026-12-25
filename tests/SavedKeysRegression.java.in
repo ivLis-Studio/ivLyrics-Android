@@ -71,6 +71,37 @@ public final class SavedKeysRegression {
         check(new AiLyricsSettings(context).snapshot().providerProfiles.get("gemini").apiKeys.equals("new-key"), "a new key replaces them");
     }
 
+    /** The page saves a key; the lyrics repository and the Spotify card read it through their own instances. */
+    static void otherInstances() throws Exception {
+        Context context = new Context();
+        AiLyricsSettings page = savedSettings(context), card = new AiLyricsSettings(context);
+        check(complete(card.snapshot()), "both instances read the saved keys");
+        page.setSpotifyApiCredentials("client", "replaced secret");
+        check(card.snapshot().spotifyClientSecret.equals("replaced secret"), "a replaced Spotify secret is used at once");
+        page.setProviderProfile("gemini", "replaced key", "", "model", 16000, .3f);
+        check(card.snapshot().providerProfiles.get("gemini").apiKeys.equals("replaced key"), "a replaced API key is used at once");
+        page.setOpenAIConnections(List.of(new OpenAIConnection("a", "a", "https://a.test/v1", "key", "model", true)));
+        check(card.snapshot().providerProfiles.get("chatgpt").openAIConnections.size() == 1, "an added connection is used at once");
+        page.clearPollinationsAccessToken();
+        check(card.snapshot().pollinationsAccessToken.isEmpty(), "a removed token is no longer used");
+        AiLyricsSettings.Snapshot kept = card.snapshot();
+        check(card.snapshot() == kept, "nothing is read again without a change");
+
+        boolean[] finished = {false};
+        context.getSharedPreferences(SECRETS, 0).registerOnSharedPreferenceChangeListener((preferences, key) -> {
+            Thread reader = new Thread(page::snapshot);
+            reader.setDaemon(true);
+            reader.start();
+            try { reader.join(3000); } catch (InterruptedException error) { throw new AssertionError(error); }
+            finished[0] = !reader.isAlive();
+        });
+        page.setPollinationsAccessToken("next token");
+        check(finished[0], "another thread can read the settings while a key is stored");
+        finished[0] = false;
+        page.clearPollinationsAccessToken();
+        check(finished[0], "another thread can read the settings while a key is removed");
+    }
+
     static void creatorLogin() throws Exception {
         Context context = new Context();
         CreatorPrivacyRepository creator = new CreatorPrivacyRepository(context);
@@ -93,8 +124,9 @@ public final class SavedKeysRegression {
         Security.addProvider(new Keystore());
         busyKeystore();
         unreadableKeys();
+        otherInstances();
         creatorLogin();
-        System.out.println("PASS " + checks + " checks: busy keystore, unreadable values and creator login");
+        System.out.println("PASS " + checks + " checks: busy keystore, unreadable values, other instances and creator login");
     }
 
     /** An AndroidKeyStore provider with keys in memory. */

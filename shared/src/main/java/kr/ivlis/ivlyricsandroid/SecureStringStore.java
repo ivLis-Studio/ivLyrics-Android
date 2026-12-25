@@ -30,6 +30,14 @@ final class SecureStringStore {
         preferences = context.getApplicationContext().getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
     }
 
+    void registerOnSharedPreferenceChangeListener(SharedPreferences.OnSharedPreferenceChangeListener listener) {
+        preferences.registerOnSharedPreferenceChangeListener(listener);
+    }
+
+    void unregisterOnSharedPreferenceChangeListener(SharedPreferences.OnSharedPreferenceChangeListener listener) {
+        preferences.unregisterOnSharedPreferenceChangeListener(listener);
+    }
+
     synchronized String getString(String key, String defaultValue) {
         String encoded = preferences.getString(key, "");
         if (encoded == null || encoded.isEmpty()) return defaultValue;
@@ -68,31 +76,34 @@ final class SecureStringStore {
                 || error instanceof BufferUnderflowException;
     }
 
-    synchronized void putString(String key, String value) {
+    // Listeners run inside apply() and take the settings lock, whose owner may be waiting for this one.
+    // Values are therefore stored without holding it.
+    void putString(String key, String value) {
         String normalized = value == null ? "" : value;
         if (normalized.isEmpty()) {
             remove(key);
             return;
         }
+        preferences.edit().putString(key, encrypt(normalized)).apply();
+    }
+
+    private synchronized String encrypt(String value) {
         try {
             Cipher cipher = Cipher.getInstance(TRANSFORMATION);
             cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKey());
             byte[] iv = cipher.getIV();
-            byte[] ciphertext = cipher.doFinal(normalized.getBytes(StandardCharsets.UTF_8));
+            byte[] ciphertext = cipher.doFinal(value.getBytes(StandardCharsets.UTF_8));
             ByteBuffer payload = ByteBuffer.allocate(4 + iv.length + ciphertext.length);
             payload.putInt(iv.length);
             payload.put(iv);
             payload.put(ciphertext);
-            preferences.edit().putString(
-                    key,
-                    Base64.encodeToString(payload.array(), Base64.NO_WRAP)
-            ).apply();
+            return Base64.encodeToString(payload.array(), Base64.NO_WRAP);
         } catch (Exception error) {
             throw new IllegalStateException("Unable to protect ivLyrics credentials", error);
         }
     }
 
-    synchronized void remove(String key) {
+    void remove(String key) {
         preferences.edit().remove(key).apply();
     }
 

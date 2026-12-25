@@ -271,6 +271,8 @@ final class SecureStringStore {
     private final Map<String, String> values = new HashMap<>();
     SecureStringStore(Context context) { }
     int failedReads() { return 0; }
+    void registerOnSharedPreferenceChangeListener(SharedPreferences.OnSharedPreferenceChangeListener listener) { }
+    void unregisterOnSharedPreferenceChangeListener(SharedPreferences.OnSharedPreferenceChangeListener listener) { }
     synchronized String getString(String key, String fallback) { return values.getOrDefault(key, fallback); }
     synchronized void putString(String key, String value) { if (value == null || value.isEmpty()) values.remove(key); else values.put(key, value); }
     synchronized void remove(String key) { values.remove(key); }

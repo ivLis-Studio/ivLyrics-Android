@@ -369,6 +369,9 @@ final class AiLyricsSettings implements SharedPreferences.OnSharedPreferenceChan
                 KEY_SPOTIFY_CLIENT_SECRET
         );
         prefs.registerOnSharedPreferenceChangeListener(this);
+        // API keys, tokens and the Spotify secret have their own file and can change alone. The lyrics
+        // repository and the Spotify card hold other instances, which must then read them again.
+        secureStore.registerOnSharedPreferenceChangeListener(this);
     }
 
     JSONObject exportCloudSettings() throws JSONException {
@@ -505,6 +508,7 @@ final class AiLyricsSettings implements SharedPreferences.OnSharedPreferenceChan
 
     void shutdown() {
         prefs.unregisterOnSharedPreferenceChangeListener(this);
+        secureStore.unregisterOnSharedPreferenceChangeListener(this);
         cachedSnapshot = null;
     }
 
