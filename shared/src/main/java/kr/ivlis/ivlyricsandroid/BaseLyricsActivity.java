@@ -936,7 +936,16 @@ public class BaseLyricsActivity extends Activity implements
         refreshBluetoothAudioDeviceOffsetState(false);
         updateSpotifySetupGate(false);
         handleLaunchIntent(getIntent());
+        if (savedInstanceState != null) restorePages(savedInstanceState);
         requestDefaultRemoteFocus(false);
+    }
+
+    /** What the last instance left behind for this one, which nothing else tells it. */
+    private void restorePages(Bundle state) {
+        if (state.containsKey("motion_lyrics.orientation")) {
+            // The system keeps the orientation motion lyrics held, and the mode does not reopen.
+            requestOrientationQuietly(state.getInt("motion_lyrics.orientation"));
+        }
     }
 
     private void observeLocalLyricsChanges() {
@@ -979,6 +988,9 @@ public class BaseLyricsActivity extends Activity implements
         outState.putInt("first_use.guide_step", spotifyInstructionStep);
         outState.putBoolean("first_use.greeting_ko", onboardingGreetingRotation.isKorean());
         outState.putBoolean("first_use.language_interacted", onboardingGreetingRotation.hasLanguageInteraction());
+        if (motionStageTurn != 0 || (motionModeVisible && !IvLyricsBridge.isEmbedded(this))) {
+            outState.putInt("motion_lyrics.orientation", orientationBeforeMotionMode);
+        }
         super.onSaveInstanceState(outState);
     }
 
@@ -3250,7 +3262,8 @@ public class BaseLyricsActivity extends Activity implements
             turnMotionStage(hold && phone);
             return;
         }
-        if (!phone) {
+        // A phone unfolded since then still takes back what it asked for.
+        if (hold && !phone) {
             return;
         }
         if (hold) {

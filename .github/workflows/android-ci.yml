@@ -85,6 +85,7 @@ jobs:
           python3 tests/run_frame_layout_pool_regression.py
           python3 tests/run_render_idle_regression.py
           python3 tests/run_page_lifecycle_regression.py
+          python3 tests/run_page_recreation_regression.py
           python3 tests/run_idle_controls_regression.py
           python3 tests/run_lyrics_metadata_cache_regression.py
           python3 tests/run_lyrics_disk_cache_regression.py

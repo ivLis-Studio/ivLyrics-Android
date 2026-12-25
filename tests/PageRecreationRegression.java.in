@@ -1,0 +1,135 @@
+import java.util.*;
+
+public final class PageRecreationRegression {
+    static int checks;
+    static void check(boolean value, String message) {
+        checks++;
+        if (!value) throw new AssertionError(message);
+    }
+
+    static final class ActivityInfo {
+        static final int SCREEN_ORIENTATION_UNSPECIFIED = -1, SCREEN_ORIENTATION_PORTRAIT = 1,
+                SCREEN_ORIENTATION_SENSOR_LANDSCAPE = 6, SCREEN_ORIENTATION_LOCKED = 14;
+    }
+    /** What the system keeps for an Activity while its instances come and go. */
+    static final class Window {
+        int orientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED, smallestWidthDp = 400;
+        final Configuration configuration = new Configuration(this);
+    }
+    static final class Configuration {
+        int smallestScreenWidthDp;
+        final Window window;
+        Configuration(Window window) { this.window = window; }
+    }
+    static final class Resources {
+        final Window window;
+        Resources(Window window) { this.window = window; }
+        Configuration getConfiguration() {
+            window.configuration.smallestScreenWidthDp = window.smallestWidthDp;
+            return window.configuration;
+        }
+    }
+    static final class Bundle {
+        final Map<String, Object> values = new HashMap<>();
+        boolean containsKey(String key) { return values.containsKey(key); }
+        void putString(String key, String value) { values.put(key, value); }
+        void putLong(String key, long value) { values.put(key, value); }
+        void putInt(String key, int value) { values.put(key, value); }
+        void putBoolean(String key, boolean value) { values.put(key, value); }
+        int getInt(String key) { return (Integer) values.getOrDefault(key, 0); }
+        boolean getBoolean(String key) { return (Boolean) values.getOrDefault(key, false); }
+    }
+    static final class IvLyricsBridge { static boolean isEmbedded(Object page) { return ((Page) page).embedded; } }
+    static final class Greeting { boolean isKorean() { return false; } boolean hasLanguageInteraction() { return false; } }
+
+    static class Activity {
+        Window window;
+        Resources getResources() { return new Resources(window); }
+        int getRequestedOrientation() { return window.orientation; }
+        void setRequestedOrientation(int value) { window.orientation = value; }
+        void onSaveInstanceState(Bundle state) { }
+    }
+
+    /** What the extracted methods use of the rest of the page. */
+    static abstract class Page extends Activity {
+        final Greeting onboardingGreetingRotation = new Greeting();
+        String localLyricsImportKey, onboardingClientIdDraft, onboardingClientSecretDraft;
+        long localLyricsImportDuration;
+        int onboardingStep, spotifyInstructionStep, motionStageTurn;
+        int orientationBeforeMotionMode = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED;
+        boolean embedded, onboardingSpotifyHelpExpanded, motionModeVisible;
+        void rememberSpotifySetupDraft() { }
+        /** The turned stage of Spotify's sheet, as far as the window is concerned. */
+        void turnMotionStage(boolean turn) {
+            if (turn == (motionStageTurn != 0)) return;
+            if (turn) orientationBeforeMotionMode = getRequestedOrientation();
+            motionStageTurn = turn ? 90 : 0;
+            setRequestedOrientation(turn ? ActivityInfo.SCREEN_ORIENTATION_LOCKED : orientationBeforeMotionMode);
+        }
+        abstract void motionLyrics(boolean show);
+        abstract void create(Bundle state);
+    }
+    // INSERT_PAGES
+
+    static Page open(boolean current, Window window, boolean embedded, Bundle state) {
+        Page page = current ? new Current() : new Frozen();
+        page.window = window;
+        page.embedded = embedded;
+        page.create(state);
+        return page;
+    }
+
+    /** The system replaces the instance, as after a theme or font size change. */
+    static Page recreate(boolean current, Page page) {
+        Bundle state = new Bundle();
+        page.onSaveInstanceState(state);
+        return open(current, page.window, page.embedded, state);
+    }
+
+    static void orientation(boolean current) {
+        int free = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED, wide = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE;
+        Page page = open(current, new Window(), false, null);
+        page.motionLyrics(true);
+        check(page.window.orientation == wide, "motion lyrics turns a phone");
+        page = recreate(current, page);
+        check(page.window.orientation == (current ? free : wide), "a recreated phone page turns freely again");
+
+        page = open(current, new Window(), false, null);
+        page.motionLyrics(true);
+        page.motionLyrics(false);
+        check(page.window.orientation == free, "closing the mode lets go");
+        page.motionLyrics(true);
+        page.window.smallestWidthDp = 700;
+        page.motionLyrics(false);
+        check(page.window.orientation == (current ? free : wide), "also on a phone unfolded in between");
+
+        Window tablet = new Window();
+        tablet.smallestWidthDp = 800;
+        page = open(current, tablet, false, null);
+        page.motionLyrics(true);
+        check(tablet.orientation == free, "a tablet is not turned");
+        recreate(current, page).motionLyrics(false);
+        check(tablet.orientation == free, "nor after it is recreated");
+
+        Window sheet = new Window();
+        sheet.orientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT;
+        page = open(current, sheet, true, null);
+        page.motionLyrics(true);
+        check(sheet.orientation == ActivityInfo.SCREEN_ORIENTATION_LOCKED, "Spotify's sheet is held as it is");
+        page = recreate(current, page);
+        check(sheet.orientation == (current ? ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                : ActivityInfo.SCREEN_ORIENTATION_LOCKED), "and gets Spotify's own request back");
+        sheet.smallestWidthDp = 800;
+        page.motionLyrics(true);
+        recreate(current, page);
+        check(sheet.orientation == (current ? ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                : ActivityInfo.SCREEN_ORIENTATION_LOCKED), "which a sheet that was not turned keeps");
+    }
+
+    public static void main(String[] arguments) {
+        for (boolean current : new boolean[]{false, true}) {
+            orientation(current);
+        }
+        System.out.println("PAGE_RECREATION_PASSED checks=" + checks);
+    }
+}

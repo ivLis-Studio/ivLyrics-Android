@@ -32,6 +32,7 @@ python3 tests/run_frame_layout_pool_regression.py
 python3 tests/run_render_idle_regression.py
 python3 tests/run_playback_scheduler_regression.py
 python3 tests/run_page_lifecycle_regression.py
+python3 tests/run_page_recreation_regression.py
 python3 tests/run_idle_controls_regression.py
 python3 tests/run_card_presence_regression.py
 python3 tests/run_karaoke_controller_regression.py
@@ -93,6 +94,11 @@ before or after the stop), expanded, or hidden while the screen is off. A page t
 keeps no frame, timer, playback listener or foreground mark. The version of 2.0.34 kept all of
 them after a closed picture-in-picture window. It also covers a split screen before Android 10,
 where the page beside the app in use is paused and must still follow playback.
+
+The page-recreation regression replaces the Activity as a theme, font size or keyboard change does,
+with a stub window that outlives its instances. The production methods that save and restore the pages
+must leave the new instance as the last one was: the orientation motion lyrics held goes back to what
+was asked for before it. The version of 2.0.34 runs through the same steps and still shows the defects.
 
 The idle-controls regression steps the clock over the controls that hide a few seconds after the last
 touch: the pronunciation-first button, Spotify's vocal control and the landscape player controls.
