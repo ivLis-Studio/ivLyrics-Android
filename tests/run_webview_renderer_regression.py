@@ -131,6 +131,12 @@ public final class RenderEffect {
 package android.graphics.drawable;
 public class Drawable { }
 """,
+    "android/graphics/drawable/InsetDrawable.java": """
+package android.graphics.drawable;
+public class InsetDrawable extends Drawable {
+    public InsetDrawable(Drawable inner, int left, int top, int right, int bottom) { }
+}
+""",
     "android/graphics/drawable/GradientDrawable.java": """
 package android.graphics.drawable;
 public class GradientDrawable extends Drawable {
@@ -214,7 +220,7 @@ import android.graphics.drawable.Drawable;
 public class View {
     public static final int VISIBLE = 0, INVISIBLE = 4, GONE = 8;
     public static final int OVER_SCROLL_NEVER = 2;
-    public static final int LAYOUT_DIRECTION_LTR = 0, LAYOUT_DIRECTION_RTL = 1;
+    public static final int LAYOUT_DIRECTION_LTR = 0, LAYOUT_DIRECTION_RTL = 1, TEXT_ALIGNMENT_VIEW_START = 5;
     public interface OnClickListener { void onClick(View view); }
     public interface OnLongClickListener { boolean onLongClick(View view); }
     private final Context context;
@@ -257,6 +263,8 @@ public class View {
     public void setTag(Object value) { tag = value; }
     public Object getTag() { return tag; }
     public int getLayoutDirection() { return LAYOUT_DIRECTION_LTR; }
+    public void setLayoutDirection(int direction) { }
+    public void setTextAlignment(int alignment) { }
     public void setLayoutParams(ViewGroup.LayoutParams params) { layoutParams = params; }
     public ViewGroup.LayoutParams getLayoutParams() { return layoutParams; }
     public void setRotation(float value) { rotation = value; }
@@ -335,6 +343,7 @@ public class LinearLayout extends ViewGroup {
     public void setOrientation(int orientation) { }
     public static class LayoutParams extends ViewGroup.MarginLayoutParams {
         public LayoutParams(int width, int height) { super(width, height); }
+        public LayoutParams(int width, int height, float weight) { super(width, height); }
     }
 }
 """,
@@ -352,6 +361,7 @@ public class TextView extends View {
     public void setTextSize(int unit, float size) { }
     public void setTextSize(float size) { }
     public void setMaxWidth(int width) { }
+    public void setMinHeight(int height) { }
     public void setGravity(int gravity) { }
     public void setIncludeFontPadding(boolean value) { }
     public void setSingleLine(boolean value) { }
@@ -373,23 +383,47 @@ import android.content.Context;
 public class Switch extends TextView {
     private boolean enabled = true;
     private boolean checked;
+    private CompoundButton.OnCheckedChangeListener listener;
     public Switch(Context context) { super(context); }
+    public void setOnCheckedChangeListener(CompoundButton.OnCheckedChangeListener value) { listener = value; }
+    public void setShowText(boolean value) { }
+    public void setSwitchPadding(int value) { }
+    public void setMinHeight(int value) { }
     public void setEnabled(boolean value) { enabled = value; }
     public boolean isEnabled() { return enabled; }
-    public void setChecked(boolean value) { checked = value; }
+    public void setChecked(boolean value) {
+        if (checked == value) return;
+        checked = value;
+        if (listener != null) listener.onCheckedChanged(null, value);
+    }
     public boolean isChecked() { return checked; }
     @Override public boolean performClick() {
         if (!enabled) return false;
-        checked = !checked;
+        setChecked(!checked);
         return super.performClick();
     }
 }
 """,
-    "kr/ivlis/ivlyricsandroid/SettingsAppearance.java": """
+    "android/widget/CompoundButton.java": """
+package android.widget;
+public class CompoundButton {
+    public interface OnCheckedChangeListener { void onCheckedChanged(CompoundButton button, boolean checked); }
+}
+""",
+    "kr/ivlis/ivlyricsandroid/SettingsControls.java": """
 package kr.ivlis.ivlyricsandroid;
 import android.widget.Switch;
-final class SettingsAppearance {
-    static void styleSwitch(Switch view) { }
+final class SettingsControls {
+    static void apply(Switch view, SettingsPalette palette) { }
+}
+""",
+    "kr/ivlis/ivlyricsandroid/SettingsKit.java": """
+package kr.ivlis.ivlyricsandroid;
+import android.view.View;
+final class SettingsKit {
+    static void radioRole(View view) { }
+    static void buttonRole(View view) { }
+    static void buttonRole(View view, java.util.function.BooleanSupplier open) { }
 }
 """,
     "android/webkit/WebSettings.java": """
@@ -505,7 +539,7 @@ assert "RenderEffect.createBlurEffect(videoBlurRadius, videoBlurRadius, Shader.T
 test = work / "WebViewRendererRegression.java"
 test.write_text(Path(__file__).with_name("WebViewRendererRegression.java.in").read_text()
                 .replace("// INSERT_BROWSER_DECLARATIONS", browser))
-production = [SHARED / name for name in ("MotionLyricsModeView.java", "YouTubeBackgroundView.java", "WebViewSupport.java")]
+production = [SHARED / name for name in ("MotionLyricsModeView.java", "SettingsPalette.java", "YouTubeBackgroundView.java", "WebViewSupport.java")]
 files += production + [test]
 test_classpath = classpath(work, json_jar(), compiled_classes("shared"), android_jar())
 subprocess.run([java_tool("javac"), "-encoding", "UTF-8", "-cp", test_classpath, "-d", str(work), *map(str, files)], check=True)

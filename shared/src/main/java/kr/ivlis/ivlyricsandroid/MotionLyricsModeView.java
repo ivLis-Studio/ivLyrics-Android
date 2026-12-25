@@ -5,6 +5,7 @@ import android.content.Context;
 import android.content.SharedPreferences;
 import android.graphics.Color;
 import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.InsetDrawable;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
@@ -56,9 +57,13 @@ final class MotionLyricsModeView extends FrameLayout {
     private static final long CONTROLS_HIDE_DELAY_MS = 3000L;
     private static final long FADE_MS = 260L;
     private static final int CLOSE_BUTTON_DP = 40;
+    /** What a finger can reach beyond the drawn circle of a button, on every side. */
+    private static final int BUTTON_TOUCH_DP = 4;
     /** The options and close buttons sit in the top end corner; the page keeps its small print clear of them. */
     private static final int CLOSE_BUTTON_RESERVE_DP = 100;
     private static final int BUTTON_GAP_DP = 8;
+    private static final int OPTIONS_WIDTH_DP = 312;
+    private static final int PANEL_COLOR = 0xF01B1B1F;
     // The viewer's comfort (the desktop app's motion intensity, screen rotation and photosensitivity-safe settings).
     private static final String PREFERENCES = "ivlyrics_motion_lyrics";
     static final String[] INTENSITIES = {"calm", "normal", "wild"};
@@ -96,7 +101,7 @@ final class MotionLyricsModeView extends FrameLayout {
     private boolean released;
     private final TextView closeButton;
     private final TextView optionsButton;
-    private final ScrollView optionsPanel;
+    private final LinearLayout optionsPanel;
     private final Switch directionSwitch;
     private final TextView directionDetail;
     private final TextView redirectView;
@@ -104,7 +109,7 @@ final class MotionLyricsModeView extends FrameLayout {
     private final TextView rotationLabel;
     private final TextView[] intensityChips = new TextView[INTENSITIES.length];
     private final TextView[] rotationChips = new TextView[ROTATIONS.length];
-    private final TextView safeView;
+    private final Switch safeSwitch;
     private final SharedPreferences preferences;
     private final TextView noticeView;
     private final Runnable hideControls = this::fadeControlsOut;
@@ -164,16 +169,8 @@ final class MotionLyricsModeView extends FrameLayout {
         noticeParams.setMargins(dp(24), 0, dp(24), 0);
         addView(noticeView, noticeParams);
 
-        closeButton = new TextView(context);
-        closeButton.setText("\u2715");
-        closeButton.setTextColor(Color.argb(235, 255, 255, 255));
-        closeButton.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 16f);
-        closeButton.setGravity(Gravity.CENTER);
-        closeButton.setIncludeFontPadding(false);
-        closeButton.setBackground(pill(Color.argb(108, 0, 0, 0)));
-        closeButton.setFocusable(true);
+        closeButton = cornerButton("\u2715", 16f);
         closeButton.setOnClickListener(view -> listener.onClose());
-        addView(closeButton, new LayoutParams(dp(CLOSE_BUTTON_DP), dp(CLOSE_BUTTON_DP), Gravity.TOP | Gravity.END));
 
         preferences = context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE);
         motionIntensity = known(preferences.getString("intensity", "normal"), INTENSITIES, "normal");
@@ -181,59 +178,59 @@ final class MotionLyricsModeView extends FrameLayout {
         motionSafe = preferences.getBoolean("safe", false);
         preferAiDirection = !"local".equals(preferences.getString("direction", "ai"));
 
-        optionsButton = new TextView(context);
-        optionsButton.setText("\u22EF");
-        optionsButton.setTextColor(Color.argb(235, 255, 255, 255));
-        optionsButton.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 18f);
-        optionsButton.setGravity(Gravity.CENTER);
-        optionsButton.setIncludeFontPadding(false);
-        optionsButton.setBackground(pill(Color.argb(108, 0, 0, 0)));
-        optionsButton.setFocusable(true);
+        optionsButton = cornerButton("\u22EF", 18f);
         optionsButton.setOnClickListener(view -> toggleOptions());
-        addView(optionsButton, new LayoutParams(dp(CLOSE_BUTTON_DP), dp(CLOSE_BUTTON_DP), Gravity.TOP | Gravity.END));
 
         // The options panel turns with the stage (the Spotify module's sheet turns it a quarter), unlike a popup.
-        optionsPanel = new ScrollView(context);
-        optionsPanel.setFillViewport(true);
+        optionsPanel = new LinearLayout(context);
+        optionsPanel.setOrientation(LinearLayout.VERTICAL);
+        // On a low stage these options scroll. The safe mode stands below them and always stays in sight.
+        ScrollView optionsScroll = new ScrollView(context);
         LinearLayout optionsContent = new LinearLayout(context);
         optionsContent.setOrientation(LinearLayout.VERTICAL);
-        optionsContent.setPadding(dp(14), dp(12), dp(14), dp(14));
-        optionsPanel.addView(optionsContent);
+        optionsContent.setPadding(dp(18), dp(6), dp(18), 0);
+        optionsScroll.addView(optionsContent);
+        optionsPanel.addView(optionsScroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
         GradientDrawable panelBackground = new GradientDrawable();
-        panelBackground.setColor(Color.argb(222, 16, 16, 20));
-        panelBackground.setCornerRadius(dp(18));
+        panelBackground.setColor(PANEL_COLOR);
+        panelBackground.setCornerRadius(dp(22));
         optionsPanel.setBackground(panelBackground);
-        optionsPanel.setClickable(true);
         optionsPanel.setVisibility(GONE);
-        directionSwitch = new Switch(context);
-        SettingsAppearance.styleSwitch(directionSwitch);
-        directionSwitch.setTextColor(Color.WHITE);
-        directionSwitch.setTextSize(13f);
-        directionSwitch.setOnClickListener(view -> {
-            preferAiDirection = directionSwitch.isChecked();
+        directionSwitch = optionSwitch(context);
+        // Not a click listener: a dragged thumb turns the switch without a click.
+        directionSwitch.setOnCheckedChangeListener((view, on) -> {
+            // Without a provider the switch shows off, whatever is preferred.
+            if (aiDirector.isEmpty() || on == preferAiDirection) return;
+            preferAiDirection = on;
             preferences.edit().putString("direction", preferAiDirection ? "ai" : "local").apply();
             updateDirectionOption();
             flush();
         });
-        optionsContent.addView(directionSwitch, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        optionsContent.addView(directionSwitch, rowParams(0));
         directionDetail = sectionLabel(context);
-        directionDetail.setMaxWidth(dp(280));
         optionsContent.addView(directionDetail, rowParams(0));
-        redirectView = chip(context);
+        redirectView = segment(context);
+        setSurface(redirectView, Color.argb(38, 255, 255, 255), 14, 0, 4);
         redirectView.setOnClickListener(view -> redirect());
-        optionsContent.addView(redirectView, rowParams(12));
+        SettingsKit.buttonRole(redirectView);
+        optionsContent.addView(redirectView, rowParams(2));
         intensityLabel = sectionLabel(context);
-        optionsContent.addView(intensityLabel, rowParams(12));
-        optionsContent.addView(chipRow(context, intensityChips, index -> setComfort(INTENSITIES[index], motionRotation, motionSafe)), rowParams(6));
+        optionsContent.addView(intensityLabel, rowParams(6));
+        optionsContent.addView(segments(context, intensityChips, index -> setComfort(INTENSITIES[index], motionRotation, motionSafe)), rowParams(2));
         rotationLabel = sectionLabel(context);
-        optionsContent.addView(rotationLabel, rowParams(12));
-        optionsContent.addView(chipRow(context, rotationChips, index -> setComfort(motionIntensity, ROTATIONS[index], motionSafe)), rowParams(6));
-        safeView = chip(context);
-        safeView.setOnClickListener(view -> setComfort(motionIntensity, motionRotation, !motionSafe));
-        optionsContent.addView(safeView, rowParams(12));
-        addView(optionsPanel, new LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP | Gravity.END));
+        optionsContent.addView(rotationLabel, rowParams(6));
+        optionsContent.addView(segments(context, rotationChips, index -> setComfort(motionIntensity, ROTATIONS[index], motionSafe)), rowParams(2));
+        safeSwitch = optionSwitch(context);
+        safeSwitch.setOnCheckedChangeListener((view, on) -> {
+            if (on != motionSafe) setComfort(motionIntensity, motionRotation, on);
+        });
+        // It reaches the edges of the panel, so that a touch beside it does not fall through to the stage.
+        safeSwitch.setPadding(dp(18), 0, dp(18), dp(6));
+        safeSwitch.setMinHeight(dp(48 + 6));
+        optionsPanel.addView(safeSwitch, rowParams(0));
+        addView(optionsPanel, new LayoutParams(dp(OPTIONS_WIDTH_DP), ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP | Gravity.END));
+        SettingsKit.buttonRole(closeButton);
+        SettingsKit.buttonRole(optionsButton, () -> optionsPanel.getVisibility() == VISIBLE);
         updateOptionStates();
         placeCloseButton();
 
@@ -300,7 +297,7 @@ final class MotionLyricsModeView extends FrameLayout {
     void setOptionsText(String options, String redirect, String intensity, String[] intensities,
                         String rotation, String[] rotations, String safe) {
         optionsButton.setContentDescription(options);
-        redirectView.setText("\u21BB  " + redirect);
+        redirectView.setText(redirect);
         intensityLabel.setText(intensity);
         rotationLabel.setText(rotation);
         for (int index = 0; index < intensityChips.length && index < intensities.length; index++) {
@@ -309,8 +306,13 @@ final class MotionLyricsModeView extends FrameLayout {
         for (int index = 0; index < rotationChips.length && index < rotations.length; index++) {
             rotationChips[index].setText(rotations[index]);
         }
-        safeView.setTag(safe);
+        safeSwitch.setText(safe);
         updateOptionStates();
+    }
+
+    /** The options read in the direction of the app's language, as the settings do; the stage keeps the system's. */
+    void setOptionsLayoutDirection(int direction) {
+        optionsPanel.setLayoutDirection(direction);
     }
 
     void setDirectionText(String ai, String builtIn, String required) {
@@ -491,14 +493,14 @@ final class MotionLyricsModeView extends FrameLayout {
         LayoutParams params = (LayoutParams) closeButton.getLayoutParams();
         boolean rtl = getLayoutDirection() == LAYOUT_DIRECTION_RTL;
         params.setMargins(
-                (rtl ? stageInsetLeft() : 0) + dp(16), stageInsetTop() + dp(14),
-                (rtl ? 0 : stageInsetRight()) + dp(16), 0);
+                (rtl ? stageInsetLeft() : 0) + dp(16 - BUTTON_TOUCH_DP), stageInsetTop() + dp(14 - BUTTON_TOUCH_DP),
+                (rtl ? 0 : stageInsetRight()) + dp(16 - BUTTON_TOUCH_DP), 0);
         closeButton.setLayoutParams(params);
         // The options button beside it, and its panel under both.
-        int beside = dp(16 + CLOSE_BUTTON_DP + BUTTON_GAP_DP);
+        int beside = dp(16 + CLOSE_BUTTON_DP + BUTTON_GAP_DP - BUTTON_TOUCH_DP);
         LayoutParams options = (LayoutParams) optionsButton.getLayoutParams();
         options.setMargins(
-                rtl ? stageInsetLeft() + beside : 0, stageInsetTop() + dp(14),
+                rtl ? stageInsetLeft() + beside : 0, stageInsetTop() + dp(14 - BUTTON_TOUCH_DP),
                 rtl ? 0 : stageInsetRight() + beside, 0);
         optionsButton.setLayoutParams(options);
         LayoutParams panel = (LayoutParams) optionsPanel.getLayoutParams();
@@ -581,64 +583,98 @@ final class MotionLyricsModeView extends FrameLayout {
 
     private void updateOptionStates() {
         for (int index = 0; index < intensityChips.length; index++) {
-            markChip(intensityChips[index], INTENSITIES[index].equals(motionIntensity));
+            mark(intensityChips[index], INTENSITIES[index].equals(motionIntensity));
         }
         for (int index = 0; index < rotationChips.length; index++) {
-            markChip(rotationChips[index], ROTATIONS[index].equals(motionRotation));
+            mark(rotationChips[index], ROTATIONS[index].equals(motionRotation));
         }
-        Object safe = safeView.getTag();
-        safeView.setText((motionSafe ? "\u2713  " : "") + (safe == null ? "" : safe));
-        markChip(safeView, motionSafe);
+        safeSwitch.setChecked(motionSafe);
     }
 
-    private void markChip(TextView chip, boolean selected) {
-        chip.setSelected(selected);
-        chip.setBackground(pill(selected ? Color.argb(235, 255, 255, 255) : Color.argb(46, 255, 255, 255)));
-        chip.setTextColor(selected ? Color.rgb(16, 16, 20) : Color.argb(235, 255, 255, 255));
+    private void mark(TextView segment, boolean selected) {
+        segment.setSelected(selected);
+        setSurface(segment, selected ? Color.argb(235, 255, 255, 255) : Color.TRANSPARENT, 11, 3, 6);
+        segment.setTextColor(selected ? Color.rgb(16, 16, 20) : Color.argb(235, 255, 255, 255));
     }
 
-    private TextView chip(Context context) {
-        TextView chip = new TextView(context);
-        chip.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
-        chip.setGravity(Gravity.CENTER);
-        chip.setSingleLine(true);
-        chip.setPadding(dp(14), dp(8), dp(14), dp(8));
-        chip.setFocusable(true);
-        chip.setClickable(true);
-        markChip(chip, false);
-        return chip;
+    private TextView segment(Context context) {
+        TextView segment = new TextView(context);
+        segment.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
+        segment.setTextColor(Color.argb(235, 255, 255, 255));
+        segment.setGravity(Gravity.CENTER);
+        segment.setIncludeFontPadding(false);
+        // As narrow as the surface of a chosen one, or the last letter of a long word takes a second line.
+        segment.setPadding(dp(3), dp(10), dp(3), dp(10));
+        segment.setMinHeight(dp(48));
+        segment.setFocusable(true);
+        segment.setClickable(true);
+        return segment;
+    }
+
+    private Switch optionSwitch(Context context) {
+        Switch view = new Switch(context);
+        view.setShowText(false);
+        view.setSwitchPadding(dp(16));
+        view.setMinHeight(dp(48));
+        SettingsControls.apply(view, SettingsPalette.DARK);
+        view.setTextColor(Color.WHITE);
+        view.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15.5f);
+        return view;
     }
 
     private TextView sectionLabel(Context context) {
         TextView label = new TextView(context);
-        label.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        label.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
         label.setTextColor(Color.argb(170, 255, 255, 255));
+        // The name of a model stands on the same side as the Arabic line above it.
+        label.setTextAlignment(TEXT_ALIGNMENT_VIEW_START);
         return label;
     }
 
-    private interface ChipChoice {
+    private interface SegmentChoice {
         void choose(int index);
     }
 
-    private LinearLayout chipRow(Context context, TextView[] chips, ChipChoice choice) {
+    /** One of a few choices, side by side on one surface at equal widths. */
+    private LinearLayout segments(Context context, TextView[] segments, SegmentChoice choice) {
         LinearLayout row = new LinearLayout(context);
         row.setOrientation(LinearLayout.HORIZONTAL);
-        for (int index = 0; index < chips.length; index++) {
-            TextView chip = chip(context);
+        setSurface(row, Color.argb(38, 255, 255, 255), 14, 0, 3);
+        for (int index = 0; index < segments.length; index++) {
+            TextView segment = segment(context);
             int chosen = index;
-            chip.setOnClickListener(view -> choice.choose(chosen));
-            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            params.setMarginEnd(index < chips.length - 1 ? dp(6) : 0);
-            row.addView(chip, params);
-            chips[index] = chip;
+            segment.setOnClickListener(view -> choice.choose(chosen));
+            SettingsKit.radioRole(segment);
+            row.addView(segment, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
+            segments[index] = segment;
         }
         return row;
     }
 
+    /**
+     * The surface of a control, drawn smaller than the control can be touched: a phone in landscape has room
+     * for little more than the panel.
+     */
+    private void setSurface(View view, int color, int radiusDp, int insetXDp, int insetYDp) {
+        int left = view.getPaddingLeft();
+        int top = view.getPaddingTop();
+        int right = view.getPaddingRight();
+        int bottom = view.getPaddingBottom();
+        view.setBackground(new InsetDrawable(rounded(color, radiusDp), dp(insetXDp), dp(insetYDp), dp(insetXDp), dp(insetYDp)));
+        // The drawable brings its insets along as padding.
+        view.setPadding(left, top, right, bottom);
+    }
+
+    private GradientDrawable rounded(int color, int radiusDp) {
+        GradientDrawable shape = new GradientDrawable();
+        shape.setColor(color);
+        shape.setCornerRadius(dp(radiusDp));
+        return shape;
+    }
+
     private LinearLayout.LayoutParams rowParams(int topDp) {
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         params.topMargin = dp(topDp);
         return params;
     }
@@ -788,6 +824,21 @@ final class MotionLyricsModeView extends FrameLayout {
         } catch (IOException error) {
             return "";
         }
+    }
+
+    private TextView cornerButton(String symbol, float sizeDip) {
+        TextView button = new TextView(getContext());
+        button.setText(symbol);
+        button.setTextColor(Color.argb(235, 255, 255, 255));
+        button.setTextSize(TypedValue.COMPLEX_UNIT_DIP, sizeDip);
+        button.setGravity(Gravity.CENTER);
+        button.setIncludeFontPadding(false);
+        int beyond = dp(BUTTON_TOUCH_DP);
+        button.setBackground(new InsetDrawable(pill(Color.argb(108, 0, 0, 0)), beyond, beyond, beyond, beyond));
+        button.setFocusable(true);
+        int size = dp(CLOSE_BUTTON_DP + 2 * BUTTON_TOUCH_DP);
+        addView(button, new LayoutParams(size, size, Gravity.TOP | Gravity.END));
+        return button;
     }
 
     private static GradientDrawable pill(int color) {

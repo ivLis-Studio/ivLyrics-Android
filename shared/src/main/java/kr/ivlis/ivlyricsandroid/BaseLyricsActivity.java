@@ -3254,6 +3254,7 @@ public class BaseLyricsActivity extends Activity implements
                     ui("motion.safe"));
             motionLyricsModeView.setDirectionText(ui("motion.direction_ai"), ui("motion.direction_builtin"),
                     ui("motion.direction_provider_required"));
+            motionLyricsModeView.setOptionsLayoutDirection(uiDirection());
         }
     }
 
