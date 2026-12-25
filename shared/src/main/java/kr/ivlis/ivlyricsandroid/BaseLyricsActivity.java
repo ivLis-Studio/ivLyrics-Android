@@ -195,6 +195,8 @@ public class BaseLyricsActivity extends Activity implements
     private View coveredMainPage;
     private final ExecutorService seekExecutor = Executors.newSingleThreadExecutor();
     private final ExecutorService updateExecutor = Executors.newSingleThreadExecutor();
+    // Waits up to ten minutes for the user to finish logging in, which must not hold up an update.
+    private final ExecutorService pollinationsAuthExecutor = Executors.newSingleThreadExecutor();
     private final ExecutorService aiModelExecutor = Executors.newSingleThreadExecutor();
     private final ExecutorService creatorPrivacyExecutor = Executors.newSingleThreadExecutor();
     private final ExecutorService researchMediaExecutor = Executors.newFixedThreadPool(2);
@@ -1431,6 +1433,7 @@ public class BaseLyricsActivity extends Activity implements
         }
         seekExecutor.shutdownNow();
         updateExecutor.shutdownNow();
+        pollinationsAuthExecutor.shutdownNow();
         aiModelExecutor.shutdownNow();
         creatorPrivacyExecutor.shutdownNow();
         researchMediaExecutor.shutdownNow();
@@ -13844,7 +13847,7 @@ public class BaseLyricsActivity extends Activity implements
         pollinationsAuthUserCode = "";
         setPollinationsAuthStatus(ui("pollinations.status_requesting"));
         updatePollinationsAuthUi(aiLyricsSettings.snapshot());
-        updateExecutor.execute(() -> {
+        pollinationsAuthExecutor.execute(() -> {
             try {
                 PollinationsAuthClient.DeviceCode device = pollinationsAuthClient.requestDeviceCode();
                 handler.post(() -> {

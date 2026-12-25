@@ -25,6 +25,7 @@ production = "\n".join(re.findall(r"^    private final ExecutorService \w+ = .*;
     declaration(signature) for signature in (
         "private void openSyncContributorProfile(LyricsResult.SyncContributor contributor)",
         "private void runTransportCommand(Runnable command)",
+        "private void startPollinationsLogin()",
     ))
 fixture = work / "ActivityThreadsRegression.java"
 fixture.write_text((ROOT / "tests/ActivityThreadsRegression.java.in").read_text().replace("    // PRODUCTION_METHODS", production))

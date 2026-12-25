@@ -283,7 +283,8 @@ quotes a Gemini URL must not show or log the key in it.
 The research-document regression parses an AI research answer with null values the way Android's JSON
 classes read them, as the text "null". None of them may appear on the page.
 The activity-threads regression runs production activity methods on their real executors while a
-network request hangs: the player controls must work while a contributor's profile is looked up.
+network request hangs: the player controls must work while a contributor's profile is looked up, and an
+update must download while a Pollinations login is open.
 The furigana-loading regression checks that in-flight requests survive cache resets
 and finish through success, error or the existing timeout. It also covers repeated
 cold/warm loads, ignored superseded requests, track changes and a distinct furigana

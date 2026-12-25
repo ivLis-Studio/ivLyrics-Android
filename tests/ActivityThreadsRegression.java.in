@@ -1,5 +1,6 @@
 package kr.ivlis.ivlyricsandroid;
 
+import java.io.IOException;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -26,6 +27,42 @@ public final class ActivityThreadsRegression {
     private void requestNowPlayingRefreshBurst() { }
     private void appendLog(String message) { }
 
+    private static final class Settings { Object snapshot() { return null; } }
+    private static final class LoginServer {
+        final CountDownLatch polled = new CountDownLatch(1);
+        volatile boolean loggedIn;
+        PollinationsAuthClient.DeviceCode requestDeviceCode() {
+            return new PollinationsAuthClient.DeviceCode("device", "USER", "https://fixture.test", 5L, System.currentTimeMillis() + 60_000L);
+        }
+        PollinationsAuthClient.TokenPollResult pollDeviceToken(String code) {
+            polled.countDown();
+            return loggedIn ? PollinationsAuthClient.TokenPollResult.success("token") : PollinationsAuthClient.TokenPollResult.pending(false);
+        }
+    }
+    private final Settings aiLyricsSettings = new Settings();
+    private final LoginServer pollinationsAuthClient = new LoginServer();
+    private final CountDownLatch loggedIn = new CountDownLatch(1);
+    private volatile boolean pollinationsAuthInFlight;
+    private String pollinationsAuthVerificationUrl = "", pollinationsAuthUserCode = "";
+    private void applyAiSettingsFromUi(boolean notify) { }
+    private void setPollinationsAuthStatus(String message) { }
+    private void updatePollinationsAuthUi(Object snapshot) { }
+    private void openPollinationsLoginPage() { }
+    private void finishPollinationsLogin(String token) { if (token.equals("token")) loggedIn.countDown(); }
+    private void failPollinationsLogin(Exception error) { throw new AssertionError(error); }
+    private String ui(String key) { return key; }
+    private String uiFormat(String key, Object... values) { return key; }
+
+    private void updateDuringLogin() throws Exception {
+        startPollinationsLogin();
+        check(pollinationsAuthClient.polled.await(2, TimeUnit.SECONDS), "the login waits for the user");
+        CountDownLatch downloaded = new CountDownLatch(1);
+        updateExecutor.execute(downloaded::countDown);
+        check(downloaded.await(2, TimeUnit.SECONDS), "an update downloads while a login is open");
+        pollinationsAuthClient.loggedIn = true;
+        check(loggedIn.await(2, TimeUnit.SECONDS), "the login still completes");
+    }
+
     private void playerControls() throws Exception {
         openSyncContributorProfile(new LyricsResult.SyncContributor("Name", "100000000000000001", true));
         check(requested.await(2, TimeUnit.SECONDS), "the profile is requested");
@@ -41,7 +78,8 @@ public final class ActivityThreadsRegression {
         int status = 1;
         try {
             new ActivityThreadsRegression().playerControls();
-            System.out.println("PASS " + checks + " checks: player controls during a profile request");
+            new ActivityThreadsRegression().updateDuringLogin();
+            System.out.println("PASS " + checks + " checks: player controls during a profile request, updates during a login");
             status = 0;
         } catch (Throwable error) {
             error.printStackTrace();
