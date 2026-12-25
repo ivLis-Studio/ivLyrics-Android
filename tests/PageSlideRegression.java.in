@@ -302,6 +302,8 @@ public final class PageSlideRegression {
         boolean inAppBrowserVisible, creatorPrivacyLoginInProgress;
         boolean inAppBrowserSliding, inAppBrowserSlideTouch, inAppBrowserSlideCarried, inAppBrowserCloseEndedLogin;
         int inAppBrowserSlide;
+        /** The page in the browser is still loading, so its skeleton pulses. */
+        boolean skeletonPulses = true;
         long lastBackPressElapsedMs;
         float pageDragStartX, pageDragStartY, pageDragStartTranslationY;
         int lyricsPageCornerRadiusDp = -1;
@@ -339,6 +341,7 @@ public final class PageSlideRegression {
         void finish() {}
         void updateCreatorPrivacyControls() {}
         void updateInAppBrowserSheetLayout() {}
+        void stopInAppBrowserSkeletonAnimation() { skeletonPulses = false; }
         void refreshMainPagePlayback() { refreshes++; }
         void logMainPageCover(boolean covered) { if (covered) covers++; else uncovers++; }
 
@@ -868,6 +871,8 @@ public final class PageSlideRegression {
                         String afterRest = browserRest(after);
                         int touched = frameAt(after, after.gestureStart);
                         check("open".equals(afterRest) || "closed".equals(afterRest), label + " comes to rest: " + afterRest);
+                        check(after.page.skeletonPulses == "open".equals(afterRest), label + " pulses a loading page only while it shows");
+                        if ("closed".equals(beforeRest)) check(before.page.skeletonPulses, "the frozen baseline pulses a closed page");
                         check(maxBrowserStep(after.frames, touched) <= allowedStep, label + " has no jump: "
                                 + maxBrowserStep(after.frames, touched) + " > " + allowedStep);
                         check(after.page.browserContent.pageEvents == 0 && after.page.browserHandle.clicks == 0,

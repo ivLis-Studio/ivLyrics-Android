@@ -264,7 +264,7 @@ come to rest; a tap or jitter leaves the slide as it was, and reaches neither th
 nor the handle's click. Touches outside a slide must match `291b1e6` frame by frame,
 including the events the page receives. A handle tap that moved the sheet now settles it
 back. A close that ended a Discord login is left to finish, because that login cannot
-resume.
+resume. A sheet closed before its page has loaded stops the page's pulsing skeleton.
 This exercises the page logic only, not Android touch dispatch or device timing.
 
 The inline hook regression runs production Xposed callbacks against synthetic

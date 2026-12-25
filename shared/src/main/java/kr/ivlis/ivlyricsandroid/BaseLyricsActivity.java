@@ -18548,6 +18548,8 @@ public class BaseLyricsActivity extends Activity implements
                     endInAppBrowserSlide(slide);
                     inAppBrowserPage.setVisibility(View.GONE);
                     inAppBrowserPage.setTranslationY(0f);
+                    // A page still loading would pulse its hidden skeleton on every frame.
+                    stopInAppBrowserSkeletonAnimation();
                 })
                 .start();
     }
