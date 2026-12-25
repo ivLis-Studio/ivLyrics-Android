@@ -41,6 +41,7 @@ final class YouTubeBackgroundRepository {
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final String clientVersion;
+    private volatile String latestRequestKey = "";
     /**
      * Requests that found no video, with their time. The page asks again whenever lyrics, metadata or
      * settings change, and the server searches several sites anew for every such request.
@@ -81,7 +82,10 @@ final class YouTubeBackgroundRepository {
             return;
         }
         String spotifyTrackId = firstNonEmpty(lyricsResult.spotifyTrackId, track.trackId);
+        latestRequestKey = safeRequestKey;
         executor.execute(() -> {
+            // The page only takes the answer of its latest request, so a skipped song needs no lookup.
+            if (!safeRequestKey.equals(latestRequestKey)) return;
             String requestUrl = "";
             try {
                 VideoInfo cached = readCache(isrc);

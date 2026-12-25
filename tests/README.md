@@ -98,7 +98,8 @@ must store the same index as reading every file, including removals, a replaced 
 
 The video-lookup regression counts background video requests against a synthetic server. A song without
 a video is looked up once a minute however often the page asks, while clearing the cache, a changed
-request or a server error asks again at once.
+request or a server error asks again at once. Songs skipped before their lookup started are not
+looked up at all.
 
 The creator-support regression counts support tier requests for the contributors of a community sync.
 Only contributors who chose a name colour are looked up, and a current supporter's colour is shown.

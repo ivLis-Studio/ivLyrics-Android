@@ -12,6 +12,7 @@ import java.util.concurrent.*;
 public final class VideoLookupRegression {
     private static final List<String> requests = new CopyOnWriteArrayList<>();
     private static volatile int status = 404;
+    private static volatile CountDownLatch held;
     private static int checks;
     private static void check(boolean value, String message) { checks++; if (!value) throw new AssertionError(message); }
 
@@ -20,7 +21,11 @@ public final class VideoLookupRegression {
         public void connect() { }
         public void disconnect() { }
         public boolean usingProxy() { return false; }
-        public int getResponseCode() { return status; }
+        public int getResponseCode() {
+            CountDownLatch gate = held;
+            if (gate != null) try { gate.await(); } catch (InterruptedException error) { Thread.currentThread().interrupt(); }
+            return status;
+        }
         public InputStream getErrorStream() { return getInputStream(); }
         public InputStream getInputStream() {
             return new ByteArrayInputStream((status == 200
@@ -40,6 +45,37 @@ public final class VideoLookupRegression {
             public void onYouTubeBackgroundLog(String key, String message) { }
         });
         return answer.get(5, TimeUnit.SECONDS);
+    }
+
+    /** While the first song is looked up, the user skips three more; only the last one is still wanted. */
+    private static void skippedSongs(YouTubeBackgroundRepository repository) throws Exception {
+        status = 200;
+        repository.clearCache();
+        requests.clear();
+        held = new CountDownLatch(1);
+        List<String> answered = new CopyOnWriteArrayList<>();
+        CountDownLatch last = new CountDownLatch(1);
+        List<String> titles = List.of("First", "Second", "Third", "Fourth");
+        for (String title : titles) {
+            TrackSnapshot song = new TrackSnapshot(title, "Artist", "Album", "com.spotify.music", "",
+                    "USAAA260001" + titles.indexOf(title), 180000, 0, 1, 1f, false, null, "");
+            repository.load(title, song, LyricsResult.empty(""), new YouTubeBackgroundRepository.Callback() {
+                public void onYouTubeBackgroundLoaded(String key, YouTubeBackgroundRepository.VideoInfo info, boolean fromCache) {
+                    answered.add(key);
+                    if (key.equals("Fourth")) last.countDown();
+                }
+                public void onYouTubeBackgroundError(String key, String message) { answered.add(key); }
+                public void onYouTubeBackgroundLog(String key, String message) { }
+            });
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+            while (requests.isEmpty() && System.nanoTime() < deadline) Thread.sleep(2);
+        }
+        held.countDown();
+        held = null;
+        check(last.await(5, TimeUnit.SECONDS), "the song now playing gets its video");
+        check(requests.size() == 2 && requests.get(0).contains("First") && requests.get(1).contains("Fourth"),
+                "skipped songs are not looked up: " + requests);
+        check(answered.equals(List.of("First", "Fourth")), "only sent requests are answered: " + answered);
     }
 
     public static void main(String[] args) throws Exception {
@@ -78,7 +114,8 @@ public final class VideoLookupRegression {
                 load(repository, song);
                 check(requests.size() == 2, "a server error is not taken for a missing video: " + error);
             }
+            skippedSongs(repository);
         } finally { repository.shutdown(); }
-        System.out.println("PASS " + checks + " checks: missing videos, retries, cache clearing and server errors");
+        System.out.println("PASS " + checks + " checks: missing videos, retries, cache clearing, server errors and skipped songs");
     }
 }
