@@ -30,6 +30,11 @@ public final class SavedKeysRegression {
         settings.setSpotifyApiCredentials("client", "secret");
         return settings;
     }
+    /** Decrypted values last as long as the process. */
+    static void restartProcess() throws Exception {
+        Field decrypted = SecureStringStore.class.getDeclaredField("DECRYPTED"); decrypted.setAccessible(true);
+        ((Map<?, ?>) decrypted.get(null)).clear();
+    }
     static boolean complete(AiLyricsSettings.Snapshot snapshot) {
         return snapshot.providerProfiles.get("gemini").apiKeys.equals("gemini-key")
                 && snapshot.providerProfiles.get("claude").apiKeys.equals("claude-key")
@@ -41,6 +46,7 @@ public final class SavedKeysRegression {
     static void busyKeystore() throws Exception {
         Context context = new Context();
         check(complete(savedSettings(context).snapshot()), "keys are saved");
+        restartProcess();
         Keystore.failure = new ProviderException("The keystore backend has no operation slots available. Retry later.");
         AiLyricsSettings restarted = new AiLyricsSettings(context);
         check(restarted.snapshot().spotifyClientSecret.isEmpty(), "a busy keystore cannot decrypt a key");
@@ -65,6 +71,7 @@ public final class SavedKeysRegression {
                 "one damaged value does not affect the others");
         check(settings.snapshot() == damaged, "damaged data is not read again and again");
         Keystore.keys.clear();
+        restartProcess();
         settings = new AiLyricsSettings(context);
         check(settings.snapshot().providerProfiles.get("gemini").apiKeys.isEmpty(), "a lost keystore key makes its values unreadable");
         settings.setProviderProfile("gemini", "new-key", "", "model", 16000, .3f);
@@ -102,6 +109,32 @@ public final class SavedKeysRegression {
         check(finished[0], "another thread can read the settings while a key is removed");
     }
 
+    /** A keystore operation takes milliseconds, and a slider in the settings changes a value many times a second. */
+    static void decryptsOnce() throws Exception {
+        Context context = new Context();
+        savedSettings(context);
+        restartProcess();
+        AiLyricsSettings page = new AiLyricsSettings(context), card = new AiLyricsSettings(context);
+        Keystore.reads = 0;
+        check(complete(page.snapshot()) && complete(card.snapshot()), "both instances read the saved keys");
+        check(Keystore.reads == 4, "each of the four saved values is decrypted once: " + Keystore.reads);
+        for (int size = 100; size < 130; size++) {
+            page.setPipLyricsSizePercent(size);
+            check(page.snapshot().pipLyricsSizePercent == size && complete(card.snapshot()), "a settings change is applied");
+        }
+        check(Keystore.reads == 4, "30 slider steps decrypt nothing: " + Keystore.reads);
+        Keystore.reads = 0;
+        for (String typed : List.of("k", "ke", "key")) {
+            page.setProviderProfile("gemini", typed, "", "model", 16000, .3f);
+            check(page.snapshot().providerProfiles.get("gemini").apiKeys.equals(typed)
+                    && card.snapshot().providerProfiles.get("gemini").apiKeys.equals(typed), "every typed character is saved");
+        }
+        check(Keystore.reads <= 6, "typing only encrypts the changed values: " + Keystore.reads);
+        page.setPollinationsAccessToken("next token");
+        restartProcess();
+        check(card.snapshot().pollinationsAccessToken.equals("next token"), "the stored value is the new one");
+    }
+
     static void creatorLogin() throws Exception {
         Context context = new Context();
         CreatorPrivacyRepository creator = new CreatorPrivacyRepository(context);
@@ -125,14 +158,16 @@ public final class SavedKeysRegression {
         busyKeystore();
         unreadableKeys();
         otherInstances();
+        decryptsOnce();
         creatorLogin();
-        System.out.println("PASS " + checks + " checks: busy keystore, unreadable values, other instances and creator login");
+        System.out.println("PASS " + checks + " checks: busy keystore, unreadable values, other instances, decryption count and creator login");
     }
 
     /** An AndroidKeyStore provider with keys in memory. */
     static final class Keystore extends Provider {
         static final Map<String, SecretKey> keys = new HashMap<>();
         static RuntimeException failure;
+        static int reads;
         Keystore() {
             super("AndroidKeyStore", "1", "test fixture");
             putService(new Service(this, "KeyStore", "AndroidKeyStore", Entries.class.getName(), null, null) {
@@ -157,6 +192,7 @@ public final class SavedKeysRegression {
     }
     static final class Entries extends KeyStoreSpi {
         public Key engineGetKey(String alias, char[] password) {
+            Keystore.reads++;
             if (Keystore.failure != null) throw Keystore.failure;
             return Keystore.keys.get(alias);
         }

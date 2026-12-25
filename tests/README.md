@@ -259,6 +259,7 @@ The saved-keys regression runs the production settings, encryption and creator l
 a synthetic Android keystore. A busy keystore must not lose a saved API key, token, Spotify secret or
 login, while damaged data and a lost keystore key stay unreadable until a new value is saved. A key
 changed in one settings instance must reach the others at once, without blocking a thread that reads.
+It also counts keystore operations: other settings changes must not decrypt the saved values again.
 The furigana-loading regression checks that in-flight requests survive cache resets
 and finish through success, error or the existing timeout. It also covers repeated
 cold/warm loads, ignored superseded requests, track changes and a distinct furigana

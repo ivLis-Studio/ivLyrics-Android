@@ -10,6 +10,8 @@ import java.nio.BufferUnderflowException;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.security.KeyStore;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 
 import javax.crypto.AEADBadTagException;
 import javax.crypto.Cipher;
@@ -22,6 +24,12 @@ final class SecureStringStore {
     private static final String KEY_ALIAS = "ivlyrics.settings.secrets.v1";
     private static final String PREFS_NAME = "ai_lyrics_secure_values_v1";
     private static final String TRANSFORMATION = "AES/GCM/NoPadding";
+
+    /**
+     * Decrypted values by key, each with the stored text it came from. Decrypting asks the system keystore
+     * several times per value, and every settings change in every instance reads all of them again.
+     */
+    private static final Map<String, String[]> DECRYPTED = new ConcurrentHashMap<>();
 
     private final SharedPreferences preferences;
     private int failedReads;
@@ -40,7 +48,12 @@ final class SecureStringStore {
 
     synchronized String getString(String key, String defaultValue) {
         String encoded = preferences.getString(key, "");
-        if (encoded == null || encoded.isEmpty()) return defaultValue;
+        if (encoded == null || encoded.isEmpty()) {
+            DECRYPTED.remove(key);
+            return defaultValue;
+        }
+        String[] known = DECRYPTED.get(key);
+        if (known != null && known[0].equals(encoded)) return known[1];
         try {
             byte[] payload = Base64.decode(encoded, Base64.NO_WRAP);
             ByteBuffer buffer = ByteBuffer.wrap(payload);
@@ -55,7 +68,9 @@ final class SecureStringStore {
 
             Cipher cipher = Cipher.getInstance(TRANSFORMATION);
             cipher.init(Cipher.DECRYPT_MODE, getOrCreateKey(), new GCMParameterSpec(128, iv));
-            return new String(cipher.doFinal(ciphertext), StandardCharsets.UTF_8);
+            String value = new String(cipher.doFinal(ciphertext), StandardCharsets.UTF_8);
+            DECRYPTED.put(key, new String[]{encoded, value});
+            return value;
         } catch (Exception error) {
             // The value stays: a busy system keystore fails only for a moment, and the user would have to
             // enter the key again.
@@ -84,7 +99,10 @@ final class SecureStringStore {
             remove(key);
             return;
         }
-        preferences.edit().putString(key, encrypt(normalized)).apply();
+        String encoded = encrypt(normalized);
+        // The settings save a key with every typed character and read it back at once.
+        DECRYPTED.put(key, new String[]{encoded, normalized});
+        preferences.edit().putString(key, encoded).apply();
     }
 
     private synchronized String encrypt(String value) {
