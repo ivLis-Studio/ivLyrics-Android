@@ -34,6 +34,7 @@ public final class LyricsCenterRegression extends TestView {
     private String emptyMessage, emptyFallbackMessage = "";
     private boolean emptyLoading, karaoke, testSoftUpdate;
     private final Map<Object, Object> normalizedSpeakerKeys = new HashMap<>();
+    private final Map<Object, Object> interludeMarkerTexts = new HashMap<>();
     // Geometry fixtures only need the cache container cleared by production setResult.
     private final Map<Integer, Object> lineRenderInputs = new HashMap<>();
     private final Map<Object, Object> rowLayoutCache = new HashMap<>();

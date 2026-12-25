@@ -115,6 +115,8 @@ public final class LyricsView extends View {
     private final StringBuilder frameProbeLine = new StringBuilder(384);
     private final Map<String, List<TextRow>> rowLayoutCache = new HashMap<>();
     private final Map<String, String> normalizedSpeakerKeys = new HashMap<>();
+    /** Whether a song's lines only mark an interlude; each lyric boundary asks this of every line. */
+    private final Map<String, Boolean> interludeMarkerTexts = new HashMap<>();
     private final Runnable rowPrewarmRunnable = this::prewarmRowLayouts;
     private LinearGradient bottomEdgeFadeShader;
     private float bottomEdgeFadeShaderTop = Float.NaN;
@@ -295,6 +297,7 @@ public final class LyricsView extends View {
         retainedVocalAnchorOffsetPx = Float.NaN;
         retainedVocalAnchorPositionMs = Long.MIN_VALUE;
         releaseHitTargets();
+        interludeMarkerTexts.clear();
         rowLayoutCache.clear();
         rowPrewarmIndex = 0;
         currentDisplayLineCount = Math.max(0, lines.size());
@@ -5082,6 +5085,15 @@ public final class LyricsView extends View {
     }
 
     private boolean isInterludeMarkerText(String text) {
+        Boolean known = interludeMarkerTexts.get(text);
+        if (known == null) {
+            known = marksInterlude(text);
+            interludeMarkerTexts.put(text, known);
+        }
+        return known;
+    }
+
+    private boolean marksInterlude(String text) {
         String normalized = unwrapInterludeMarkerText(decodeInterludeMarkerText(text));
         normalized = Normalizer.normalize(normalized, Normalizer.Form.NFKC).trim();
         if (normalized.isEmpty()) {

@@ -7,7 +7,6 @@ annotations, seeks, pauses, a manual scroll, resizes and changed settings. Every
 exact arguments and paint is compared for every display frame. No device rasterization or frame rate.
 """
 from pathlib import Path
-import shutil
 import subprocess
 
 from regression_runtime import ROOT, SHARED, REPORTS, android_jar, classpath, compiled_classes, java_tool, json_jar
@@ -17,9 +16,8 @@ VIEWS = ("LyricsView", "PlaybackRenderWindow")
 TESTS = Path(__file__).resolve().parent
 
 work = REPORTS / "lyrics-canvas"
-shutil.rmtree(work, ignore_errors=True)
 stubs = work / "stubs"
-stubs.mkdir(parents=True)
+stubs.mkdir(parents=True, exist_ok=True)
 android = str(android_jar())
 subprocess.run([java_tool("javac"), "-encoding", "UTF-8", "-cp", android, "-d", str(stubs),
                 *map(str, sorted((TESTS / "canvas").rglob("*.java")))], check=True)
@@ -27,7 +25,7 @@ subprocess.run([java_tool("javac"), "-encoding", "UTF-8", "-cp", android, "-d", 
 
 def build(name, sources):
     classes = work / name
-    classes.mkdir()
+    classes.mkdir(exist_ok=True)
     # Concatenation as Android's compiler writes it, for the allocation figures.
     subprocess.run([java_tool("javac"), "-encoding", "UTF-8", "-XDstringConcat=inline", "-nowarn",
                     "-cp", classpath(stubs, compiled_classes("shared"), android), "-d", str(classes),
@@ -36,7 +34,7 @@ def build(name, sources):
 
 
 frozen = work / "frozen"
-frozen.mkdir()
+frozen.mkdir(exist_ok=True)
 for view in VIEWS:
     path = f"shared/src/main/java/kr/ivlis/ivlyricsandroid/{view}.java"
     (frozen / f"{view}.java").write_bytes(subprocess.check_output(["git", "show", f"{BASELINE}:{path}"], cwd=ROOT))
