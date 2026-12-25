@@ -5,7 +5,8 @@ The production lifecycle methods and playback clock of BaseLyricsActivity run on
 with a hand-stepped vsync. A page in picture-in-picture is paused yet keeps its frame clock, its
 playback listener and its foreground mark. Closing that window only stops the Activity: then all
 three end. Turning the screen off and on restores them, with or without a resume. The version of
-2.0.34 kept them after the window had closed. No device or player.
+2.0.34 kept them after the window had closed. Before Android 10 the same holds for the window of a
+split screen that is not in use, where 2.0.34 stood still. No device or player.
 """
 from pathlib import Path
 import subprocess
@@ -43,7 +44,8 @@ common = ("protected void onResume()", "protected void onPause()",
 test = work / "PageLifecycleRegression.java"
 test.write_text(Path(__file__).with_name("PageLifecycleRegression.java.in").read_text().replace(
     "// INSERT_PAGES", page("Frozen", frozen, common) + "\n" + page("Current", (SHARED / "BaseLyricsActivity.java").read_text(), common + (
-        "protected void onStart()", "protected void onStop()", "private void stopFollowingPlayback()"))))
+        "protected void onStart()", "protected void onStop()", "private void stopFollowingPlayback()",
+        "private boolean showsWhilePaused()"))))
 subprocess.run([java_tool("javac"), "-encoding", "UTF-8", "-d", str(work), str(test)], check=True)
 result = subprocess.run([java_tool("java"), "-cp", str(work), "PageLifecycleRegression"],
                         text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)

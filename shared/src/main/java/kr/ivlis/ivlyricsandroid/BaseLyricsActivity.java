@@ -990,8 +990,8 @@ public class BaseLyricsActivity extends Activity implements
     @Override
     protected void onStart() {
         super.onStart();
-        // The screen going off stops picture-in-picture, and it can show again without a resume.
-        if (usesLivePlayback() && isPictureInPictureUiActive()) {
+        // The screen going off stops such a page, and it can show again without a resume.
+        if (usesLivePlayback() && showsWhilePaused()) {
             SpotifyShortcutOverlayController.setIvLyricsForeground(true);
             NowPlayingService.register(this);
             NowPlayingService.requestRefresh(this);
@@ -1336,9 +1336,17 @@ public class BaseLyricsActivity extends Activity implements
         updateOnboardingGreetingActivity();
         if (IvLyricsBridge.isEmbedded(this)) IvLyricsBridge.setLyricsPageForeground(this, false);
         if (usesLivePlayback()) NowPlayingService.requestRefresh(this);
-        // A page in picture-in-picture is paused but still shows: it follows playback until onStop.
-        if (!isPictureInPictureUiActive()) stopFollowingPlayback();
+        if (!showsWhilePaused()) stopFollowingPlayback();
         super.onPause();
+    }
+
+    /**
+     * Picture-in-picture is paused but shows, and before Android 10 so does the window of a split
+     * screen that is not in use. The page then follows playback until onStop.
+     */
+    private boolean showsWhilePaused() {
+        return isPictureInPictureUiActive() || (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q
+                && !IvLyricsBridge.isEmbedded(this) && isInMultiWindowMode());
     }
 
     /** Closing picture-in-picture only stops the page; nothing it does for playback may outlive its window. */

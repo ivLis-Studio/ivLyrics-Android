@@ -34,7 +34,7 @@ public final class PageLifecycleRegression {
     static final class Intent { }
     static final class Build {
         static final class VERSION { static int SDK_INT = 33; }
-        static final class VERSION_CODES { static final int O = 26; }
+        static final class VERSION_CODES { static final int O = 26, Q = 29; }
     }
     static final class Track { boolean playing = true; }
     static final class Settings { Object snapshot() { return null; } }
@@ -57,8 +57,9 @@ public final class PageLifecycleRegression {
     }
 
     static class Activity {
-        boolean inPictureInPicture;
+        boolean inPictureInPicture, splitScreen;
         boolean isInPictureInPictureMode() { return inPictureInPicture; }
+        boolean isInMultiWindowMode() { return inPictureInPicture || splitScreen; }
         protected void onStart() { }
         protected void onResume() { }
         protected void onPause() { }
@@ -184,6 +185,35 @@ public final class PageLifecycleRegression {
         page.onPictureInPictureModeChanged(false, null);
         page.onResume();
         expect(page, LIVE, "expanding picture-in-picture keeps the page live");
+
+        // Before Android 10 only the window in use of a split screen is resumed.
+        Build.VERSION.SDK_INT = 28;
+        Page frozen = fresh(new Frozen());
+        frozen.splitScreen = true;
+        frozen.onPause();
+        expect(frozen, IDLE, "2.0.34 stood still beside the app in use");
+        page = fresh(new Current());
+        page.splitScreen = true;
+        page.onPause();
+        expect(page, LIVE, "a page beside the app in use follows playback");
+        page.onStop();
+        expect(page, IDLE, "and rests while the screen is off");
+        page.onStart();
+        expect(page, LIVE, "and goes on when it shows again, still beside that app");
+        page.onStop();
+        page.splitScreen = false;
+        page.onStart();
+        expect(page, IDLE, "a page that fills the screen waits for its resume");
+        page.embedded = true;
+        page.splitScreen = true;
+        page.onResume();
+        page.onPause();
+        check(page.running().startsWith("0 ticks, 0 timers, not listening"), "Spotify's sheet rests when paused");
+        Build.VERSION.SDK_INT = 29;
+        page = fresh(new Current());
+        page.splitScreen = true;
+        page.onPause();
+        expect(page, IDLE, "later versions pause only a page that is covered");
         System.out.println("PAGE_LIFECYCLE_PASSED checks=" + checks);
     }
 }
