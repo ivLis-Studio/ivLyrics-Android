@@ -135,6 +135,8 @@ public final class LyricsView extends View {
     private FrameLineLayouts previousFrameLayouts = new FrameLineLayouts();
     private InterludeExit exitingInterlude;
     private FrameLineLayouts nextFrameLayouts = new FrameLineLayouts();
+    /** The font scale of the groups in these layouts; a host can change it under a living view. */
+    private float frameGroupsScaledDensity;
     private boolean displayLineCacheValid;
     private long displayLineCacheStartMs = Long.MIN_VALUE;
     private long displayLineCacheEndMs = Long.MAX_VALUE;
@@ -957,6 +959,11 @@ public final class LyricsView extends View {
             return;
         }
         currentDisplayLineCount = displayLines.size();
+        float scaledDensity = getResources().getDisplayMetrics().scaledDensity;
+        if (frameGroupsScaledDensity != scaledDensity) {
+            frameGroupsScaledDensity = scaledDensity;
+            invalidateFrameGroupCache();
+        }
 
         int activeIndex = findActiveDisplayIndex(displayLines);
         int visualCenterIndex = findVisualCenterDisplayIndex(displayLines, activeIndex);
@@ -977,22 +984,22 @@ public final class LyricsView extends View {
             boolean active = visualState.highlighted;
             float distance = Math.abs(displayIndex - animatedCenterIndex);
             LineLayout previousLayout = layoutAt(previousFrameLayouts, displayIndex);
-            List<DrawGroup> groups = !active
+            List<DrawGroup> groups;
+            if (!active
                     && !visualState.animating
                     && visualState.completedColorOpacity <= 0f
                     && previousLayout != null
                     && !previousLayout.active
                     && !previousLayout.animationActive
                     && previousLayout.displayLine == displayLine
-                    && Float.compare(previousLayout.distance, distance) == 0
-                    ? previousLayout.groups
-                    : buildLyricGroups(
-                            displayLine,
-                            active,
-                            visualState.animating,
-                            visualState.completedColorOpacity,
-                            distance
-                    );
+                    && Float.compare(previousLayout.distance, distance) == 0) {
+                groups = previousLayout.groups;
+            } else if (displayLine.isInterlude()) {
+                groups = Collections.singletonList(buildInterludeGroup(displayLine.interludeInfo, active, distance));
+            } else {
+                groups = drewSameLine(previousLayout, displayLine) ? previousLayout.groups : buildLyricGroups(displayLine);
+                presentGroups(groups, active, visualState.animating, visualState.completedColorOpacity, distance);
+            }
             layouts.addValues(
                     displayIndex,
                     displayLine,
@@ -1914,66 +1921,115 @@ public final class LyricsView extends View {
         return AiLyricsSettings.KARAOKE_DISPLAY_WORD.equals(karaokeDisplayGranularity);
     }
 
-    private List<DrawGroup> buildLyricGroups(
-            DisplayLine displayLine,
-            boolean highlighted,
-            boolean animationActive,
-            float completedColorOpacity,
-            float distance
-    ) {
-        if (displayLine == null) {
-            return Collections.emptyList();
-        }
-        if (displayLine.isInterlude()) {
-            return Collections.singletonList(buildInterludeGroup(displayLine.interludeInfo, highlighted, distance));
-        }
+    /** The last frame's groups of this line still hold its rows: every setting that shapes them drops them. */
+    private static boolean drewSameLine(LineLayout previous, DisplayLine displayLine) {
+        return previous != null && previous.displayLine != null && !previous.displayLine.isInterlude()
+                && previous.displayLine.line == displayLine.line
+                && previous.displayLine.sourceIndex == displayLine.sourceIndex;
+    }
 
+    /** A line's groups as its text and the settings shape them; {@link #presentGroups} adds a frame's look. */
+    private List<DrawGroup> buildLyricGroups(DisplayLine displayLine) {
         int lineIndex = displayLine.sourceIndex;
         LyricsLine line = displayLine.line;
         List<DrawGroup> groups = new ArrayList<>();
         if (line.vocalParts != null && !line.vocalParts.isEmpty()) {
             boolean partSupplements = shouldUseVocalPartSupplements(line);
-            groups.addAll(buildVocalGroups(
-                    lineIndex,
-                    line,
-                    highlighted,
-                    animationActive,
-                    completedColorOpacity,
-                    distance,
-                    partSupplements
-            ));
+            groups.addAll(buildVocalGroups(lineIndex, line, partSupplements));
             if (!partSupplements) {
-                addSupplementGroups(groups, lineIndex, line, animationActive, completedColorOpacity, distance);
+                addSupplementGroups(groups, lineIndex, line);
             }
-            addCulturalAnnotationGroups(groups, lineIndex, line, highlighted, distance);
+            addCulturalAnnotationGroups(groups, lineIndex, line);
             return visibleLyricGroups(groups);
         }
 
         List<CulturalAnnotation> lineAnnotations = lineRenderInput(line, lineIndex).annotations;
-        int inactiveColor = inactiveColorForSpeaker(line.speaker, line.speakerColor, line.speakerFallback, distance);
-        int activeColor = shouldRenderKaraokeTiming()
-                ? colorForSpeaker(line.speaker, line.speakerColor, line.speakerFallback, "", normalActiveColor())
-                : normalActiveColor();
-        groups.add(buildGroup(
+        groups.add(voiced(buildGroup(
+                GroupContent.ORIGINAL,
                 CulturalAnnotation.annotateText(line.text, lineAnnotations),
                 japaneseFuriganaEnabled ? line.furiganaText : "",
                 CulturalAnnotation.annotateSyllables(line.text, line.syllables, lineAnnotations),
                 line.startTimeMs,
                 line.endTimeMs,
                 MAIN_TEXT_SP,
-                inactiveColor,
-                activeColor,
                 line.kind,
-                animationActive,
-                completedColorOpacity,
                 0,
                 "line:" + lineIndex,
                 "line:" + lineIndex,
                 AiLyricsSettings.TYPO_LYRICS_ORIGINAL
-        ));
-        addSupplementGroups(groups, lineIndex, line, animationActive, completedColorOpacity, distance);
-        addCulturalAnnotationGroups(groups, lineIndex, line, highlighted, distance);
+        ), null, line.speaker, line.speakerColor, line.speakerFallback));
+        addSupplementGroups(groups, lineIndex, line);
+        addCulturalAnnotationGroups(groups, lineIndex, line);
         return visibleLyricGroups(groups);
+    }
+
+    /** Whose voice a group shows, resolved once: the vocal part, or null for the whole line. */
+    private DrawGroup voiced(DrawGroup group, LyricsLine.VocalPart part, String speaker, String speakerColor,
+            String speakerFallback) {
+        String key = normalizeSpeakerKey(speaker);
+        group.part = part;
+        group.speakerColor = resolvedSpeakerColor(key, speakerColor, speakerFallback);
+        group.speakerInactiveAlpha = speakerInactiveAlpha(fallbackCustomSpeakerKey(key, speakerFallback));
+        return group;
+    }
+
+    /**
+     * What one frame shows of a line's groups: their colors, progress and effects. A line that
+     * plays, fades or moves away changes nothing else, so this makes no new objects.
+     */
+    private void presentGroups(
+            List<DrawGroup> groups,
+            boolean highlighted,
+            boolean animationActive,
+            float completedColorOpacity,
+            float distance
+    ) {
+        for (int index = 0; index < groups.size(); index++) {
+            DrawGroup group = groups.get(index);
+            LyricsLine.VocalPart part = group.part;
+            boolean partStarted = part == null || positionMs >= part.startTimeMs;
+            boolean singing = animationActive && partStarted && (part == null
+                    || positionMs < Math.max(part.endTimeMs, part.startTimeMs) + KARAOKE_RELEASE_WINDOW_MS);
+            int voiceColor = group.speakerColor != 0 ? group.speakerColor : normalActiveColor();
+            group.timingStarted = group.lineEndTimeMs > group.lineStartTimeMs && positionMs >= group.lineStartTimeMs;
+            switch (group.content) {
+                case ORIGINAL:
+                    group.inactiveColor = inactiveColorForSpeaker(group.speakerColor, group.speakerInactiveAlpha,
+                            part == null || (highlighted && partStarted) ? distance : distance + 0.45f);
+                    group.activeColor = part == null && !shouldRenderKaraokeTiming() ? normalActiveColor() : voiceColor;
+                    group.active = singing;
+                    group.completedColorOpacity = clamp(completedColorOpacity);
+                    break;
+                case PRONUNCIATION:
+                case PRONUNCIATION_FILL:
+                case TRANSLATION: {
+                    int inactiveColor = supplementInactiveColorForSpeaker(group.speakerColor,
+                            part == null || completedColorOpacity > 0f ? distance : distance + 0.45f);
+                    int activeColor = withAlpha(voiceColor, group.content == GroupContent.TRANSLATION ? 184 : 212);
+                    if (group.content == GroupContent.PRONUNCIATION_FILL) {
+                        group.inactiveColor = inactiveColor;
+                        group.activeColor = activeColor;
+                        group.active = singing;
+                        group.completedColorOpacity = clamp(completedColorOpacity);
+                    } else {
+                        group.inactiveColor = blendColor(inactiveColor, activeColor, completedColorOpacity);
+                        group.activeColor = group.inactiveColor;
+                    }
+                    break;
+                }
+                case ANNOTATION: {
+                    int alpha = Math.round(255f * culturalAnnotationOpacity / 100f);
+                    int inactiveAlpha = Math.max(30, Math.round(alpha * Math.max(0.42f, 1f - distance * 0.18f)));
+                    group.inactiveColor = highlighted
+                            ? Color.argb(alpha, 255, 255, 255)
+                            : Color.argb(inactiveAlpha, 226, 230, 238);
+                    group.activeColor = group.inactiveColor;
+                    break;
+                }
+                default:
+                    break;
+            }
+        }
     }
 
     private List<DrawGroup> visibleLyricGroups(List<DrawGroup> groups) {
@@ -2000,15 +2056,7 @@ public final class LyricsView extends View {
         );
     }
 
-    private List<DrawGroup> buildVocalGroups(
-            int lineIndex,
-            LyricsLine line,
-            boolean highlighted,
-            boolean animationActive,
-            float completedColorOpacity,
-            float distance,
-            boolean partSupplements
-    ) {
+    private List<DrawGroup> buildVocalGroups(int lineIndex, LyricsLine line, boolean partSupplements) {
         int groupCapacity = line.vocalParts.size() * (partSupplements ? 3 : 1);
         List<DrawGroup> groups = new ArrayList<>(groupCapacity);
         int renderIndex = 0;
@@ -2018,51 +2066,28 @@ public final class LyricsView extends View {
                 if ("lead".equals(part.role) != leadPass) {
                     continue;
                 }
-                boolean partHighlighted = highlighted && positionMs >= part.startTimeMs;
-                boolean partAnimationActive = animationActive
-                        && positionMs >= part.startTimeMs
-                        && positionMs < Math.max(part.endTimeMs, part.startTimeMs) + KARAOKE_RELEASE_WINDOW_MS;
-                int inactiveColor = inactiveColorForSpeaker(
-                        part.speaker,
-                        part.speakerColor,
-                        part.speakerFallback,
-                        distance + (partHighlighted ? 0f : 0.45f)
-                );
-                int activeColor = colorForSpeaker(
-                        part.speaker,
-                        part.speakerColor,
-                        part.speakerFallback,
-                        part.role,
-                        normalActiveColor()
-                );
                 String groupKey = "line:" + lineIndex + ":part:" + partKey(part, renderIndex);
                 List<CulturalAnnotation> lineAnnotations = lineRenderInput(line, lineIndex).annotations;
-                groups.add(buildGroup(
+                groups.add(voiced(buildGroup(
+                        GroupContent.ORIGINAL,
                         CulturalAnnotation.annotateText(part.text, lineAnnotations),
                         japaneseFuriganaEnabled ? part.furiganaText : "",
                         CulturalAnnotation.annotateSyllables(part.text, part.syllables, lineAnnotations),
                         part.startTimeMs,
                         part.endTimeMs,
                         MAIN_TEXT_SP,
-                        inactiveColor,
-                        activeColor,
                         part.kind,
-                        partAnimationActive,
-                        completedColorOpacity,
                         renderIndex,
                         groupKey,
                         groupKey,
                         AiLyricsSettings.TYPO_LYRICS_ORIGINAL
-                ));
+                ), part, part.speaker, part.speakerColor, part.speakerFallback));
                 if (partSupplements) {
                     addVocalPartSupplementGroups(
                             groups,
                             lineIndex,
                             part,
                             renderIndex,
-                            partAnimationActive,
-                            completedColorOpacity,
-                            distance,
                             translationLoading && translationRows.contains(lineIndex, line.vocalParts.indexOf(part))
                     );
                 }
@@ -2077,32 +2102,14 @@ public final class LyricsView extends View {
             int lineIndex,
             LyricsLine.VocalPart part,
             int partIndex,
-            boolean animationActive,
-            float completedColorOpacity,
-            float distance,
             boolean awaitsTranslation
     ) {
         if (part == null) {
             return;
         }
+        int firstGroup = groups.size();
         String pronunciation = distinctPronunciation(part.pronunciationText, part.text);
         String translation = part.translationText == null ? "" : part.translationText.trim();
-        int activePronunciationColor = withAlpha(
-                colorForSpeaker(part.speaker, part.speakerColor, part.speakerFallback, part.role, normalActiveColor()),
-                212
-        );
-        int activeTranslationColor = withAlpha(
-                colorForSpeaker(part.speaker, part.speakerColor, part.speakerFallback, part.role, normalActiveColor()),
-                184
-        );
-        int inactiveColor = supplementInactiveColorForSpeaker(
-                part.speaker,
-                part.speakerColor,
-                part.speakerFallback,
-                distance + (completedColorOpacity > 0f ? 0f : 0.45f)
-        );
-        int pronunciationColor = blendColor(inactiveColor, activePronunciationColor, completedColorOpacity);
-        int translationColor = blendColor(inactiveColor, activeTranslationColor, completedColorOpacity);
         String key = partKey(part, partIndex);
         List<LyricsLine.Syllable> fillUnits = pronunciation.isEmpty()
                 ? null
@@ -2112,10 +2119,6 @@ public final class LyricsView extends View {
                     fillUnits,
                     part.startTimeMs,
                     part.endTimeMs,
-                    inactiveColor,
-                    activePronunciationColor,
-                    animationActive,
-                    completedColorOpacity,
                     lineIndex,
                     "part:" + key + ":pron",
                     groups.size(),
@@ -2124,7 +2127,6 @@ public final class LyricsView extends View {
         } else if (!pronunciation.isEmpty()) {
             groups.add(buildSupplementGroup(
                     pronunciation,
-                    pronunciationColor,
                     lineIndex,
                     "part:" + key + ":pron",
                     groups.size(),
@@ -2143,7 +2145,6 @@ public final class LyricsView extends View {
         if (!translation.isEmpty()) {
             groups.add(buildSupplementGroup(
                     translation,
-                    translationColor,
                     lineIndex,
                     "part:" + key + ":trans",
                     groups.size(),
@@ -2158,6 +2159,9 @@ public final class LyricsView extends View {
                     groups.size(),
                     AiLyricsSettings.TYPO_LYRICS_TRANSLATION
             ));
+        }
+        for (int index = firstGroup; index < groups.size(); index++) {
+            voiced(groups.get(index), part, part.speaker, part.speakerColor, part.speakerFallback);
         }
     }
 
@@ -2195,35 +2199,13 @@ public final class LyricsView extends View {
         return count;
     }
 
-    private void addSupplementGroups(
-            List<DrawGroup> groups,
-            int lineIndex,
-            LyricsLine line,
-            boolean animationActive,
-            float completedColorOpacity,
-            float distance
-    ) {
+    private void addSupplementGroups(List<DrawGroup> groups, int lineIndex, LyricsLine line) {
         if (line == null) {
             return;
         }
+        int firstGroup = groups.size();
         String pronunciation = distinctPronunciation(line.pronunciationText, line.text);
         String translation = line.translationText == null ? "" : line.translationText.trim();
-        int activePronunciationColor = withAlpha(
-                colorForSpeaker(line.speaker, line.speakerColor, line.speakerFallback, "", normalActiveColor()),
-                212
-        );
-        int activeTranslationColor = withAlpha(
-                colorForSpeaker(line.speaker, line.speakerColor, line.speakerFallback, "", normalActiveColor()),
-                184
-        );
-        int inactiveColor = supplementInactiveColorForSpeaker(
-                line.speaker,
-                line.speakerColor,
-                line.speakerFallback,
-                distance
-        );
-        int pronunciationColor = blendColor(inactiveColor, activePronunciationColor, completedColorOpacity);
-        int translationColor = blendColor(inactiveColor, activeTranslationColor, completedColorOpacity);
         List<LyricsLine.Syllable> fillUnits = pronunciation.isEmpty()
                 ? null
                 : PronunciationFirst.Fill.matching(pronunciationFill.lines.get(line), pronunciation);
@@ -2232,10 +2214,6 @@ public final class LyricsView extends View {
                     fillUnits,
                     line.startTimeMs,
                     line.endTimeMs,
-                    inactiveColor,
-                    activePronunciationColor,
-                    animationActive,
-                    completedColorOpacity,
                     lineIndex,
                     "pron",
                     groups.size(),
@@ -2244,7 +2222,6 @@ public final class LyricsView extends View {
         } else if (!pronunciation.isEmpty()) {
             groups.add(buildSupplementGroup(
                     pronunciation,
-                    pronunciationColor,
                     lineIndex,
                     "pron",
                     groups.size(),
@@ -2263,7 +2240,6 @@ public final class LyricsView extends View {
         if (!translation.isEmpty()) {
             groups.add(buildSupplementGroup(
                     translation,
-                    translationColor,
                     lineIndex,
                     "trans",
                     groups.size(),
@@ -2279,26 +2255,16 @@ public final class LyricsView extends View {
                     AiLyricsSettings.TYPO_LYRICS_TRANSLATION
             ));
         }
+        for (int index = firstGroup; index < groups.size(); index++) {
+            voiced(groups.get(index), null, line.speaker, line.speakerColor, line.speakerFallback);
+        }
     }
 
-    private void addCulturalAnnotationGroups(
-            List<DrawGroup> groups,
-            int lineIndex,
-            LyricsLine line,
-            boolean active,
-            float distance
-    ) {
+    private void addCulturalAnnotationGroups(List<DrawGroup> groups, int lineIndex, LyricsLine line) {
         if (line == null) {
             return;
         }
         List<CulturalAnnotation> annotations = lineRenderInput(line, lineIndex).annotations;
-        if (annotations.isEmpty()) {
-            return;
-        }
-        int alpha = Math.round(255f * culturalAnnotationOpacity / 100f);
-        int activeColor = Color.argb(alpha, 255, 255, 255);
-        int inactiveAlpha = Math.max(30, Math.round(alpha * Math.max(0.42f, 1f - distance * 0.18f)));
-        int color = active ? activeColor : Color.argb(inactiveAlpha, 226, 230, 238);
         for (int index = 0; index < annotations.size(); index++) {
             CulturalAnnotation annotation = annotations.get(index);
             String text = (index + 1) + ". " + annotation.note;
@@ -2316,14 +2282,10 @@ public final class LyricsView extends View {
                     textSize
             );
             groups.add(new DrawGroup(
+                    GroupContent.ANNOTATION,
                     rows,
                     textSize,
-                    color,
-                color,
-                "vocal",
-                false,
-                0f,
-                false,
+                    "vocal",
                     groups.size(),
                     "line:" + lineIndex + ":cultural:" + index,
                     AppFonts.cultural(getContext(), culturalAnnotationFontFamily, culturalAnnotationFontWeight),
@@ -2405,7 +2367,6 @@ public final class LyricsView extends View {
 
     private DrawGroup buildSupplementGroup(
             String text,
-            int color,
             int lineIndex,
             String type,
             int rowSeed,
@@ -2413,17 +2374,15 @@ public final class LyricsView extends View {
             String reserveText
     ) {
         DrawGroup group = buildGroup(
+                AiLyricsSettings.TYPO_LYRICS_TRANSLATION.equals(typographySlotId)
+                        ? GroupContent.TRANSLATION : GroupContent.PRONUNCIATION,
                 text,
                 "",
                 Collections.emptyList(),
                 0L,
                 0L,
                 SUPPLEMENT_TEXT_SP,
-                color,
-                color,
                 "vocal",
-                false,
-                1f,
                 rowSeed,
                 "line:" + lineIndex + ":supp:" + type + ":" + text.hashCode(),
                 "line:" + lineIndex + ":supp:" + type,
@@ -2434,17 +2393,14 @@ public final class LyricsView extends View {
 
     private DrawGroup buildSupplementPlaceholderGroup(String text, int lineIndex, String type, int rowSeed, String typographySlotId) {
         return buildGroup(
+                GroupContent.PLACEHOLDER,
                 text,
                 "",
                 Collections.emptyList(),
                 0L,
                 0L,
                 SUPPLEMENT_TEXT_SP,
-                SUPPLEMENT_PLACEHOLDER_COLOR,
-                SUPPLEMENT_PLACEHOLDER_COLOR,
                 "vocal",
-                false,
-                1f,
                 rowSeed,
                 "line:" + lineIndex + ":supp-placeholder:" + type + ":" + text.hashCode(),
                 "line:" + lineIndex + ":supp-placeholder:" + type,
@@ -2461,10 +2417,6 @@ public final class LyricsView extends View {
             List<LyricsLine.Syllable> units,
             long startTimeMs,
             long endTimeMs,
-            int inactiveColor,
-            int activeColor,
-            boolean active,
-            float completedColorOpacity,
             int lineIndex,
             String type,
             int rowSeed,
@@ -2496,17 +2448,14 @@ public final class LyricsView extends View {
         }
         String value = text.toString();
         DrawGroup group = buildGroup(
+                GroupContent.PRONUNCIATION_FILL,
                 value,
                 "",
                 characters,
                 startTimeMs,
                 endTimeMs,
                 SUPPLEMENT_TEXT_SP,
-                inactiveColor,
-                activeColor,
                 "vocal",
-                active,
-                completedColorOpacity,
                 rowSeed,
                 "line:" + lineIndex + ":supp-fill:" + type + ":" + value.hashCode() + ":" + timing,
                 "line:" + lineIndex + ":supp:" + type,
@@ -2549,14 +2498,10 @@ public final class LyricsView extends View {
             rows.add(emptyTextRow());
         }
         DrawGroup reserved = new DrawGroup(
+                group.content,
                 rows,
                 group.textSize,
-                group.inactiveColor,
-                group.activeColor,
                 group.kind,
-                group.active,
-                group.completedColorOpacity,
-                group.timingStarted,
                 group.rowSeed,
                 group.bounceKeyPrefix,
                 group.typeface,
@@ -2574,17 +2519,14 @@ public final class LyricsView extends View {
     }
 
     private DrawGroup buildGroup(
+            GroupContent content,
             String text,
             String rubyText,
             List<LyricsLine.Syllable> syllables,
             long startTimeMs,
             long endTimeMs,
             float textSizeSp,
-            int inactiveColor,
-            int activeColor,
             String kind,
-            boolean active,
-            float completedColorOpacity,
             int rowSeed,
             String rowCacheKey,
             String bounceKeyPrefix,
@@ -2594,14 +2536,10 @@ public final class LyricsView extends View {
         float textSize = sp(typographyTextSizeSp(slotId, textSizeSp));
         List<TextRow> rows = cachedRows(rowCacheKey + typographyCacheKey(slotId), text, rubyText, syllables, startTimeMs, endTimeMs, textSize);
         DrawGroup group = new DrawGroup(
+                content,
                 rows,
                 textSize,
-                inactiveColor,
-                activeColor,
                 normalizeKind(kind),
-                active,
-                clamp(completedColorOpacity),
-                endTimeMs > startTimeMs && positionMs >= startTimeMs,
                 rowSeed,
                 bounceKeyPrefix,
                 typographyTypeface(slotId),
@@ -5326,28 +5264,20 @@ public final class LyricsView extends View {
         return normalSpeakerColor;
     }
 
-    private int inactiveColorForSpeaker(String speaker, String speakerColor, String speakerFallback, float distance) {
-        String rawKey = normalizeSpeakerKey(speaker);
-        String key = fallbackCustomSpeakerKey(rawKey, speakerFallback);
-        int color = resolvedSpeakerColor(rawKey, speakerColor, speakerFallback);
+    /** The color of unsung text; {@code color} and {@code inactiveAlpha} come from {@link #voiced}. */
+    private int inactiveColorForSpeaker(int color, float inactiveAlpha, float distance) {
         if (color == 0) {
             return inactiveColor(distance);
         }
         int distanceAlpha = Color.alpha(inactiveColor(distance));
         float distanceFactor = distanceAlpha / 185f;
-        int alpha = Math.round(255f * speakerInactiveAlpha(key) * distanceFactor);
+        int alpha = Math.round(255f * inactiveAlpha * distanceFactor);
         alpha = Math.max(40, Math.min(150, alpha));
         return Color.argb(alpha, Color.red(color), Color.green(color), Color.blue(color));
     }
 
-    private int supplementInactiveColorForSpeaker(
-            String speaker,
-            String speakerColor,
-            String speakerFallback,
-            float distance
-    ) {
+    private int supplementInactiveColorForSpeaker(int color, float distance) {
         int alpha = Math.max(34, Math.round(105f - Math.min(2.8f, distance) * 24f));
-        int color = resolvedSpeakerColor(normalizeSpeakerKey(speaker), speakerColor, speakerFallback);
         if (color == 0) {
             return Color.argb(alpha, 210, 216, 226);
         }
@@ -5792,15 +5722,14 @@ public final class LyricsView extends View {
         }
     }
 
+    /** What a group shows of its line; it decides the group's colors in {@link #presentGroups}. */
+    private enum GroupContent { ORIGINAL, PRONUNCIATION, PRONUNCIATION_FILL, TRANSLATION, PLACEHOLDER, ANNOTATION, INTERLUDE }
+
     private static final class DrawGroup {
+        final GroupContent content;
         final List<TextRow> rows;
         final float textSize;
-        final int inactiveColor;
-        final int activeColor;
         final String kind;
-        final boolean active;
-        final float completedColorOpacity;
-        final boolean timingStarted;
         final int rowSeed;
         final String bounceKeyPrefix;
         final InterludeInfo interludeInfo;
@@ -5808,77 +5737,64 @@ public final class LyricsView extends View {
         final boolean supplement;
         /** The timed line or vocal part this group draws, for the expressive pending pose. */
         long lineStartTimeMs, lineEndTimeMs;
+        /** The voice this group shows; see {@link #voiced}. */
+        LyricsLine.VocalPart part;
+        int speakerColor;
+        float speakerInactiveAlpha;
+        /** One frame's look, set by {@link #presentGroups}; a placeholder keeps these. */
+        int inactiveColor = SUPPLEMENT_PLACEHOLDER_COLOR;
+        int activeColor = SUPPLEMENT_PLACEHOLDER_COLOR;
+        boolean active;
+        float completedColorOpacity = 1f;
+        boolean timingStarted;
 
         DrawGroup(
+                GroupContent content,
                 List<TextRow> rows,
                 float textSize,
-                int inactiveColor,
-                int activeColor,
                 String kind,
-                boolean active,
-                float completedColorOpacity,
-                boolean timingStarted,
                 int rowSeed,
                 String bounceKeyPrefix,
                 Typeface typeface,
                 boolean supplement
         ) {
-            this.rows = rows == null || rows.isEmpty() ? Collections.emptyList() : rows;
-            this.textSize = textSize;
-            this.inactiveColor = inactiveColor;
-            this.activeColor = activeColor;
-            this.kind = kind;
-            this.active = active;
-            this.completedColorOpacity = completedColorOpacity;
-            this.timingStarted = timingStarted;
-            this.rowSeed = rowSeed;
-            this.bounceKeyPrefix = bounceKeyPrefix == null ? "" : bounceKeyPrefix;
-            this.interludeInfo = InterludeInfo.none();
-            this.typeface = typeface;
-            this.supplement = supplement;
+            this(content, rows, textSize, kind, rowSeed, bounceKeyPrefix, InterludeInfo.none(), typeface, supplement);
         }
 
         static DrawGroup interlude(float textSize, int inactiveColor, int activeColor, boolean active, InterludeInfo info, Typeface typeface) {
-            return new DrawGroup(
+            DrawGroup group = new DrawGroup(
+                    GroupContent.INTERLUDE,
                     Collections.emptyList(),
                     textSize,
-                    inactiveColor,
-                    activeColor,
                     "vocal",
-                    active,
-                    active ? 1f : 0f,
-                    false,
                     0,
                     "",
-                    info == null ? InterludeInfo.none() : info,
+                    info,
                     typeface,
                     false
             );
+            group.inactiveColor = inactiveColor;
+            group.activeColor = activeColor;
+            group.active = active;
+            group.completedColorOpacity = active ? 1f : 0f;
+            return group;
         }
 
         private DrawGroup(
+                GroupContent content,
                 List<TextRow> rows,
                 float textSize,
-                int inactiveColor,
-                int activeColor,
                 String kind,
-                boolean active,
-                float completedColorOpacity,
-                boolean timingStarted,
                 int rowSeed,
                 String bounceKeyPrefix,
                 InterludeInfo interludeInfo,
                 Typeface typeface,
                 boolean supplement
         ) {
+            this.content = content;
             this.rows = rows == null || rows.isEmpty() ? Collections.emptyList() : rows;
             this.textSize = textSize;
-            this.inactiveColor = inactiveColor;
-            this.activeColor = activeColor;
             this.kind = kind;
-            this.active = active;
-            this.completedColorOpacity = completedColorOpacity;
-            this.timingStarted = timingStarted;
             this.rowSeed = rowSeed;
             this.bounceKeyPrefix = bounceKeyPrefix == null ? "" : bounceKeyPrefix;
             this.interludeInfo = interludeInfo == null ? InterludeInfo.none() : interludeInfo;

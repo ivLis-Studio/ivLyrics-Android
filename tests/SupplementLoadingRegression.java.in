@@ -235,37 +235,29 @@ public final class SupplementLoadingRegression {
     /** LyricsView's production row selection. Drawing is replaced by the type and text of each row. */
     private static final class RowView {
         private record DrawGroup(String type, String text) { }
-        private record DisplayLine(LyricsLine line, int sourceIndex, Object interludeInfo) { boolean isInterlude() { return false; } }
+        private record DisplayLine(LyricsLine line, int sourceIndex) { }
+        private enum GroupContent { ORIGINAL }
         private record LineInput(List<CulturalAnnotation> annotations) { }
         static final float MAIN_TEXT_SP = 25f;
-        static final long KARAOKE_RELEASE_WINDOW_MS = 820L;
         final boolean japaneseFuriganaEnabled = false;
-        final long positionMs = 0L;
         final PronunciationFirst.Fill pronunciationFill = PronunciationFirst.Fill.NONE;
         boolean pronunciationLoading, translationLoading;
         AiLyricsRepository.TranslationRows translationRows = AiLyricsRepository.TranslationRows.ALL;
         void invalidateFrameGroupCache() { }
         void postInvalidateOnAnimation() { }
         LineInput lineRenderInput(LyricsLine line, int index) { return new LineInput(List.of()); }
-        boolean shouldRenderKaraokeTiming() { return false; }
-        int normalActiveColor() { return 0; }
-        int withAlpha(int color, int alpha) { return 0; }
-        int blendColor(int from, int to, float progress) { return 0; }
-        int colorForSpeaker(String speaker, String color, String fallback, String role, int active) { return 0; }
-        int inactiveColorForSpeaker(String speaker, String color, String fallback, float distance) { return 0; }
-        int supplementInactiveColorForSpeaker(String speaker, String color, String fallback, float distance) { return 0; }
+        DrawGroup voiced(DrawGroup group, LyricsLine.VocalPart part, String speaker, String color, String fallback) { return group; }
         String partKey(LyricsLine.VocalPart part, int index) { return part.id; }
         String distinctPronunciation(String pronunciation, String original) { return pronunciation; }
         List<DrawGroup> visibleLyricGroups(List<DrawGroup> groups) { return groups; }
-        void addCulturalAnnotationGroups(List<DrawGroup> groups, int index, LyricsLine line, boolean active, float distance) { }
-        DrawGroup buildInterludeGroup(Object info, boolean active, float distance) { throw new AssertionError("No interlude here"); }
-        DrawGroup buildGroup(String text, String ruby, List<LyricsLine.Syllable> syllables, long start, long end, float size, int inactive,
-                int active, String kind, boolean animated, float completed, int seed, String key, String bounceKey, String slot) {
+        void addCulturalAnnotationGroups(List<DrawGroup> groups, int index, LyricsLine line) { }
+        DrawGroup buildGroup(GroupContent content, String text, String ruby, List<LyricsLine.Syllable> syllables, long start, long end,
+                float size, String kind, int seed, String key, String bounceKey, String slot) {
             return new DrawGroup("text", text);
         }
-        DrawGroup buildPronunciationFillGroup(List<LyricsLine.Syllable> units, long start, long end, int inactive, int active,
-                boolean animated, float completed, int line, String type, int seed, String reserve) { return new DrawGroup(type, reserve); }
-        DrawGroup buildSupplementGroup(String text, int color, int line, String type, int seed, String slot, String reserve) {
+        DrawGroup buildPronunciationFillGroup(List<LyricsLine.Syllable> units, long start, long end, int line, String type, int seed,
+                String reserve) { return new DrawGroup(type, reserve); }
+        DrawGroup buildSupplementGroup(String text, int line, String type, int seed, String slot, String reserve) {
             return new DrawGroup(type, text);
         }
         DrawGroup buildSupplementPlaceholderGroup(String text, int line, String type, int seed, String slot) {
@@ -274,7 +266,7 @@ public final class SupplementLoadingRegression {
         // INSERT_VIEW_ROW_METHODS
         List<String> rows(LyricsLine line, int index) {
             List<String> rows = new ArrayList<>();
-            for (DrawGroup group : buildLyricGroups(new DisplayLine(line, index, null), false, false, 0f, 1f)) {
+            for (DrawGroup group : buildLyricGroups(new DisplayLine(line, index))) {
                 rows.add(group.type() + "=" + group.text());
             }
             return rows;

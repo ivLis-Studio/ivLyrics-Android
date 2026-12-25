@@ -12,6 +12,7 @@ python3 tests/run_motion_lyrics_regression.py
 python3 tests/run_interlude_handoff_regression.py
 python3 tests/run_lyrics_metadata_cache_regression.py
 python3 tests/run_lyrics_disk_cache_regression.py
+python3 tests/run_lyrics_canvas_regression.py
 python3 tests/run_metadata_regression.py
 python3 tests/run_spotify_metadata_profile_regression.py
 python3 tests/run_provider_attribution_regression.py
@@ -201,6 +202,14 @@ the production display-row class so its metadata lifecycle stays covered.
 
 The lyrics-disk-cache regression clears one song from the production cache: all of its results go,
 songs with similar IDs or titles stay, and 400 other stored songs are not parsed to find it.
+The lyrics-canvas regression plays whole songs through the complete production LyricsView
+on recording Android stubs (`tests/canvas`) and through the same view frozen at `61e6dc8`.
+Every canvas call of every display frame, with its exact arguments and complete paint, must
+be the same: each script, effect, speaker and stacked voice, character, word and line display,
+furigana, annotations, interludes, supplements that stream in, seeks, pauses, a manual scroll,
+resizes, settings changed under a playing song and disabled motion. It also prints the bytes
+each version allocates per frame, for comparison only. Text widths are synthetic; it does not
+claim device rasterization or frame rate.
 
 The frame-layout-pool regression reproduces the eleventh-row overflow in frozen
 commit `1c8314c`, then runs the current production frame bounds and layout pool.
