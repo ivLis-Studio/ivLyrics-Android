@@ -118,6 +118,7 @@ public final class LyricsView extends View {
     /** Whether a song's lines only mark an interlude; each lyric boundary asks this of every line. */
     private final Map<String, Boolean> interludeMarkerTexts = new HashMap<>();
     private final Runnable rowPrewarmRunnable = this::prewarmRowLayouts;
+    private final Runnable returnToPlaybackRunnable = this::returnToPlayback;
     private LinearGradient bottomEdgeFadeShader;
     private float bottomEdgeFadeShaderTop = Float.NaN;
     private int bottomEdgeFadeShaderBottom = Integer.MIN_VALUE;
@@ -1329,6 +1330,9 @@ public final class LyricsView extends View {
                 if (manualScroller != null) {
                     manualScroller.abortAnimation();
                 }
+                if (manualScrollActive) {
+                    scheduleReturnToPlayback();
+                }
                 if (getParent() != null) {
                     getParent().requestDisallowInterceptTouchEvent(false);
                 }
@@ -1412,16 +1416,23 @@ public final class LyricsView extends View {
     }
 
     private void scheduleReturnToPlayback() {
-        postDelayed(() -> {
-            if (!draggingLyrics
-                    && manualScrollActive
-                    && (manualScroller == null || manualScroller.isFinished())
-                    && SystemClock.uptimeMillis() - lastManualScrollUptimeMs >= MANUAL_SCROLL_HOLD_MS) {
-                manualScrollActive = false;
-                centerInitialized = false;
-                postInvalidateOnAnimation();
-            }
-        }, MANUAL_SCROLL_HOLD_MS + 80L);
+        removeCallbacks(returnToPlaybackRunnable);
+        postDelayed(returnToPlaybackRunnable, MANUAL_SCROLL_HOLD_MS + 80L);
+    }
+
+    private void returnToPlayback() {
+        if (draggingLyrics || !manualScrollActive) {
+            return;
+        }
+        long remainingMs = MANUAL_SCROLL_HOLD_MS - (SystemClock.uptimeMillis() - lastManualScrollUptimeMs);
+        if (remainingMs > 0L) {
+            // A fling went on after this was posted. Paused without animations, no frame ends the hold.
+            postDelayed(returnToPlaybackRunnable, remainingMs + 80L);
+        } else if (manualScroller == null || manualScroller.isFinished()) {
+            manualScrollActive = false;
+            centerInitialized = false;
+            postInvalidateOnAnimation();
+        }
     }
 
     private boolean moveRemoteSelection(int delta) {

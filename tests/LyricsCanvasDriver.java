@@ -340,6 +340,41 @@ public final class LyricsCanvasDriver {
         return lost;
     }
 
+    /**
+     * Paused with animations off, where no frame comes by itself: a fling, a drag another window
+     * cancels, and a drag that ends at rest. Returns how many of them leave the page away from the
+     * line the song is at ten seconds later.
+     */
+    private static int strandedScrolls() {
+        int stranded = 0;
+        for (int gesture = 0; gesture < 3; gesture++) {
+            LyricsView view = view(target -> target.setResult(karaoke(true)));
+            ValueAnimator.enabled = false;
+            Canvas canvas = new Canvas();
+            long nanos = SystemClock.now * 1_000_000L;
+            String before = "", shown = "";
+            for (int frame = 0; frame < 700; frame++) {
+                nanos += FRAME_NANOS;
+                SystemClock.now = nanos / 1_000_000L + 2L;
+                view.runQueue();
+                view.setPlaybackFrame(30_000d, nanos);
+                if (frame == 50) {
+                    before = shown;
+                    view.onTouchEvent(new MotionEvent(MotionEvent.ACTION_DOWN, 900f));
+                }
+                if (frame > 50 && frame < 60) view.onTouchEvent(new MotionEvent(MotionEvent.ACTION_MOVE, 900f - (frame - 50) * 60f));
+                if (frame == (gesture == 2 ? 90 : 60)) {
+                    view.onTouchEvent(new MotionEvent(gesture == 1 ? MotionEvent.ACTION_CANCEL : MotionEvent.ACTION_UP, 360f));
+                }
+                canvas.target = new StringBuilder(16_384);
+                if (view.frame(canvas, nanos / 1_000_000L)) shown = canvas.target.toString();
+                if (frame == 100 && shown.equals(before)) throw new AssertionError("gesture " + gesture + " did not scroll");
+            }
+            if (!shown.equals(before)) stranded++;
+        }
+        return stranded;
+    }
+
     private static LyricsResult partly(int supplemented) {
         LyricsResult plain = karaoke(false), full = karaoke(true);
         List<LyricsLine> lines = new ArrayList<>(plain.lines);
@@ -396,6 +431,10 @@ public final class LyricsCanvasDriver {
     public static void main(String[] arguments) throws Exception {
         if (arguments[0].equals("markers")) {
             System.out.println(annotationMarkers());
+            return;
+        }
+        if (arguments[0].equals("scrolls")) {
+            System.out.println(strandedScrolls());
             return;
         }
         if (arguments[0].equals("measure")) {

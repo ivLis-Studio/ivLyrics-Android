@@ -6,7 +6,8 @@ timing, every script, effect and speaker, duets, supplements that stream in, int
 annotations, seeks, pauses, a manual scroll, resizes and changed settings. Titles too long for the page
 slide through SlidingTextView the same way. Every canvas call with its exact arguments and paint is
 compared for every display frame. No device rasterization or frame rate.
-Annotated lines must also keep their markers after a resize, which the frozen version lost.
+Annotated lines must also keep their markers after a resize, which the frozen version lost, and a page
+scrolled while paused must return to the current line with animations off, which it did not after a fling.
 """
 from pathlib import Path
 import subprocess
@@ -42,7 +43,7 @@ for view in VIEWS:
     (frozen / f"{view}.java").write_bytes(subprocess.check_output(["git", "show", f"{BASELINE}:{path}"], cwd=ROOT))
 versions = {"baseline": build("baseline", sorted(frozen.glob("*.java"))),
             "candidate": build("candidate", [SHARED / f"{view}.java" for view in VIEWS])}
-frames, output, lost_markers = {}, {}, {}
+frames, output, lost_markers, stranded = {}, {}, {}, {}
 for name, entries in versions.items():
     log = work / f"{name}-frames.txt"
     command = [java_tool("java"), "-cp", entries, "kr.ivlis.ivlyricsandroid.LyricsCanvasDriver"]
@@ -50,6 +51,7 @@ for name, entries in versions.items():
                     + subprocess.check_output(command + ["measure"], text=True)).splitlines()
     frames[name] = log.read_text().splitlines()
     lost_markers[name] = int(subprocess.check_output(command + ["markers"], text=True))
+    stranded[name] = int(subprocess.check_output(command + ["scrolls"], text=True))
 
 report = [f"Frozen baseline: {BASELINE}"]
 failed = False
@@ -68,6 +70,11 @@ report.append(f"annotated lines without their marker after a resize: {lost_marke
 if lost_markers["candidate"] or not lost_markers["baseline"]:
     failed = True
     report.append("FAIL: annotation markers")
+# A finger scroll gives way to the current line after four seconds, also with no frame to notice it.
+report.append(f"paused scrolls that never return with animations off: {stranded['baseline']} -> {stranded['candidate']}")
+if stranded["candidate"] or not stranded["baseline"]:
+    failed = True
+    report.append("FAIL: return to playback")
 report += [f"{name}: {line}" for name in versions for line in output[name]]
 report.append(f"{len(frames['candidate'])} display frames compared")
 (work / "result.txt").write_text("\n".join(report) + "\n")
