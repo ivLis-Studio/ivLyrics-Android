@@ -2190,6 +2190,10 @@ final class AiLyricsRepository {
         if (culturalAnnotationPrefs != null) {
             culturalAnnotationPrefs.edit().clear().apply();
         }
+        timedPronunciationCache.clear();
+        if (timedPronunciationPrefs != null) {
+            timedPronunciationPrefs.edit().clear().apply();
+        }
         pronunciationSlotsByTrack.clear();
         if (pronunciationSlotsPrefs != null) {
             pronunciationSlotsPrefs.edit().clear().apply();
@@ -2215,22 +2219,23 @@ final class AiLyricsRepository {
         clearTmiPrefsForTrack(key);
         clearCulturalAnnotationPrefsForTrack(key);
         pronunciationSlotsByTrack.remove(key);
-        clearPronunciationSlotPrefsForTrack(key);
+        clearPronunciationPrefs(pronunciationSlotsPrefs, key + "|");
+        removeCacheEntriesByPrefix(timedPronunciationCache, "timed-pronunciation|" + key + "|");
+        clearPronunciationPrefs(timedPronunciationPrefs, "timed-pronunciation|" + key + "|");
     }
 
-    private void clearPronunciationSlotPrefsForTrack(String trackKey) {
-        if (pronunciationSlotsPrefs == null) return;
-        String prefix = trackKey + "|";
+    private static void clearPronunciationPrefs(SharedPreferences preferences, String prefix) {
+        if (preferences == null) return;
         SharedPreferences.Editor editor = null;
-        for (Map.Entry<String, ?> entry : pronunciationSlotsPrefs.getAll().entrySet()) {
+        for (Map.Entry<String, ?> entry : preferences.getAll().entrySet()) {
             if (!(entry.getValue() instanceof String)) continue;
             try {
                 if (new JSONObject((String) entry.getValue()).optString("cacheKey", "").startsWith(prefix)) {
-                    if (editor == null) editor = pronunciationSlotsPrefs.edit();
+                    if (editor == null) editor = preferences.edit();
                     editor.remove(entry.getKey());
                 }
             } catch (Exception ignored) {
-                if (editor == null) editor = pronunciationSlotsPrefs.edit();
+                if (editor == null) editor = preferences.edit();
                 editor.remove(entry.getKey());
             }
         }

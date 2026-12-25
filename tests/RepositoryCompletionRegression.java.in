@@ -1,5 +1,6 @@
 package kr.ivlis.ivlyricsandroid;
 
+import android.content.SharedPreferences;
 import android.os.Handler;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
@@ -519,6 +520,54 @@ public final class RepositoryCompletionRegression {
         echoRows = false;
     }
 
+    private static SharedPreferences preferences(Map<String, Object> values) {
+        Object editor = Proxy.newProxyInstance(SharedPreferences.Editor.class.getClassLoader(),
+                new Class<?>[]{SharedPreferences.Editor.class}, (proxy, method, args) -> {
+                    switch (method.getName()) {
+                        case "putString" -> values.put((String) args[0], args[1]);
+                        case "remove" -> values.remove(args[0]);
+                        case "clear" -> values.clear();
+                        case "apply" -> { return null; }
+                        default -> throw new AssertionError(method.getName());
+                    }
+                    return proxy;
+                });
+        return (SharedPreferences) Proxy.newProxyInstance(SharedPreferences.class.getClassLoader(),
+                new Class<?>[]{SharedPreferences.class}, (proxy, method, args) -> switch (method.getName()) {
+                    case "getAll" -> new HashMap<>(values);
+                    case "getString" -> values.getOrDefault(args[0], args[1]);
+                    case "contains" -> values.containsKey(args[0]);
+                    case "edit" -> editor;
+                    default -> throw new AssertionError(method.getName());
+                });
+    }
+
+    /** A wrong split of the pronunciation has to disappear with the rest of the song's cache. */
+    @SuppressWarnings("unchecked")
+    private static void clearedPronunciationTiming() throws Exception {
+        AiLyricsRepository repository = new AiLyricsRepository();
+        try {
+            Map<String, Object> stored = new HashMap<>();
+            put(repository, "timedPronunciationPrefs", preferences(stored));
+            Field field = AiLyricsRepository.class.getDeclaredField("timedPronunciationCache");
+            field.setAccessible(true);
+            Map<String, Map<String, List<String>>> memory = (Map<String, Map<String, List<String>>>) field.get(repository);
+            Method store = AiLyricsRepository.class.getDeclaredMethod("putTimedPronunciationToPrefs", String.class, Map.class);
+            store.setAccessible(true);
+            for (String song : List.of("spotify:A", "spotify:AB")) {
+                String key = "timed-pronunciation|" + song + "|signature";
+                memory.put(key, Map.of("0", List.of("sa", "rang")));
+                store.invoke(repository, key, memory.get(key));
+            }
+            check(stored.size() == 2, "Pronunciation timing is stored for both songs");
+            repository.clearTrackCache("spotify:A");
+            check(memory.keySet().equals(java.util.Set.of("timed-pronunciation|spotify:AB|signature")) && stored.size() == 1
+                    && stored.values().iterator().next().toString().contains("spotify:AB|"), "Clearing a song removes its timing only");
+            repository.clearCache();
+            check(memory.isEmpty() && stored.isEmpty(), "Clearing everything removes all timing");
+        } finally { repository.shutdown(); }
+    }
+
     public static void main(String[] args) throws Exception {
         URL.setURLStreamHandlerFactory(protocol -> new URLStreamHandler() {
             @Override protected URLConnection openConnection(URL url) {
@@ -534,6 +583,7 @@ public final class RepositoryCompletionRegression {
         complexBasesAndTaskCaches();
         errorsAndDisabledSourceRule();
         foreignWordsInKoreanSongs();
+        clearedPronunciationTiming();
         System.out.println("Repository completion regression passed: " + assertions + " assertions");
     }
 }
