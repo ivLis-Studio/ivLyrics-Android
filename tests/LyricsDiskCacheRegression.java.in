@@ -1,0 +1,89 @@
+package kr.ivlis.ivlyricsandroid;
+
+import android.content.Context;
+import java.io.File;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.*;
+import org.json.JSONObject;
+
+/** The production cache in a temporary directory. */
+public final class LyricsDiskCacheRegression {
+    private static int checks;
+    private static Path root;
+    private static void check(boolean value, String message) { checks++; if (!value) throw new AssertionError(message); }
+
+    /** Android's JSONObject keeps insertion order, so there the key follows the lines. The desktop library sorts by hash. */
+    private static File storeLikeAndroid(String key, String lines) throws Exception {
+        File file = new File(directory(), "stored-" + Integer.toHexString(key.hashCode()) + ".json");
+        Files.writeString(file.toPath(), "{\"providerLabel\":\"fixture\",\"lines\":[" + lines + "],\"version\":1,\"contributorSchemaVersion\":13,"
+                + "\"cacheKey\":" + JSONObject.quote(key) + ",\"savedAtMs\":1766000000000}");
+        return file;
+    }
+    private static File directory() {
+        File directory = new File(root.toFile(), "lyrics_cache/ai_lyrics");
+        directory.mkdirs();
+        return directory;
+    }
+    private static String line(String text) { return "{\"startTimeMs\":1000,\"endTimeMs\":4000,\"text\":" + JSONObject.quote(text) + "}"; }
+
+    private static void clearsOneSong(LyricsDiskCache cache) throws Exception {
+        LyricsResult lyrics = new LyricsResult(List.of(new LyricsLine(1000, 4000, "Hello", List.of())), "fixture", "", false);
+        String longSettings = "|settings=" + "x".repeat(2_000);
+        List<String> songs = List.of("spotify:AAAA", "spotify:AAAAB", "제목 \"인용\" a\\b/c|가수|180000");
+        for (String song : songs) {
+            for (String task : List.of("", "|task=pronunciation", "|task=translation")) cache.put(song + "|written" + longSettings + task, lyrics);
+        }
+        File quoted = storeLikeAndroid("spotify:other|x", line("\"cacheKey\":\"spotify:AAAA|\" is only a lyric"));
+        File target = storeLikeAndroid("spotify:AAAA|x" + longSettings, line("가사 ".repeat(20_000)));
+        File korean = storeLikeAndroid("제목 \"인용\" a\\b/c|가수|180000|x", line("가사"));
+        File longKey = storeLikeAndroid("spotify:AAAA|" + "가".repeat(9_000), line("a key longer than the part that is read"));
+        File damaged = new File(directory(), "damaged.json");
+        Files.writeString(damaged.toPath(), "{\"lines\":[");
+
+        cache.removeByKeyPrefix("spotify:AAAA|");
+        for (String task : List.of("", "|task=pronunciation", "|task=translation")) {
+            check(cache.get("spotify:AAAA|written" + longSettings + task) == null, "every result of the song is removed: " + task);
+            check(cache.get("spotify:AAAAB|written" + longSettings + task) != null, "a song with a longer ID stays: " + task);
+        }
+        check(!target.exists() && !longKey.exists(), "files in Android's order are removed too");
+        check(quoted.exists() && korean.exists(), "other songs stay, whatever their lyrics say");
+        check(!damaged.exists(), "a damaged file is removed as before");
+        cache.removeByKeyPrefix(songs.get(2) + "|");
+        check(!korean.exists() && cache.get(songs.get(2) + "|written" + longSettings) == null, "escaped characters in a title match");
+        check(quoted.exists() && cache.get("spotify:AAAAB|written" + longSettings) != null, "only that song is removed");
+        cache.clear();
+    }
+
+    /** Clearing runs on the main thread while up to a year of songs is stored. */
+    private static void readsLittle(LyricsDiskCache cache) throws Exception {
+        String song = String.join(",", Collections.nCopies(500, line("가사 한 줄과 발음과 번역이 들어 있는 파일")));
+        for (int index = 0; index < 400; index++) storeLikeAndroid("spotify:" + index + "|x", song);
+        long parse = Long.MAX_VALUE, clear = Long.MAX_VALUE;
+        for (int round = 0; round < 3; round++) {
+            long started = System.nanoTime();
+            for (File file : directory().listFiles()) new JSONObject(Files.readString(file.toPath(), StandardCharsets.UTF_8)).optString("cacheKey");
+            parse = Math.min(parse, System.nanoTime() - started);
+            started = System.nanoTime();
+            cache.removeByKeyPrefix("spotify:missing|");
+            clear = Math.min(clear, System.nanoTime() - started);
+        }
+        check(directory().listFiles().length == 400, "nothing else is removed");
+        check(clear * 3 < parse, "clearing one song does not parse the others: " + clear / 1_000_000 + " ms, parsing " + parse / 1_000_000 + " ms");
+        System.out.println("400 songs of " + directory().listFiles()[0].length() / 1024 + " KB: " + clear / 1_000_000 + " ms, parsing all " + parse / 1_000_000 + " ms");
+    }
+
+    public static void main(String[] args) throws Exception {
+        root = Files.createTempDirectory("ivlyrics-disk-cache");
+        try {
+            LyricsDiskCache cache = new LyricsDiskCache(new Context(root.toFile()), "ai_lyrics", 0);
+            clearsOneSong(cache);
+            readsLittle(cache);
+        } finally {
+            try (var paths = Files.walk(root)) { paths.sorted(Comparator.reverseOrder()).forEach(path -> path.toFile().delete()); }
+        }
+        System.out.println("PASS " + checks + " checks: one song cleared, others kept and not parsed");
+        System.exit(0);
+    }
+}

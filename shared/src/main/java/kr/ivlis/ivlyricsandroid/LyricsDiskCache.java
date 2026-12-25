@@ -7,6 +7,7 @@ import org.json.JSONObject;
 
 import java.io.File;
 import java.io.FileOutputStream;
+import java.io.RandomAccessFile;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.security.MessageDigest;
@@ -18,6 +19,9 @@ final class LyricsDiskCache {
     private static final int VERSION = 1;
     private static final int BASE_CONTRIBUTOR_SCHEMA_VERSION = 13;
     private static final char[] HEX_DIGITS = "0123456789abcdef".toCharArray();
+    /** Quotes inside a JSON text are escaped, so lyrics cannot contain this. */
+    private static final String KEY_FIELD = "\"cacheKey\":";
+    private static final int KEY_READ_BYTES = 8 * 1024;
 
     private final File directory;
     private final File cacheRoot;
@@ -114,14 +118,27 @@ final class LyricsDiskCache {
         }
         for (File file : files) {
             try {
-                JSONObject object = new JSONObject(readUtf8(file));
-                if (object.optString("cacheKey", "").startsWith(normalized)) {
+                if (keyStartsWith(file, normalized)) {
                     file.delete();
                 }
             } catch (Exception ignored) {
                 file.delete();
             }
         }
+    }
+
+    /**
+     * A file holds a whole song and stays for up to a year, while its key is written after the lines.
+     * Reading only the end keeps clearing one song from parsing every song ever played.
+     */
+    private static boolean keyStartsWith(File file, String prefix) throws Exception {
+        String end = readEndUtf8(file);
+        int key = end.lastIndexOf(KEY_FIELD);
+        if (key < 0) {
+            return new JSONObject(readUtf8(file)).optString("cacheKey", "").startsWith(prefix);
+        }
+        String quoted = JSONObject.quote(prefix);
+        return end.startsWith(quoted.substring(0, quoted.length() - 1), key + KEY_FIELD.length());
     }
 
     synchronized void clear() {
@@ -364,6 +381,15 @@ final class LyricsDiskCache {
             ));
         }
         return syllables;
+    }
+
+    private static String readEndUtf8(File file) throws Exception {
+        try (RandomAccessFile input = new RandomAccessFile(file, "r")) {
+            byte[] bytes = new byte[(int) Math.min(input.length(), KEY_READ_BYTES)];
+            input.seek(input.length() - bytes.length);
+            input.readFully(bytes);
+            return new String(bytes, StandardCharsets.UTF_8);
+        }
     }
 
     private static String readUtf8(File file) throws Exception {

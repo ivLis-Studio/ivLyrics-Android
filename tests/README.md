@@ -11,6 +11,7 @@ python3 tests/run_vinyl_regression.py
 python3 tests/run_motion_lyrics_regression.py
 python3 tests/run_interlude_handoff_regression.py
 python3 tests/run_lyrics_metadata_cache_regression.py
+python3 tests/run_lyrics_disk_cache_regression.py
 python3 tests/run_metadata_regression.py
 python3 tests/run_spotify_metadata_profile_regression.py
 python3 tests/run_provider_attribution_regression.py
@@ -185,6 +186,9 @@ supplements/timing and live interlude-label changes. Instrumented preparation an
 syllable-visit counts show repeated-frame work removed without claiming Android
 Canvas pixel equivalence or real-device FPS. The overlap regression also extracts
 the production display-row class so its metadata lifecycle stays covered.
+
+The lyrics-disk-cache regression clears one song from the production cache: all of its results go,
+songs with similar IDs or titles stay, and 400 other stored songs are not parsed to find it.
 
 The frame-layout-pool regression reproduces the eleventh-row overflow in frozen
 commit `1c8314c`, then runs the current production frame bounds and layout pool.
