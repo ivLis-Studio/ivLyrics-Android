@@ -8,6 +8,10 @@ on:
     paths:
       - 'shared/src/main/java/kr/ivlis/ivlyricsandroid/Settings*.java'
       - 'shared/src/main/java/kr/ivlis/ivlyricsandroid/LocalAiSettingsView.java'
+      - 'shared/src/main/java/kr/ivlis/ivlyricsandroid/ColorPickerView.java'
+      - 'shared/src/main/java/kr/ivlis/ivlyricsandroid/MotionLyricsModeView.java'
+      - 'shared/src/main/java/kr/ivlis/ivlyricsandroid/ReleaseNotes.java'
+      - 'shared/src/main/java/kr/ivlis/ivlyricsandroid/ResearchSheet.java'
       - 'shared/src/main/java/kr/ivlis/ivlyricsandroid/BaseLyricsActivity.java'
       - 'shared/src/main/java/kr/ivlis/ivlyricsandroid/*I18n.java'
       - 'shared/src/test/java/kr/ivlis/ivlyricsandroid/AppI18nInitializationTest.java'
@@ -22,6 +26,10 @@ on:
     paths:
       - 'shared/src/main/java/kr/ivlis/ivlyricsandroid/Settings*.java'
       - 'shared/src/main/java/kr/ivlis/ivlyricsandroid/LocalAiSettingsView.java'
+      - 'shared/src/main/java/kr/ivlis/ivlyricsandroid/ColorPickerView.java'
+      - 'shared/src/main/java/kr/ivlis/ivlyricsandroid/MotionLyricsModeView.java'
+      - 'shared/src/main/java/kr/ivlis/ivlyricsandroid/ReleaseNotes.java'
+      - 'shared/src/main/java/kr/ivlis/ivlyricsandroid/ResearchSheet.java'
       - 'shared/src/main/java/kr/ivlis/ivlyricsandroid/BaseLyricsActivity.java'
       - 'shared/src/main/java/kr/ivlis/ivlyricsandroid/*I18n.java'
       - 'shared/src/test/java/kr/ivlis/ivlyricsandroid/AppI18nInitializationTest.java'
@@ -47,7 +55,7 @@ jobs:
   settings-ui:
     name: Native settings, first use and track popup UI
     runs-on: ubuntu-latest
-    timeout-minutes: 35
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-java@v6
