@@ -1023,7 +1023,7 @@ public class BaseLyricsActivity extends Activity implements
         if (youtubeBackgroundView != null) youtubeBackgroundView.setPageStopped(false);
         // The screen going off stops such a page, and it can show again without a resume.
         if (usesLivePlayback() && showsWhilePaused()) {
-            SpotifyShortcutOverlayController.setIvLyricsForeground(true);
+            SpotifyShortcutOverlayController.setIvLyricsForeground(this, true);
             NowPlayingService.register(this);
             NowPlayingService.requestRefresh(this);
             startPlaybackClock();
@@ -1042,7 +1042,7 @@ public class BaseLyricsActivity extends Activity implements
         updateOnboardingGreetingActivity();
         if (!usesLivePlayback()) return;
         if (IvLyricsBridge.isEmbedded(this)) IvLyricsBridge.setLyricsPageForeground(this, true);
-        if (!IvLyricsBridge.isEmbedded(this)) SpotifyShortcutOverlayController.setIvLyricsForeground(true);
+        if (!IvLyricsBridge.isEmbedded(this)) SpotifyShortcutOverlayController.setIvLyricsForeground(this, true);
         NowPlayingService.register(this);
         updatePermissionState();
         NowPlayingService.requestRefresh(this);
@@ -1389,7 +1389,7 @@ public class BaseLyricsActivity extends Activity implements
     }
 
     private void stopFollowingPlayback() {
-        if (!IvLyricsBridge.isEmbedded(this)) SpotifyShortcutOverlayController.setIvLyricsForeground(false);
+        if (!IvLyricsBridge.isEmbedded(this)) SpotifyShortcutOverlayController.setIvLyricsForeground(this, false);
         NowPlayingService.unregister(this);
         stopPlaybackClock();
         handler.removeCallbacks(landscapeControlsAutoHideRunnable);
@@ -1451,7 +1451,7 @@ public class BaseLyricsActivity extends Activity implements
         if (lyricsActivityHost != null) lyricsActivityHost.destroy();
         pictureInPictureUiActive = false;
         pictureInPictureActionsInitialized = false;
-        if (!IvLyricsBridge.isEmbedded(this)) SpotifyShortcutOverlayController.setIvLyricsForeground(false);
+        if (!IvLyricsBridge.isEmbedded(this)) SpotifyShortcutOverlayController.setIvLyricsForeground(this, false);
         NowPlayingService.unregister(this);
         handler.removeCallbacksAndMessages(null);
         dismissLyricsMetaTip();

@@ -1,3 +1,4 @@
+import java.lang.ref.WeakReference;
 import java.util.*;
 
 public final class PageLifecycleRegression {
@@ -53,8 +54,11 @@ public final class PageLifecycleRegression {
         static Track getLatestSnapshot() { return new Track(); }
     }
     static final class SpotifyShortcutOverlayController {
-        static boolean foreground;
-        static void setIvLyricsForeground(boolean value) { foreground = value; }
+        static final WeakReference<SpotifyShortcutOverlayController> activeController = new WeakReference<>(null);
+        void refreshOverlayState() { }
+        /** As in 2.0.34. */
+        static void setIvLyricsForeground(boolean value) { appForeground = value; }
+        // INSERT_FOREGROUND
     }
 
     static class Activity {
@@ -119,7 +123,7 @@ public final class PageLifecycleRegression {
             Choreographer.getInstance().second();
             return (ticks - before) + " ticks, " + handler.timers.size() + " timers, "
                     + (NowPlayingService.LISTENERS.contains(this) ? "listening" : "not listening") + ", "
-                    + (SpotifyShortcutOverlayController.foreground ? "foreground" : "background");
+                    + (SpotifyShortcutOverlayController.appForeground ? "foreground" : "background");
         }
     }
     // INSERT_PAGES
@@ -134,7 +138,7 @@ public final class PageLifecycleRegression {
     static <T extends Page> T fresh(T page) {
         Choreographer.getInstance().frames.clear();
         NowPlayingService.LISTENERS.clear();
-        SpotifyShortcutOverlayController.foreground = false;
+        SpotifyShortcutOverlayController.appForeground = false;
         page.open();
         return page;
     }
@@ -191,6 +195,20 @@ public final class PageLifecycleRegression {
         page.onPictureInPictureModeChanged(false, null);
         page.onResume();
         expect(page, LIVE, "expanding picture-in-picture keeps the page live");
+
+        // Closing a page and opening another: Android may stop the closed one seconds later.
+        for (boolean current : new boolean[]{false, true}) {
+            Page closed = fresh(current ? new Current() : new Frozen());
+            closed.onPause();
+            check(!SpotifyShortcutOverlayController.appForeground, "a closed page leaves the foreground");
+            Page next = current ? new Current() : new Frozen();
+            next.open();
+            if (current) closed.onStop();
+            else SpotifyShortcutOverlayController.setIvLyricsForeground(false); // From 2.0.34's onDestroy.
+            check(SpotifyShortcutOverlayController.appForeground == current, "the page that is open keeps its mark");
+            next.onPause();
+            check(!SpotifyShortcutOverlayController.appForeground, "until it leaves itself");
+        }
 
         // Before Android 10 only the window in use of a split screen is resumed.
         Build.VERSION.SDK_INT = 28;

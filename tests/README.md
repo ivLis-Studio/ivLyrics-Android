@@ -94,7 +94,8 @@ scheduler: opening, pausing and stopping, picture-in-picture with its window clo
 before or after the stop), expanded, or hidden while the screen is off. A page that does not show
 keeps no frame, timer, playback listener or foreground mark. The version of 2.0.34 kept all of
 them after a closed picture-in-picture window. It also covers a split screen before Android 10,
-where the page beside the app in use is paused and must still follow playback.
+where the page beside the app in use is paused and must still follow playback, and a closed page
+that Android stops only after another one opened, which must not take that page's foreground mark.
 
 The page-recreation regression replaces the Activity as a theme, font size or keyboard change does,
 with a stub window that outlives its instances. The production methods that save and restore the pages

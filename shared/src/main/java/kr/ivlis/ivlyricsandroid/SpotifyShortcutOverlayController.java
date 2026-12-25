@@ -29,6 +29,8 @@ final class SpotifyShortcutOverlayController {
     private static final int CLICK_SLOP_DP = 8;
 
     private static volatile boolean appForeground;
+    /** The page that came to the foreground last: a closed one can report seconds later that it left. */
+    private static WeakReference<Object> foregroundPage = new WeakReference<>(null);
     private static volatile boolean spotifyNowPlayingForeground;
     private static WeakReference<SpotifyShortcutOverlayController> activeController = new WeakReference<>(null);
 
@@ -55,7 +57,12 @@ final class SpotifyShortcutOverlayController {
         activeController = new WeakReference<>(this);
     }
 
-    static void setIvLyricsForeground(boolean foreground) {
+    static void setIvLyricsForeground(Object page, boolean foreground) {
+        if (foreground) {
+            foregroundPage = new WeakReference<>(page);
+        } else if (foregroundPage.get() != page) {
+            return;
+        }
         appForeground = foreground;
         SpotifyShortcutOverlayController controller = activeController.get();
         if (controller != null) {
@@ -284,6 +291,7 @@ final class SpotifyShortcutOverlayController {
     private void openLyricsPage() {
         hide();
         appForeground = true;
+        foregroundPage.clear();
         Intent intent = IvLyricsBridge.lyricsIntent(context);
         intent.putExtra(BaseLyricsActivity.EXTRA_OPEN_LYRICS_PAGE, true);
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK
