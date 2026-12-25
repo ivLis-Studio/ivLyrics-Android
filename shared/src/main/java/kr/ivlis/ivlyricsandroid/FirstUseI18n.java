@@ -112,6 +112,7 @@ final class FirstUseI18n {
         if (rows.length != AppI18n.UI_LANGUAGES.size()) throw new IllegalStateException("Missing first-use locale");
         for (String[] row : rows) {
             if (row.length != KEYS.length + 1) throw new IllegalStateException("Invalid first-use locale: " + row[0]);
+            if (!languages.containsKey(row[0])) continue;
             Map<String, String> copy = new LinkedHashMap<>(languages.get(row[0]));
             for (int index = 0; index < KEYS.length; index++) copy.put(KEYS[index], row[index + 1]);
             languages.put(row[0], Collections.unmodifiableMap(copy));

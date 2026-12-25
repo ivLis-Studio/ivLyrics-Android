@@ -45,6 +45,67 @@ public final class AppI18nInitializationTest {
     @Test
     public void everyLanguageTableInitializes() throws Exception {
         Class.forName("kr.ivlis.ivlyricsandroid.AppI18n", true, AppI18n.class.getClassLoader());
+        // The app no longer checks the tables while it starts, so a missing string has to fail here.
+        AppI18n.assertComplete(AppI18n.buildStrings(uiLanguageCodes()));
+    }
+
+    @Test
+    public void aLanguageBuiltOnDemandEqualsTheOneBuiltWithAllOthers() {
+        java.util.Map<String, java.util.Map<String, String>> all = AppI18n.buildStrings(uiLanguageCodes());
+        for (String code : uiLanguageCodes()) {
+            java.util.Map<String, String> alone = AppI18n.buildStrings(
+                    new java.util.LinkedHashSet<>(java.util.Arrays.asList("en", code))).get(code);
+            org.junit.Assert.assertEquals(code, all.get(code), alone);
+            for (java.util.Map.Entry<String, String> entry : alone.entrySet()) {
+                org.junit.Assert.assertEquals(code, entry.getValue(), AppI18n.t(code, entry.getKey()));
+            }
+        }
+        org.junit.Assert.assertEquals(AppI18n.t("en", "settings.title"), AppI18n.t("xx", "settings.title"));
+        org.junit.Assert.assertEquals("unknown.key", AppI18n.t("ko", "unknown.key"));
+    }
+
+    @Test
+    public void startupBuildsOnlyTheLanguageInUse() throws Exception {
+        Class<?> strings = freshClassLoader().loadClass(AppI18n.class.getName());
+        java.lang.reflect.Method translate = strings.getDeclaredMethod("t", String.class, String.class);
+        translate.setAccessible(true);
+        org.junit.Assert.assertEquals("언어와 화면", translate.invoke(null, "ko", "onboarding.welcome_title"));
+        org.junit.Assert.assertEquals(java.util.Set.of("ko", "en"), builtLanguages(strings));
+        // Another language is added only when it is shown.
+        translate.invoke(null, "ja", "onboarding.welcome_title");
+        org.junit.Assert.assertEquals(java.util.Set.of("ko", "en", "ja"), builtLanguages(strings));
+    }
+
+    private static java.util.Set<?> builtLanguages(Class<?> strings) throws Exception {
+        java.lang.reflect.Field field = strings.getDeclaredField("STRINGS");
+        field.setAccessible(true);
+        Object tables = field.get(null);
+        java.lang.reflect.Field built = tables.getClass().getDeclaredField("built");
+        built.setAccessible(true);
+        return new java.util.HashSet<>(((java.util.Map<?, ?>) built.get(tables)).keySet());
+    }
+
+    /** Loads the app's classes again, so their static state is that of an app that just started. */
+    private static ClassLoader freshClassLoader() {
+        return new ClassLoader(AppI18n.class.getClassLoader()) {
+            @Override protected Class<?> loadClass(String name, boolean resolve) throws ClassNotFoundException {
+                if (!name.startsWith("kr.ivlis.")) return super.loadClass(name, resolve);
+                Class<?> loaded = findLoadedClass(name);
+                if (loaded != null) return loaded;
+                try (java.io.InputStream input = getParent().getResourceAsStream(name.replace('.', '/') + ".class")) {
+                    byte[] bytes = input.readAllBytes();
+                    return defineClass(name, bytes, 0, bytes.length);
+                } catch (java.io.IOException error) {
+                    throw new ClassNotFoundException(name, error);
+                }
+            }
+        };
+    }
+
+    private static java.util.List<String> uiLanguageCodes() {
+        java.util.List<String> codes = new java.util.ArrayList<>();
+        for (AiLyricsSettings.Language language : AppI18n.UI_LANGUAGES) codes.add(language.code);
+        return codes;
     }
 
     @Test

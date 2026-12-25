@@ -1,10 +1,15 @@
 package kr.ivlis.ivlyricsandroid;
 
+import java.util.AbstractMap;
 import java.util.Arrays;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 
 final class AppI18n {
     static final List<AiLyricsSettings.Language> UI_LANGUAGES = Collections.unmodifiableList(Arrays.asList(
@@ -35,9 +40,50 @@ final class AppI18n {
     static final String[] LRCLIB_SETTING_KEYS = {"setting.lrclib_endpoint", "setting.lrclib_endpoint_desc", "setting.lrclib_endpoint_error"};
     /** Settings > Advanced privacy section, which links the privacy policy (Google Play requires it in the app). */
     static final String[] PRIVACY_SETTING_KEYS = {"section.privacy", "section.privacy_desc", "button.privacy_policy"};
-    private static final Map<String, Map<String, String>> STRINGS = buildStrings();
+    private static final Map<String, Map<String, String>> STRINGS = new LanguageTables();
 
     private AppI18n() {
+    }
+
+    /**
+     * The table of each UI language, built when the app first asks for that language. Building all 22
+     * at once kept the first caller, the main thread at startup, busy with languages nobody had chosen.
+     */
+    private static final class LanguageTables extends AbstractMap<String, Map<String, String>> {
+        private final Map<String, Map<String, String>> built = new ConcurrentHashMap<>();
+
+        @Override
+        public Map<String, String> get(Object language) {
+            Map<String, String> table = built.get(language);
+            if (table != null || !isUiLanguage(language)) {
+                return table;
+            }
+            synchronized (this) {
+                if (!built.containsKey(language)) {
+                    // Helpers without a case for a language compare its table with the English one.
+                    buildStrings(new LinkedHashSet<>(Arrays.asList("en", (String) language))).forEach(built::putIfAbsent);
+                }
+            }
+            return built.get(language);
+        }
+
+        @Override
+        public Set<Map.Entry<String, Map<String, String>>> entrySet() {
+            Map<String, Map<String, String>> all = new LinkedHashMap<>();
+            for (AiLyricsSettings.Language language : UI_LANGUAGES) {
+                all.put(language.code, get(language.code));
+            }
+            return Collections.unmodifiableMap(all).entrySet();
+        }
+
+        private static boolean isUiLanguage(Object code) {
+            for (AiLyricsSettings.Language language : UI_LANGUAGES) {
+                if (language.code.equals(code)) {
+                    return true;
+                }
+            }
+            return false;
+        }
     }
 
     static boolean supports(String lang) {
@@ -83,30 +129,12 @@ final class AppI18n {
         return false;
     }
 
-    private static Map<String, Map<String, String>> buildStrings() {
+    /** The complete tables of these languages, which must include English. */
+    static Map<String, Map<String, String>> buildStrings(Collection<String> codes) {
         Map<String, Map<String, String>> languages = new LinkedHashMap<>();
-        languages.put("ko", koStrings());
-        languages.put("en", enStrings());
-        languages.put("zh-CN", zhCnStrings());
-        languages.put("zh-TW", zhTwStrings());
-        languages.put("ja", jaStrings());
-        languages.put("hi", hiStrings());
-        languages.put("es", esStrings());
-        languages.put("fr", frStrings());
-        languages.put("ar", arStrings());
-        languages.put("fa", faStrings());
-        languages.put("de", deStrings());
-        languages.put("ru", ruStrings());
-        languages.put("sv", svStrings());
-        languages.put("pt", ptStrings());
-        languages.put("bn", bnStrings());
-        languages.put("it", itStrings());
-        languages.put("th", thStrings());
-        languages.put("vi", viStrings());
-        languages.put("id", idStrings());
-        languages.put("ms", msStrings());
-        languages.put("tr", trStrings());
-        languages.put("cs", csStrings());
+        for (String code : codes) {
+            languages.put(code, ownStrings(code));
+        }
         addManualLrclibSearchStrings(languages);
         addSpotifyShortcutStrings(languages);
         addDisplayPowerStrings(languages);
@@ -161,8 +189,59 @@ final class AppI18n {
         FirstUseI18n.apply(languages);
         addLrclibPlaybackSettingsStrings(languages);
         addPrivacyPolicyStrings(languages);
-        assertComplete(languages);
         return Collections.unmodifiableMap(languages);
+    }
+
+    /** A language's own table, before the helpers add theirs. */
+    private static Map<String, String> ownStrings(String code) {
+        switch (code) {
+            case "ko":
+                return koStrings();
+            case "en":
+                return enStrings();
+            case "zh-CN":
+                return zhCnStrings();
+            case "zh-TW":
+                return zhTwStrings();
+            case "ja":
+                return jaStrings();
+            case "hi":
+                return hiStrings();
+            case "es":
+                return esStrings();
+            case "fr":
+                return frStrings();
+            case "ar":
+                return arStrings();
+            case "fa":
+                return faStrings();
+            case "de":
+                return deStrings();
+            case "ru":
+                return ruStrings();
+            case "sv":
+                return svStrings();
+            case "pt":
+                return ptStrings();
+            case "bn":
+                return bnStrings();
+            case "it":
+                return itStrings();
+            case "th":
+                return thStrings();
+            case "vi":
+                return viStrings();
+            case "id":
+                return idStrings();
+            case "ms":
+                return msStrings();
+            case "tr":
+                return trStrings();
+            case "cs":
+                return csStrings();
+            default:
+                throw new IllegalArgumentException("No i18n table: " + code);
+        }
     }
 
     /** The Spotify module's sing-along control, in the app's UI language like the rest of its lyrics page. */
@@ -629,6 +708,7 @@ final class AppI18n {
             if (row.length != keys.length + 1) {
                 throw new IllegalStateException("Invalid translation row: " + row[0] + " " + keys[0]);
             }
+            if (!languages.containsKey(row[0])) continue;
             Map<String, String> copy = new LinkedHashMap<>(languages.get(row[0]));
             for (int index = 0; index < keys.length; index++) {
                 copy.put(keys[index], row[index + 1]);
@@ -663,6 +743,7 @@ final class AppI18n {
                 {"tr", "Çeviri ve telaffuzu yeniden oluştur"}
         };
         for (String[] row : rows) {
+            if (!languages.containsKey(row[0])) continue;
             Map<String, String> copy = new LinkedHashMap<>(languages.get(row[0]));
             copy.put("lyrics.regenerate_supplements", row[1]);
             languages.put(row[0], Collections.unmodifiableMap(copy));
@@ -696,6 +777,7 @@ final class AppI18n {
                 {"tr", "Parça geçişlerini canlandır", "Parça değişince kılıfı ve plağı hareket ettir. Plak dönüşü bağımsız kalır.", "Plak dönüş hızı", "100% özgün hızı korur: her 40 saniyede bir tur.", "LP başlıklarını sadeleştir", "Plak etiketinden sürüm ve konuk sanatçı bilgilerini kaldır."}
         };
         for (String[] row : rows) {
+            if (!languages.containsKey(row[0])) continue;
             Map<String, String> copy = new LinkedHashMap<>(languages.get(row[0]));
             for (int index = 0; index < keys.length; index++) copy.put(keys[index], row[index + 1]);
             languages.put(row[0], Collections.unmodifiableMap(copy));
@@ -851,6 +933,7 @@ final class AppI18n {
                 {"tr", "Video kullanılamadığında arka plan", "Başlığa dokunma eylemi", "Spotify’a dön (varsayılan)", "Devre dışı", "Albümü aç", "Geçerli çalma kaynağını aç", "Video biçimi", "Sığdır", "Doldur (kırp)", "Uzat", "Yatay videoyu ekran kenarlarına uzat", "Yatay modda özgün sözleri göster", "Yatay modda albüm kapağını göster", "“Şarkı sözü bulunamadı” bildirimini göster", "Geçerli çalma kaynağı kullanılamıyor.", "Albüm kapağı arka planını sabitle", "Albüm kapağı arka planı kaymak yerine yerinde durur."}
         };
         for (String[] row : rows) {
+            if (!languages.containsKey(row[0])) continue;
             Map<String, String> copy = new LinkedHashMap<>(languages.get(row[0]));
             for (int index = 0; index < keys.length; index++) copy.put(keys[index], row[index + 1]);
             languages.put(row[0], Collections.unmodifiableMap(copy));
@@ -4616,6 +4699,7 @@ final class AppI18n {
                 {"cs", "Pozadí widgetu s textem písně", "Vypnutím zprůhledníte pozadí widgetu s textem písně ve spodní části přehrávače Spotify."}
         };
         for (String[] values : translations) {
+            if (!languages.containsKey(values[0])) continue;
             Map<String, String> copy = new LinkedHashMap<>(languages.get(values[0]));
             copy.put("setting.player_card_background", values[1]);
             copy.put("setting.player_card_background_desc", values[2]);
@@ -11882,7 +11966,7 @@ final class AppI18n {
         };
         for (String[] row : rows) {
             Map<String, String> existing = languages.get(row[0]);
-            if (existing == null) throw new IllegalStateException("Missing privacy locale " + row[0]);
+            if (existing == null) continue;
             Map<String, String> table = new java.util.LinkedHashMap<>(existing);
             for (int index = 0; index < PRIVACY_SETTING_KEYS.length; index++) table.put(PRIVACY_SETTING_KEYS[index], row[index + 1]);
             languages.put(row[0], java.util.Collections.unmodifiableMap(table));
@@ -11960,14 +12044,15 @@ final class AppI18n {
         };
         for (String[] row : rows) {
             Map<String, String> existing = languages.get(row[0]);
-            if (existing == null) throw new IllegalStateException("Missing LRCLIB locale " + row[0]);
+            if (existing == null) continue;
             Map<String, String> table = new java.util.LinkedHashMap<>(existing);
             for (int index = 0; index < LRCLIB_SETTING_KEYS.length; index++) table.put(LRCLIB_SETTING_KEYS[index], row[index + 1]);
             languages.put(row[0], java.util.Collections.unmodifiableMap(table));
         }
     }
 
-    private static void assertComplete(Map<String, Map<String, String>> languages) {
+    /** Checks that every language has every string. The unit tests run it; it is too slow for app startup. */
+    static void assertComplete(Map<String, Map<String, String>> languages) {
         Map<String, String> english = languages.get("en");
         if (english == null) {
             throw new IllegalStateException("Missing English i18n table");
