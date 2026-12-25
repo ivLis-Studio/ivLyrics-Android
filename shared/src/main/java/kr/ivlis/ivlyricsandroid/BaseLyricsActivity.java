@@ -16971,7 +16971,8 @@ public class BaseLyricsActivity extends Activity implements
             return;
         }
         String fallbackUrl = syncContributorProfileUrl(contributor.userHash);
-        seekExecutor.execute(() -> {
+        // The player controls run on seekExecutor and must not wait for this request.
+        creatorPrivacyExecutor.execute(() -> {
             String url = "";
             try {
                 url = fetchSyncContributorProfileUrl(contributor.userHash, fallbackUrl);

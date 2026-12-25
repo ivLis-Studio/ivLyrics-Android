@@ -1,0 +1,51 @@
+package kr.ivlis.ivlyricsandroid;
+
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+
+/** Production methods and executors of the activity; requests, views and player commands are synthetic. */
+public final class ActivityThreadsRegression {
+    private static int checks;
+    private static void check(boolean value, String message) { checks++; if (!value) throw new AssertionError(message); }
+    private static final class MainThread { void post(Runnable task) { task.run(); } }
+    private final MainThread handler = new MainThread();
+    private final CountDownLatch requested = new CountDownLatch(1), answered = new CountDownLatch(1), opened = new CountDownLatch(1);
+    private volatile String openedUrl;
+
+    // PRODUCTION_METHODS
+
+    private String syncContributorProfileUrl(String identifier) { return "https://fixture.test/@" + identifier; }
+    private String fetchSyncContributorProfileUrl(String userHash, String fallbackUrl) throws Exception {
+        requested.countDown();
+        answered.await();
+        return fallbackUrl;
+    }
+    private void openContributorProfileUrl(String url) { openedUrl = url; opened.countDown(); }
+    private void requestNowPlayingRefreshBurst() { }
+    private void appendLog(String message) { }
+
+    private void playerControls() throws Exception {
+        openSyncContributorProfile(new LyricsResult.SyncContributor("Name", "100000000000000001", true));
+        check(requested.await(2, TimeUnit.SECONDS), "the profile is requested");
+        CountDownLatch paused = new CountDownLatch(1);
+        runTransportCommand(paused::countDown);
+        check(paused.await(2, TimeUnit.SECONDS), "the player controls work while a contributor's profile loads");
+        answered.countDown();
+        check(opened.await(2, TimeUnit.SECONDS) && openedUrl.endsWith("@100000000000000001"), "the profile opens afterwards");
+    }
+
+    public static void main(String[] args) throws Exception {
+        // A blocked request thread would keep the process alive after a failure.
+        int status = 1;
+        try {
+            new ActivityThreadsRegression().playerControls();
+            System.out.println("PASS " + checks + " checks: player controls during a profile request");
+            status = 0;
+        } catch (Throwable error) {
+            error.printStackTrace();
+        }
+        System.exit(status);
+    }
+}

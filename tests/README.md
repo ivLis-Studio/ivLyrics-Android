@@ -48,6 +48,7 @@ python3 tests/run_notification_refresh_regression.py
 python3 tests/run_native_surface_idle_regression.py
 node --test tests/furigana_bridge.test.mjs
 python3 tests/run_metadata_refresh_loading_regression.py
+python3 tests/run_activity_threads_regression.py
 python3 tests/check_module_boundaries.py --built
 python3 -m unittest discover -s .github/scripts -p 'test_release_metadata.py'
 ```
@@ -281,6 +282,8 @@ host, while a redirect on the same host and a public model list elsewhere keep w
 quotes a Gemini URL must not show or log the key in it.
 The research-document regression parses an AI research answer with null values the way Android's JSON
 classes read them, as the text "null". None of them may appear on the page.
+The activity-threads regression runs production activity methods on their real executors while a
+network request hangs: the player controls must work while a contributor's profile is looked up.
 The furigana-loading regression checks that in-flight requests survive cache resets
 and finish through success, error or the existing timeout. It also covers repeated
 cold/warm loads, ignored superseded requests, track changes and a distinct furigana
