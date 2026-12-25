@@ -16,6 +16,7 @@ python3 tests/run_spotify_metadata_profile_regression.py
 python3 tests/run_provider_attribution_regression.py
 python3 tests/run_provider_overlap_regression.py
 python3 tests/run_provider_network_regression.py
+python3 tests/run_open_db_regression.py
 python3 tests/run_lrclib_playback_regression.py
 python3 tests/run_sync_v6_regression.py
 python3 tests/run_lrcred_regression.py
@@ -81,6 +82,10 @@ synthetic HTTP, bitmap decoding and Android dispatch. It covers staggered mirror
 mirror preference, error-vs-empty responses, deadlines and track cancellation, plus lyric/cache
 completion while artwork decoding or its Spotify token refresh is blocked. It does not contact
 provider services or measure a physical device.
+
+The open-db regression loads songs through the production repository while its community sync index
+downloads. A skipped song must neither stop that download nor count as an outage, the next song
+shares it, a real outage still pauses the index for five minutes, and closing the page aborts it.
 
 Local-file regressions run the production decoder/store and Activity picker/result methods against
 synthetic Android storage for both the standalone and Spotify host identities. They cover picker

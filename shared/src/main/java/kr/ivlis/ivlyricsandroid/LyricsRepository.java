@@ -35,7 +35,9 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CancellationException;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Future;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicLong;
@@ -151,6 +153,8 @@ final class LyricsRepository {
     private final LyricsDiskCache diskCache;
     private final RawResponseDiskCache syncDataResponseCache;
     private final SharedPreferences openDbPrefs;
+    private final Object openDbRefreshLock = new Object();
+    private Future<String> openDbRefresh;
     private final boolean embeddedSpotify;
     private final Map<String, Long> syncDataServerCacheBypassUntil = new HashMap<>();
     private final Object spotifyTokenLock = new Object();
@@ -2468,6 +2472,8 @@ final class LyricsRepository {
                         + " / isrc=" + normalizedIsrc);
             }
             return exists;
+        } catch (CancellationException skipped) {
+            throw skipped;
         } catch (Exception error) {
             markOpenDbUnavailable();
             log.write("sync-data opendb error: " + error.getMessage());
@@ -2478,6 +2484,8 @@ final class LyricsRepository {
     private boolean isOpenDbUnavailable(LogSink log) {
         try {
             return loadOpenDbProviderMap(log) == null;
+        } catch (CancellationException skipped) {
+            throw skipped;
         } catch (Exception error) {
             markOpenDbUnavailable();
             log.write("sync-data opendb error: " + error.getMessage());
@@ -2486,42 +2494,85 @@ final class LyricsRepository {
     }
 
     private JSONObject loadOpenDbProviderMap(LogSink log) throws Exception {
-        long now = System.currentTimeMillis();
         if (openDbPrefs == null) {
             return null;
         }
 
         long unavailableUntil = openDbPrefs.getLong(KEY_OPENDB_UNAVAILABLE_UNTIL_MS, 0L);
-        if (unavailableUntil > now) {
+        if (unavailableUntil > System.currentTimeMillis()) {
             return null;
         }
 
+        String fresh = freshOpenDbProviderMap();
+        return new JSONObject(fresh.isEmpty() ? awaitOpenDbRefresh(log) : fresh);
+    }
+
+    private String freshOpenDbProviderMap() {
+        long now = System.currentTimeMillis();
         String cached = openDbPrefs.getString(KEY_OPENDB_PROVIDER_MAP, "");
         long fetchedAt = openDbPrefs.getLong(KEY_OPENDB_FETCHED_AT_MS, 0L);
-        if (cached != null && !cached.isEmpty() && fetchedAt > 0L
-                && now >= fetchedAt && now - fetchedAt < OPENDB_FRESH_MS) {
-            return new JSONObject(cached);
+        return cached != null && fetchedAt > 0L && now >= fetchedAt && now - fetchedAt < OPENDB_FRESH_MS
+                ? cached
+                : "";
+    }
+
+    /**
+     * Every song uses the same map, so its refresh runs apart from the lookup that needs it first. Skipping
+     * that song neither stops the download nor counts as an outage, and the next song joins the refresh.
+     */
+    private String awaitOpenDbRefresh(LogSink log) throws Exception {
+        Future<String> refresh;
+        synchronized (openDbRefreshLock) {
+            if (openDbRefresh == null || openDbRefresh.isDone()) {
+                openDbRefresh = providerLookupExecutor.submit(() -> refreshOpenDb(message -> {
+                    try {
+                        log.write(message);
+                    } catch (CancellationException skipped) {
+                        // The song that started the refresh was skipped; the refresh goes on.
+                    }
+                }));
+            }
+            refresh = openDbRefresh;
+        }
+        try {
+            return refresh.get();
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            throw new CancellationException();
+        } catch (ExecutionException failed) {
+            Throwable cause = failed.getCause();
+            if (cause instanceof Exception) throw (Exception) cause;
+            throw new IllegalStateException(cause);
+        }
+    }
+
+    private String refreshOpenDb(LogSink log) throws Exception {
+        String fresh = freshOpenDbProviderMap();
+        if (!fresh.isEmpty()) {
+            // Another refresh finished between the caller's check and this one.
+            return fresh;
         }
 
+        long now = System.currentTimeMillis();
+        String cached = openDbPrefs.getString(KEY_OPENDB_PROVIDER_MAP, "");
         try {
             log.write("sync-data opendb manifest request");
             JSONObject manifest = new JSONObject(get(OPENDB_MANIFEST_URL));
             String signature = getOpenDbManifestSignature(manifest);
             String storedSignature = openDbPrefs.getString(KEY_OPENDB_SIGNATURE, "");
             if (cached != null && !cached.isEmpty() && signature.equals(storedSignature)) {
-                JSONObject providerMap = new JSONObject(cached);
                 openDbPrefs.edit()
                         .putLong(KEY_OPENDB_FETCHED_AT_MS, now)
                         .putLong(KEY_OPENDB_UNAVAILABLE_UNTIL_MS, 0L)
                         .apply();
                 log.write("sync-data opendb manifest unchanged: cached provider map reused");
-                return providerMap;
+                return cached;
             }
 
-            JSONObject refreshed = refreshOpenDbProviderMap(manifest, log);
+            String refreshed = refreshOpenDbProviderMap(manifest, log).toString();
             JSONObject base = manifest.optJSONObject("base");
             openDbPrefs.edit()
-                    .putString(KEY_OPENDB_PROVIDER_MAP, refreshed.toString())
+                    .putString(KEY_OPENDB_PROVIDER_MAP, refreshed)
                     .putLong(KEY_OPENDB_FETCHED_AT_MS, now)
                     .putString(KEY_OPENDB_SIGNATURE, signature)
                     .putString(KEY_OPENDB_BASE_DATE, base == null ? "" : base.optString("date", ""))
@@ -2529,9 +2580,7 @@ final class LyricsRepository {
                     .apply();
             return refreshed;
         } catch (Exception error) {
-            openDbPrefs.edit()
-                    .putLong(KEY_OPENDB_UNAVAILABLE_UNTIL_MS, now + OPENDB_UNAVAILABLE_RETRY_MS)
-                    .apply();
+            markOpenDbUnavailable();
             throw error;
         }
     }
@@ -2680,7 +2729,8 @@ final class LyricsRepository {
     }
 
     private void markOpenDbUnavailable() {
-        if (openDbPrefs != null) {
+        // Closing the page interrupts a refresh; that is no outage either.
+        if (openDbPrefs != null && !shutdown) {
             openDbPrefs.edit()
                     .putLong(KEY_OPENDB_UNAVAILABLE_UNTIL_MS, System.currentTimeMillis() + OPENDB_UNAVAILABLE_RETRY_MS)
                     .apply();

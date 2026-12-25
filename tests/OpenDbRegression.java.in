@@ -1,0 +1,197 @@
+package kr.ivlis.ivlyricsandroid;
+
+import android.content.SharedPreferences;
+import java.io.*;
+import java.lang.reflect.*;
+import java.net.*;
+import java.nio.charset.StandardCharsets;
+import java.util.*;
+import java.util.concurrent.*;
+import java.util.function.BooleanSupplier;
+
+/** Real lookup, refresh and cancellation code. Only HTTP and Android storage/dispatch are synthetic. */
+public final class OpenDbRegression {
+    static final String MANIFEST = "/ivLyrics/opendb/data/manifest.json";
+    static final String BASE = "/ivLyrics/opendb/data/base.json";
+    static final TrackSnapshot FIRST = song("First", "USAAA2600001");
+    static final TrackSnapshot SECOND = song("Second", "USAAA2600002");
+    static final TrackSnapshot THIRD = song("Third", "USAAA2600003");
+    static final long MINUTE = 60_000L;
+    static final List<Connection> requests = new CopyOnWriteArrayList<>();
+    static final Map<String, CountDownLatch> held = new ConcurrentHashMap<>();
+    static volatile int manifestStatus = 200;
+    static int checks;
+
+    static TrackSnapshot song(String title, String isrc) {
+        return new TrackSnapshot(title, "Artist", "Album", "test", "", isrc, 180000, 0, 1, 1f, false, null, "");
+    }
+    static void check(boolean condition, String message) { checks++; if (!condition) throw new AssertionError(message); }
+    static void waitFor(BooleanSupplier ready, String message) throws Exception {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        while (!ready.getAsBoolean() && System.nanoTime() < deadline) Thread.sleep(5);
+        check(ready.getAsBoolean(), message);
+    }
+    static long count(String part) { return requests.stream().filter(c -> c.getURL().toString().contains(part)).count(); }
+    static boolean asked(TrackSnapshot song) { return count("/lyrics/sync-data?") > 0 && count("isrc=" + song.isrc) > 0; }
+
+    static final class Connection extends HttpURLConnection {
+        volatile boolean disconnected;
+        Connection(URL url) { super(url); requests.add(this); }
+        public void connect() { }
+        public boolean usingProxy() { return false; }
+        public void disconnect() { disconnected = true; }
+        public int getResponseCode() {
+            String path = getURL().getPath();
+            return path.equals(MANIFEST) ? manifestStatus : path.equals(BASE) ? 200 : 404;
+        }
+        public InputStream getErrorStream() { return new ByteArrayInputStream(new byte[0]); }
+        public InputStream getInputStream() {
+            String path = getURL().getPath();
+            byte[] body = (path.equals(MANIFEST)
+                    ? "{\"schema\":1,\"base\":{\"url\":\"data/base.json\",\"sha256\":\"base-1\",\"date\":\"2026-12-01\"}}"
+                    : "{\"items\":{\"lrclib\":[\"USAAA2600001\",\"USAAA2600002\",\"USAAA2600003\"]}}").getBytes(StandardCharsets.UTF_8);
+            return new ByteArrayInputStream(body) {
+                /** Android's HTTP streams stop on disconnect and on a thread interrupt. */
+                @Override public int read(byte[] target, int offset, int length) {
+                    CountDownLatch gate = held.get(path);
+                    try {
+                        while (gate != null && !gate.await(5, TimeUnit.MILLISECONDS)) {
+                            if (disconnected) throw new UncheckedIOException(new SocketException("Socket closed"));
+                        }
+                    } catch (InterruptedException interrupted) {
+                        throw new UncheckedIOException(new InterruptedIOException("interrupted"));
+                    }
+                    return super.read(target, offset, length);
+                }
+            };
+        }
+    }
+
+    static SharedPreferences prefs() {
+        Map<String, Object> data = new ConcurrentHashMap<>();
+        Object editor = java.lang.reflect.Proxy.newProxyInstance(SharedPreferences.Editor.class.getClassLoader(),
+                new Class<?>[]{SharedPreferences.Editor.class}, (proxy, method, args) -> {
+                    switch (method.getName()) {
+                        case "putString", "putLong" -> data.put((String) args[0], args[1]);
+                        case "remove" -> data.remove((String) args[0]);
+                        case "apply" -> { return null; }
+                        default -> throw new AssertionError(method.getName());
+                    }
+                    return proxy;
+                });
+        return (SharedPreferences) java.lang.reflect.Proxy.newProxyInstance(SharedPreferences.class.getClassLoader(),
+                new Class<?>[]{SharedPreferences.class}, (proxy, method, args) -> switch (method.getName()) {
+                    case "getString", "getLong" -> data.getOrDefault((String) args[0], args[1]);
+                    case "edit" -> editor;
+                    default -> throw new AssertionError(method.getName());
+                });
+    }
+    static LyricsRepository repository(SharedPreferences prefs) throws Exception {
+        LyricsRepository repo = new LyricsRepository(null);
+        put(repo, "openDbPrefs", prefs);
+        put(repo, "lrclibPlaybackConnections", (LrclibPlaybackStage.ConnectionFactory)
+                (uri, deadline) -> (HttpURLConnection) uri.toURL().openConnection());
+        requests.clear();
+        held.clear();
+        manifestStatus = 200;
+        return repo;
+    }
+    static void put(Object target, String name, Object value) throws Exception {
+        Field field = target.getClass().getDeclaredField(name); field.setAccessible(true); field.set(target, value);
+    }
+    static final LyricsRepository.Callback CALLBACK = (LyricsRepository.Callback) java.lang.reflect.Proxy.newProxyInstance(
+            LyricsRepository.Callback.class.getClassLoader(), new Class<?>[]{LyricsRepository.Callback.class}, (p, m, a) -> null);
+    static long unavailableMinutes(SharedPreferences prefs) {
+        long until = prefs.getLong("unavailable_until_ms", 0L);
+        return until == 0L ? 0L : Math.round((until - System.currentTimeMillis()) / (double) MINUTE);
+    }
+
+    /** Skipping a song while the index downloads must not cost every following song its community sync. */
+    static void skippedDuringDownload() throws Exception {
+        SharedPreferences prefs = prefs();
+        LyricsRepository repo = repository(prefs);
+        try {
+            CountDownLatch download = new CountDownLatch(1);
+            held.put(BASE, download);
+            repo.loadLyrics(FIRST, CALLBACK);
+            waitFor(() -> count(BASE) == 1, "the first song starts the index download");
+            repo.loadLyrics(SECOND, CALLBACK);
+            Thread.sleep(100);
+            check(!asked(FIRST) && !asked(SECOND), "no song is looked up before the index arrives");
+            download.countDown();
+            waitFor(() -> asked(SECOND), "the next song gets its community sync");
+            check(!asked(FIRST), "the skipped song is not looked up any more");
+            check(count(MANIFEST) == 1 && count(BASE) == 1, "both songs share one download");
+            check(unavailableMinutes(prefs) == 0, "a skip is not recorded as an outage");
+            repo.loadLyrics(THIRD, CALLBACK);
+            waitFor(() -> asked(THIRD), "a later song reads the stored index");
+            check(count(MANIFEST) == 1 && count(BASE) == 1, "a fresh index is not requested again");
+        } finally { repo.shutdown(); }
+    }
+
+    /** The usual case every six hours: the index did not change and only its manifest is read. */
+    static void skippedDuringManifestCheck() throws Exception {
+        SharedPreferences prefs = prefs();
+        LyricsRepository repo = repository(prefs);
+        try {
+            repo.loadLyrics(FIRST, CALLBACK);
+            waitFor(() -> asked(FIRST), "the index is stored");
+            prefs.edit().putLong("fetched_at_ms", System.currentTimeMillis() - 7 * 60 * MINUTE).apply();
+            requests.clear();
+            CountDownLatch manifest = new CountDownLatch(1);
+            held.put(MANIFEST, manifest);
+            repo.loadLyrics(SECOND, CALLBACK);
+            waitFor(() -> count(MANIFEST) == 1, "an old index is checked");
+            repo.loadLyrics(THIRD, CALLBACK);
+            manifest.countDown();
+            waitFor(() -> asked(THIRD), "the song after the skipped one gets its community sync");
+            check(count(MANIFEST) == 1 && count(BASE) == 0, "an unchanged index costs one manifest request");
+            check(unavailableMinutes(prefs) == 0, "a skip during the check is not an outage");
+        } finally { repo.shutdown(); }
+    }
+
+    /** A real outage still pauses the lookups for five minutes. */
+    static void outage() throws Exception {
+        SharedPreferences prefs = prefs();
+        LyricsRepository repo = repository(prefs);
+        try {
+            manifestStatus = 503;
+            repo.loadLyrics(FIRST, CALLBACK);
+            waitFor(() -> unavailableMinutes(prefs) == 5, "an outage pauses the index for five minutes");
+            manifestStatus = 200;
+            repo.loadLyrics(SECOND, CALLBACK);
+            waitFor(() -> count("lrclib.net") > 0 && count("Second") > 0, "the next song is looked up elsewhere");
+            check(count(MANIFEST) == 1 && !asked(SECOND), "the index is left alone during the pause");
+        } finally { repo.shutdown(); }
+    }
+
+    /** Closing the page aborts the download; the next page may try again at once. */
+    static void closed() throws Exception {
+        SharedPreferences prefs = prefs();
+        LyricsRepository repo = repository(prefs);
+        held.put(BASE, new CountDownLatch(1));
+        repo.loadLyrics(FIRST, CALLBACK);
+        waitFor(() -> count(BASE) == 1, "the download runs");
+        repo.shutdown();
+        waitFor(() -> requests.stream().allMatch(connection -> connection.disconnected), "closing the page stops the download");
+        Thread.sleep(50);
+        check(unavailableMinutes(prefs) == 0, "closing the page is not an outage");
+        LyricsRepository next = repository(prefs);
+        try {
+            next.loadLyrics(SECOND, CALLBACK);
+            waitFor(() -> asked(SECOND), "the next page gets community sync");
+        } finally { next.shutdown(); }
+    }
+
+    public static void main(String[] args) throws Exception {
+        URL.setURLStreamHandlerFactory(protocol -> protocol.equals("https") ? new URLStreamHandler() {
+            protected URLConnection openConnection(URL url) { return new Connection(url); }
+        } : null);
+        skippedDuringDownload();
+        skippedDuringManifestCheck();
+        outage();
+        closed();
+        System.out.println("PASS " + checks + " checks: skipped songs, shared refresh, outage pause and closed pages");
+        System.exit(0);
+    }
+}
