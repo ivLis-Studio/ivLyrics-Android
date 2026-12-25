@@ -86,6 +86,8 @@ provider services or measure a physical device.
 The open-db regression loads songs through the production repository while its community sync index
 downloads. A skipped song must neither stop that download nor count as an outage, the next song
 shares it, a real outage still pauses the index for five minutes, and closing the page aborts it.
+It also publishes new index files day by day: a refresh reads only those added since the last one and
+must store the same index as reading every file, including removals, a replaced file and a new base.
 
 Local-file regressions run the production decoder/store and Activity picker/result methods against
 synthetic Android storage for both the standalone and Spotify host identities. They cover picker

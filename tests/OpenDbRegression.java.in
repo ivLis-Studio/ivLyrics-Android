@@ -8,17 +8,20 @@ import java.nio.charset.StandardCharsets;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.function.BooleanSupplier;
+import org.json.JSONObject;
 
 /** Real lookup, refresh and cancellation code. Only HTTP and Android storage/dispatch are synthetic. */
 public final class OpenDbRegression {
-    static final String MANIFEST = "/ivLyrics/opendb/data/manifest.json";
-    static final String BASE = "/ivLyrics/opendb/data/base.json";
+    static final String DATA = "/ivLyrics/opendb/data/";
+    static final String MANIFEST = DATA + "manifest.json";
+    static final String BASE = DATA + "base-2026-11-30.json";
     static final TrackSnapshot FIRST = song("First", "USAAA2600001");
     static final TrackSnapshot SECOND = song("Second", "USAAA2600002");
     static final TrackSnapshot THIRD = song("Third", "USAAA2600003");
     static final long MINUTE = 60_000L;
     static final List<Connection> requests = new CopyOnWriteArrayList<>();
     static final Map<String, CountDownLatch> held = new ConcurrentHashMap<>();
+    static final Map<String, String> files = new ConcurrentHashMap<>();
     static volatile int manifestStatus = 200;
     static int checks;
 
@@ -42,15 +45,12 @@ public final class OpenDbRegression {
         public void disconnect() { disconnected = true; }
         public int getResponseCode() {
             String path = getURL().getPath();
-            return path.equals(MANIFEST) ? manifestStatus : path.equals(BASE) ? 200 : 404;
+            return path.equals(MANIFEST) ? manifestStatus : files.containsKey(path) ? 200 : 404;
         }
         public InputStream getErrorStream() { return new ByteArrayInputStream(new byte[0]); }
         public InputStream getInputStream() {
             String path = getURL().getPath();
-            byte[] body = (path.equals(MANIFEST)
-                    ? "{\"schema\":1,\"base\":{\"url\":\"data/base.json\",\"sha256\":\"base-1\",\"date\":\"2026-12-01\"}}"
-                    : "{\"items\":{\"lrclib\":[\"USAAA2600001\",\"USAAA2600002\",\"USAAA2600003\"]}}").getBytes(StandardCharsets.UTF_8);
-            return new ByteArrayInputStream(body) {
+            return new ByteArrayInputStream(files.get(path).getBytes(StandardCharsets.UTF_8)) {
                 /** Android's HTTP streams stop on disconnect and on a thread interrupt. */
                 @Override public int read(byte[] target, int offset, int length) {
                     CountDownLatch gate = held.get(path);
@@ -94,7 +94,42 @@ public final class OpenDbRegression {
         requests.clear();
         held.clear();
         manifestStatus = 200;
+        publish(LISTED, List.of(), change("", ""));
         return repo;
+    }
+    static final String LISTED = "{\"items\":{\"lrclib\":[\"USAAA2600001\",\"USAAA2600002\",\"USAAA2600003\"]}}";
+    static String change(String added, String removed) {
+        return "{\"add\":{\"lrclib\":[" + added + "]},\"remove\":{\"lrclib\":[" + removed + "]}}";
+    }
+    /** Replaces the files on the index server the way its publisher does: data first, the manifest last. */
+    static void publish(String base, List<String> deltas, String current) {
+        files.clear();
+        List<String> listed = new ArrayList<>();
+        for (int day = 1; day <= deltas.size(); day++) listed.add(file("delta-2026-12-0" + day + ".json", deltas.get(day - 1)));
+        files.put(MANIFEST, "{\"schema\":1,\"base\":" + file("base-2026-11-30.json", base)
+                + ",\"deltas\":" + listed + ",\"current\":" + file("delta-current.json", current) + "}");
+    }
+    static String file(String name, String content) {
+        files.put(DATA + name, content);
+        return "{\"url\":\"data/" + name + "\",\"sha256\":\"" + Integer.toHexString(content.hashCode()) + "\"}";
+    }
+    static List<String> indexRequests() {
+        return requests.stream().map(connection -> connection.getURL().getPath())
+                .filter(path -> path.startsWith(DATA)).map(path -> path.substring(DATA.length())).toList();
+    }
+    static Map<String, Set<String>> stored(SharedPreferences prefs) {
+        Map<String, Set<String>> result = new TreeMap<>();
+        for (Map.Entry<String, Object> provider : new JSONObject(prefs.getString("provider_map", "")).toMap().entrySet()) {
+            Set<String> isrcs = new TreeSet<>();
+            for (Object isrc : (List<?>) provider.getValue()) isrcs.add((String) isrc);
+            result.put(provider.getKey(), isrcs);
+        }
+        return result;
+    }
+    /** Six hours pass, so the next song checks the index again. */
+    static void expire(SharedPreferences prefs) {
+        prefs.edit().putLong("fetched_at_ms", System.currentTimeMillis() - 7 * 60 * MINUTE).apply();
+        requests.clear();
     }
     static void put(Object target, String name, Object value) throws Exception {
         Field field = target.getClass().getDeclaredField(name); field.setAccessible(true); field.set(target, value);
@@ -136,8 +171,7 @@ public final class OpenDbRegression {
         try {
             repo.loadLyrics(FIRST, CALLBACK);
             waitFor(() -> asked(FIRST), "the index is stored");
-            prefs.edit().putLong("fetched_at_ms", System.currentTimeMillis() - 7 * 60 * MINUTE).apply();
-            requests.clear();
+            expire(prefs);
             CountDownLatch manifest = new CountDownLatch(1);
             held.put(MANIFEST, manifest);
             repo.loadLyrics(SECOND, CALLBACK);
@@ -148,6 +182,66 @@ public final class OpenDbRegression {
             check(count(MANIFEST) == 1 && count(BASE) == 0, "an unchanged index costs one manifest request");
             check(unavailableMinutes(prefs) == 0, "a skip during the check is not an outage");
         } finally { repo.shutdown(); }
+    }
+
+    /** Each day adds a file, so a refresh reads only the ones published since the last. */
+    static void readsOnlyNewFiles() throws Exception {
+        SharedPreferences prefs = prefs();
+        LyricsRepository repo = repository(prefs);
+        String first = change("\"USAAA2600010\"", ""), second = change("\"USAAA2600011\",\"USAAA2600012\"", "\"USAAA2600010\"");
+        try {
+            publish(LISTED, List.of(first), change("\"USAAA2600011\"", ""));
+            repo.loadLyrics(FIRST, CALLBACK);
+            waitFor(() -> asked(FIRST), "the first refresh stores the index");
+            check(indexRequests().equals(List.of("manifest.json", "base-2026-11-30.json", "delta-2026-12-01.json", "delta-current.json")),
+                    "an empty store reads every file: " + indexRequests());
+
+            expire(prefs);
+            publish(LISTED, List.of(first), change("\"USAAA2600011\",\"USAAA2600012\"", ""));
+            repo.loadLyrics(SECOND, CALLBACK);
+            waitFor(() -> asked(SECOND), "a refresh on the same day completes");
+            check(indexRequests().equals(List.of("manifest.json", "delta-current.json")),
+                    "the same day reads the current file only: " + indexRequests());
+            sameAsReadingEverything(prefs);
+
+            expire(prefs);
+            publish(LISTED, List.of(first, second), change("\"USAAA2600013\"", ""));
+            repo.loadLyrics(THIRD, CALLBACK);
+            waitFor(() -> asked(THIRD), "a refresh on the next day completes");
+            check(indexRequests().equals(List.of("manifest.json", "delta-2026-12-02.json", "delta-current.json")),
+                    "the next day adds one file: " + indexRequests());
+            sameAsReadingEverything(prefs);
+            check(!stored(prefs).get("lrclib").contains("USAAA2600010") && stored(prefs).get("lrclib").contains("USAAA2600013"),
+                    "removed and added songs are applied");
+
+            expire(prefs);
+            publish(LISTED, List.of(change("\"USAAA2600014\"", ""), second), change("", ""));
+            repo.loadLyrics(FIRST, CALLBACK);
+            waitFor(() -> asked(FIRST), "a refresh with a replaced file completes");
+            check(indexRequests().size() == 5, "a replaced file reads everything again: " + indexRequests());
+            sameAsReadingEverything(prefs);
+
+            expire(prefs);
+            publish("{\"items\":{\"lrclib\":[\"USAAA2600002\"]}}", List.of(), change("", ""));
+            repo.loadLyrics(SECOND, CALLBACK);
+            waitFor(() -> asked(SECOND), "a refresh with a new base completes");
+            check(indexRequests().equals(List.of("manifest.json", "base-2026-11-30.json", "delta-current.json")),
+                    "a new base replaces the stored index: " + indexRequests());
+            check(stored(prefs).equals(Map.of("lrclib", Set.of("USAAA2600002"))), "songs missing from the new base are gone");
+        } finally { repo.shutdown(); }
+    }
+    static void sameAsReadingEverything(SharedPreferences prefs) throws Exception {
+        LyricsRepository repo = new LyricsRepository(null);
+        SharedPreferences empty = prefs();
+        put(repo, "openDbPrefs", empty);
+        try {
+            Method load = LyricsRepository.class.getDeclaredMethod("isOpenDbUnavailable", Class.forName("kr.ivlis.ivlyricsandroid.LyricsRepository$LogSink"));
+            load.setAccessible(true);
+            Class<?> logType = load.getParameterTypes()[0];
+            check(!(boolean) load.invoke(repo, java.lang.reflect.Proxy.newProxyInstance(logType.getClassLoader(),
+                    new Class<?>[]{logType}, (p, m, a) -> null)), "the full index is readable");
+        } finally { repo.shutdown(); }
+        check(stored(prefs).equals(stored(empty)), "same index as reading every file: " + stored(prefs) + " / " + stored(empty));
     }
 
     /** A real outage still pauses the lookups for five minutes. */
@@ -189,9 +283,10 @@ public final class OpenDbRegression {
         } : null);
         skippedDuringDownload();
         skippedDuringManifestCheck();
+        readsOnlyNewFiles();
         outage();
         closed();
-        System.out.println("PASS " + checks + " checks: skipped songs, shared refresh, outage pause and closed pages");
+        System.out.println("PASS " + checks + " checks: skipped songs, shared and partial refreshes, outage pause and closed pages");
         System.exit(0);
     }
 }

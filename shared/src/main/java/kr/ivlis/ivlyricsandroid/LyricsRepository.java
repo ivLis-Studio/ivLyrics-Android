@@ -2569,7 +2569,13 @@ final class LyricsRepository {
                 return cached;
             }
 
-            String refreshed = refreshOpenDbProviderMap(manifest, log).toString();
+            int storedDeltas = cached == null || cached.isEmpty() ? -1 : storedOpenDbDeltas(storedSignature, signature);
+            String refreshed = refreshOpenDbProviderMap(
+                    manifest,
+                    storedDeltas < 0 ? null : new JSONObject(cached),
+                    storedDeltas,
+                    log
+            ).toString();
             JSONObject base = manifest.optJSONObject("base");
             openDbPrefs.edit()
                     .putString(KEY_OPENDB_PROVIDER_MAP, refreshed)
@@ -2618,17 +2624,48 @@ final class LyricsRepository {
         return signature.toString();
     }
 
-    private JSONObject refreshOpenDbProviderMap(JSONObject manifest, LogSink log) throws Exception {
-        JSONObject providerMap = new JSONObject();
+    /**
+     * Number of this manifest's deltas that the stored map already contains, or -1 when it was built from
+     * another base. Published files never change, and a day's current file becomes that day's delta.
+     */
+    private static int storedOpenDbDeltas(String storedSignature, String signature) throws Exception {
+        if (storedSignature == null || storedSignature.isEmpty()) {
+            return -1;
+        }
+        JSONObject stored = new JSONObject(storedSignature);
+        JSONObject latest = new JSONObject(signature);
+        String base = stored.optString("base", "");
+        if (base.isEmpty() || !base.equals(latest.optString("base", ""))
+                || stored.optInt("schema", 0) != latest.optInt("schema", 0)) {
+            return -1;
+        }
+        JSONArray storedDeltas = stored.getJSONArray("deltas");
+        JSONArray latestDeltas = latest.getJSONArray("deltas");
+        for (int index = 0; index < storedDeltas.length(); index++) {
+            String delta = storedDeltas.optString(index, "");
+            if (delta.isEmpty() || !delta.equals(latestDeltas.optString(index, ""))) {
+                return -1;
+            }
+        }
+        return storedDeltas.length();
+    }
+
+    private JSONObject refreshOpenDbProviderMap(
+            JSONObject manifest,
+            JSONObject storedMap,
+            int storedDeltas,
+            LogSink log
+    ) throws Exception {
+        JSONObject providerMap = storedMap == null ? new JSONObject() : storedMap;
 
         JSONObject base = manifest.optJSONObject("base");
-        if (base != null) {
+        if (base != null && storedMap == null) {
             mergeOpenDbProviderFile(providerMap, base.optString("url", ""), false);
         }
 
         JSONArray deltas = manifest.optJSONArray("deltas");
         if (deltas != null) {
-            for (int index = 0; index < deltas.length(); index++) {
+            for (int index = Math.max(0, storedDeltas); index < deltas.length(); index++) {
                 JSONObject delta = deltas.optJSONObject(index);
                 if (delta != null) {
                     mergeOpenDbProviderFile(providerMap, delta.optString("url", ""), true);
