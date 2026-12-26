@@ -16434,7 +16434,7 @@ public class BaseLyricsActivity extends Activity implements
         long now = SystemClock.uptimeMillis();
         if (now - lastProgressUiUpdateMs >= 250L) {
             lastProgressUiUpdateMs = now;
-            updateProgressLabels(position, snapshot.durationMs);
+            updatePlaybackTimes(position, snapshot.durationMs);
             updateLyricPreview(lyricsPosition);
             if (playPauseButton != null) playPauseButton.setPlaying(snapshot.playing);
             updateYouTubeBackgroundPlaybackState();
@@ -16445,10 +16445,13 @@ public class BaseLyricsActivity extends Activity implements
     private void updateProgressViews(long position, long duration) {
         if (playerProgressView != null) {
             playerProgressView.setProgress(position, duration);
-            // While the bar is dragged the times belong to the finger.
-            if (playerProgressView.isDragging()) return;
         }
-        updateProgressLabels(position, duration);
+        updatePlaybackTimes(position, duration);
+    }
+
+    /** While the bar is dragged the times belong to the finger. */
+    private void updatePlaybackTimes(long position, long duration) {
+        if (playerProgressView == null || !playerProgressView.isDragging()) updateProgressLabels(position, duration);
     }
 
     private void updateProgressLabels(long position, long duration) {
