@@ -585,6 +585,8 @@ public class BaseLyricsActivity extends Activity implements
     private boolean lyricsSearchEntryVisible;
     private SettingsSheet lyricsSearchDialog;
     private boolean embeddedInitialLyricsConsumed;
+    /** The card of the player is looking up the lyrics of this song, and this page waits for its answer. */
+    private boolean awaitingCardLyrics;
     // lrc.red word timing generated for the displayed lyrics. The line-timed base it replaced
     // stays the identity of supplement requests started before the timing arrived.
     private boolean lyricsWordSyncLoading;
@@ -2048,13 +2050,25 @@ public class BaseLyricsActivity extends Activity implements
                 LyricsResult embeddedResult = !localOverride && !embeddedInitialLyricsConsumed && IvLyricsBridge.isEmbedded(this)
                         ? IvLyricsBridge.cachedLyrics(snapshot) : null;
                 embeddedInitialLyricsConsumed = true;
+                awaitingCardLyrics = false;
                 if (embeddedResult != null && !embeddedResult.lines.isEmpty()) {
                     onLyricsLoaded(nextKey, embeddedResult);
                 } else if (!localOverride && IvLyricsBridge.isEmbedded(this) && IvLyricsBridge.awaitCardLyrics(snapshot)) {
                     // Complete the card's existing request, then hand supplements to this page.
+                    awaitingCardLyrics = true;
                 } else {
                     lyricsRepository.loadLyrics(snapshot, this);
                 }
+            }
+        }
+        if (!trackChanged && awaitingCardLyrics) {
+            embeddedMetadataEnriched = false;
+            if (!IvLyricsBridge.awaitCardLyrics(snapshot)) {
+                // The card's lookup ended while this page was in the background, or was given up.
+                awaitingCardLyrics = false;
+                LyricsResult cardResult = IvLyricsBridge.finishedCardLyrics(snapshot);
+                if (cardResult != null) onLyricsLoaded(nextKey, cardResult);
+                else lyricsRepository.loadLyrics(snapshot, this);
             }
         }
         if (!trackChanged && embeddedMetadataEnriched && lyricsRepository != null) {
@@ -2181,6 +2195,7 @@ public class BaseLyricsActivity extends Activity implements
         if (!trackKey.equals(currentLyricsKey)) {
             return;
         }
+        awaitingCardLyrics = false;
         // The debug page fixtures deliver rows without a repository.
         if (result != null && !"local".equals(result.providerId)
                 && lyricsRepository != null && lyricsRepository.hasLocalLyrics(currentTrack)) {
@@ -2299,7 +2314,8 @@ public class BaseLyricsActivity extends Activity implements
     }
 
     boolean acceptEmbeddedLyrics(String trackKey, LyricsResult result) {
-        if (!IvLyricsBridge.isEmbedded(this) || !trackKey.equals(currentLyricsKey) || !lyricsLookupInFlight) return false;
+        if (!IvLyricsBridge.isEmbedded(this) || !trackKey.equals(currentLyricsKey)
+                || (!lyricsLookupInFlight && !awaitingCardLyrics)) return false;
         onLyricsLoaded(trackKey, result);
         return true;
     }
@@ -2309,6 +2325,7 @@ public class BaseLyricsActivity extends Activity implements
         if (!trackKey.equals(currentLyricsKey)) {
             return;
         }
+        awaitingCardLyrics = false;
         lyricsLookupInFlight = false;
         lyricsLoadingProviderName = "";
         currentLyricsResult = LyricsResult.empty(ui("status.lyrics_request_failed"));
@@ -2401,6 +2418,7 @@ public class BaseLyricsActivity extends Activity implements
         if (!isCurrentManualLrclibTrack(trackKey)) {
             return;
         }
+        awaitingCardLyrics = false;
         manualLrclibSearchInFlight = false;
         lyricsLookupInFlight = false;
         lyricsLoadingProviderName = "";

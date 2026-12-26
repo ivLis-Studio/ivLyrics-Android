@@ -294,6 +294,13 @@ public final class IvLyricsBridge {
                 && engine.track != null && track.isrc.equals(engine.track.isrc);
     }
 
+    /** What the card's lookup for this song ended with, which may be nothing. Null means that there is no answer. */
+    static LyricsResult finishedCardLyrics(TrackSnapshot track) {
+        boolean foundNothing = engine != null && track.stableKey().equals(engine.key) && !engine.requestInFlight
+                && !engine.loading && engine.result != null && engine.result.lines.isEmpty();
+        return foundNothing ? engine.result : cachedLyrics(track);
+    }
+
     private static void pruneCards() {
         CARDS.removeIf(reference -> reference.get() == null || !reference.get().isAttachedToWindow());
     }

@@ -54,7 +54,11 @@ public final class LocalLyricsBridgeRegression {
     }
     static void initialize(Context context) { }
     static Intent lyricsIntent(Context context) { return new Intent(); }
-    static final class NowPlayingService { static TrackSnapshot getLatestSnapshot() { return SONG; } }
+    static boolean isEmbedded(Object page) { return true; }
+    static final class NowPlayingService {
+        static TrackSnapshot latest;
+        static TrackSnapshot getLatestSnapshot() { return latest; }
+    }
     static final class LocalLyricsStore {
         final SharedPreferences prefs;
         LocalLyricsStore(Context context) { prefs = context.prefs; }
@@ -66,6 +70,7 @@ public final class LocalLyricsBridgeRegression {
         boolean playing, spotifyAutomix, spotifyContextKnown;
         long automixFadeInStartMs, automixFadeInCueMs, automixFadeOverlapMs;
         TrackSnapshot(String id) { this.id = id; }
+        TrackSnapshot(String id, String isrc) { this.id = id; this.isrc = isrc; }
         String stableKey() { return id; }
         boolean hasUsableMetadata() { return true; }
         boolean isSpotifyDjSegment() { return false; }
@@ -99,15 +104,17 @@ public final class LocalLyricsBridgeRegression {
             default void onLyricsWordSyncFinished(String key, LyricsResult upgraded) { }
         }
         final List<Callback> requests = new ArrayList<>();
+        final Set<String> localLyrics = new HashSet<>();
         int invalidations;
         void invalidateProviderSelection() { invalidations++; }
         void loadLyrics(TrackSnapshot track, Callback callback) { requests.add(callback); }
+        boolean hasLocalLyrics(TrackSnapshot track) { return localLyrics.contains(track.stableKey()); }
     }
     static final class LyricsTimingUpgrade {
         static boolean upgrades(LyricsResult source, LyricsResult upgraded) { return false; }
         static LyricsResult retime(LyricsResult shown, LyricsResult timed) { return timed; }
     }
-    static final class BaseLyricsActivity {
+    static final class BaseLyricsActivity implements LyricsRepository.Callback {
         static final String EXTRA_OPEN_LYRICS_PAGE = "open";
         final String trackKey;
         final Set<String> pending = new HashSet<>();
@@ -118,8 +125,36 @@ public final class LocalLyricsBridgeRegression {
             if (!pending.add(trackKey)) return;
             MAIN.post(() -> { pending.remove(trackKey); refreshes++; });
         }
-        boolean acceptEmbeddedLyrics(String key, LyricsResult value) { return false; }
-        void onLyricsError(String key, String message) { }
+        final LyricsRepository lyricsRepository = new LyricsRepository();
+        /** What the page put on its views, in order. */
+        final List<LyricsResult> shown = new ArrayList<>();
+        TrackSnapshot currentTrack;
+        String currentLyricsKey = "", currentResolvedIsrc = "";
+        boolean lyricsLookupInFlight, manualLrclibSearchInFlight, embeddedInitialLyricsConsumed, awaitingCardLyrics;
+        void onNowPlayingChanged(TrackSnapshot snapshot) {
+            // INSERT_PAGE_ENRICHED
+            currentTrack = snapshot;
+            String nextKey = snapshot.stableKey();
+            boolean trackChanged = !nextKey.equals(currentLyricsKey);
+            if (trackChanged) {
+                currentLyricsKey = nextKey;
+                currentResolvedIsrc = snapshot.isrc;
+                lyricsLookupInFlight = true;
+                // INSERT_PAGE_LOOKUP
+            }
+            // INSERT_PAGE_REFRESH
+        }
+        // INSERT_PAGE_LOADED
+        // INSERT_PAGE_ERROR
+        // INSERT_PAGE_MANUAL
+        // INSERT_PAGE_ACCEPT
+        boolean isCurrentManualLrclibTrack(String key) { return key.equals(currentLyricsKey); }
+        void appendLog(String message) { }
+        void updateVinylLoadingIndicator(boolean force) { }
+        public void onLyricsProviderLoading(String key, String provider) { }
+        public void onLyricsLog(String key, String message) { }
+        public void onLyricsArtworkLoaded(String key, Bitmap artwork, String artworkKey) { }
+        public void onLyricsMetadataResolved(String key, String isrc, String spotifyId) { if (!isrc.isEmpty()) currentResolvedIsrc = isrc; }
     }
     static final class NativeSurface {
         List<String> rows = List.of();
@@ -133,6 +168,8 @@ public final class LocalLyricsBridgeRegression {
     // INSERT_CHANGE
     // INSERT_PUBLISH
     // INSERT_CACHED
+    // INSERT_AWAIT
+    // INSERT_FINISHED
     // INSERT_MATCHES
 
     static final class Engine implements PlaybackListener {
@@ -161,6 +198,7 @@ public final class LocalLyricsBridgeRegression {
         stopObservingLocalLyrics = null; localLyricsPreferences = null;
         sharedTrack = null; sharedResult = null; sharedSourceLanguage = "auto";
         engine = null; foregroundPage = new WeakReference<>(null); CARDS.clear(); MAIN.queued.clear(); Looper.main = true;
+        NowPlayingService.latest = SONG;
         Context context = new Context(); observeLocalLyrics(context); return context;
     }
     static Engine withCurrent(LyricsResult value) {
@@ -204,8 +242,101 @@ public final class LocalLyricsBridgeRegression {
         check(player.pagesStarted == 5, "nor does a start the system refused");
     }
 
+    /** The player's card hears of a track before the page does, as it registers first. */
+    static void play(TrackSnapshot track) {
+        NowPlayingService.latest = track;
+        if (engine != null) engine.onNowPlayingChanged(track);
+        BaseLyricsActivity page = foregroundPage.get();
+        if (page != null) page.onNowPlayingChanged(track);
+    }
+    static void comeToFront(BaseLyricsActivity page) {
+        setLyricsPageForeground(page, true);
+        page.onNowPlayingChanged(NowPlayingService.latest);
+    }
+    static void leave(BaseLyricsActivity page) { setLyricsPageForeground(page, false); }
+
+    /** A page that opened while the card was looking up the song and waits for that lookup. */
+    static BaseLyricsActivity waitingPage() {
+        reset();
+        engine = new Engine();
+        play(SONG);
+        BaseLyricsActivity page = new BaseLyricsActivity("song");
+        comeToFront(page);
+        check(engine.repository.requests.size() == 1 && page.lyricsRepository.requests.isEmpty() && page.shown.isEmpty(),
+                "the page waits for the lookup of the card");
+        return page;
+    }
+
+    /** The lookup of the card ends while the page that waits for it is in the background. */
+    static void cardAnswersWhileThePageIsAway() {
+        LyricsResult found = new LyricsResult("words", "remote"), nothing = LyricsResult.empty("No lyrics");
+        for (LyricsResult answer : new LyricsResult[]{found, nothing, null}) {
+            BaseLyricsActivity page = waitingPage();
+            LyricsRepository.Callback lookup = engine.repository.requests.get(0);
+            leave(page);
+            comeToFront(page);
+            check(page.shown.isEmpty() && page.lyricsRepository.requests.isEmpty(), "back before the answer it goes on waiting");
+            leave(page);
+            if (answer == null) lookup.onLyricsError("song", "offline");
+            else lookup.onLyricsLoaded("song", answer);
+            comeToFront(page);
+            check(page.shown.size() == 1 && page.shown.get(0) == engine.result && !page.lyricsLookupInFlight,
+                    "a page that was away shows how the lookup ended: " + (answer == null ? "error" : answer.lines));
+            play(SONG);
+            check(page.shown.size() == 1, "and shows it once");
+            check(engine.repository.requests.size() == 1 && page.lyricsRepository.requests.isEmpty(), "without another lookup");
+        }
+
+        BaseLyricsActivity page = waitingPage();
+        engine.repository.requests.get(0).onLyricsLoaded("song", found);
+        play(SONG);
+        check(page.shown.equals(List.of(found)), "a page in front gets the answer once, as before");
+
+        page = waitingPage();
+        leave(page);
+        engine = null;
+        comeToFront(page);
+        play(SONG);
+        check(page.shown.isEmpty() && page.lyricsRepository.requests.size() == 1, "a page whose card is gone looks the song up once");
+
+        page = waitingPage();
+        play(new TrackSnapshot("song", "ISRC"));
+        play(new TrackSnapshot("song", "ISRC"));
+        check(engine.repository.requests.size() == 1 && page.lyricsRepository.requests.size() == 1,
+                "a page whose card gave up for a new ISRC looks the song up once");
+
+        page = waitingPage();
+        LyricsResult chosen = new LyricsResult("chosen", "manual");
+        page.onManualLrclibLyricsLoaded("song", chosen);
+        engine.repository.requests.get(0).onLyricsLoaded("song", found);
+        play(SONG);
+        check(page.shown.equals(List.of(chosen)), "lyrics chosen by hand meanwhile stay");
+
+        page = waitingPage();
+        page.lyricsLookupInFlight = false; // as a search by hand that failed leaves it
+        engine.repository.requests.get(0).onLyricsLoaded("song", found);
+        check(page.shown.equals(List.of(found)), "after a failed search by hand the answer of the card still counts");
+
+        page = waitingPage();
+        leave(page);
+        engine.repository.requests.get(0).onLyricsLoaded("song", found);
+        page.lyricsRepository.localLyrics.add("song");
+        comeToFront(page);
+        play(SONG);
+        check(page.shown.isEmpty() && page.lyricsRepository.requests.size() == 1, "lyrics imported meanwhile are read once");
+
+        page = waitingPage();
+        TrackSnapshot next = new TrackSnapshot("next");
+        play(next);
+        play(next);
+        engine.repository.requests.get(0).onLyricsLoaded("song", found);
+        check(page.shown.isEmpty() && engine.repository.requests.size() == 1 && page.lyricsRepository.requests.size() == 1,
+                "the next song is looked up once, and the answer for the last one is not shown");
+    }
+
     public static void main(String[] args) {
         opensOnePage();
+        cardAnswersWhileThePageIsAway();
         Context context = reset();
         observeLocalLyrics(context); observeLocalLyrics(context);
         check(context.prefs.listeners.size() == 1, "reinitialization keeps one process observer");
@@ -261,6 +392,6 @@ public final class LocalLyricsBridgeRegression {
         check(sharedResult != null, "queued callbacks from old storage are ignored");
         newContext.prefs.changed(null);
         check(sharedResult == null, "storage clear invalidates retained shared lyrics");
-        System.out.println("PASS " + checks + " checks: production page opening, local-store bridge notifications, card/inline invalidation and stale callbacks");
+        System.out.println("PASS " + checks + " checks: production page opening, hand-over between card and page, local-store bridge notifications, card/inline invalidation and stale callbacks");
     }
 }
