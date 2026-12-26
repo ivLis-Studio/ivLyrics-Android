@@ -58,6 +58,7 @@ public final class LocalLyricsBridgeRegression {
     static final class NowPlayingService {
         static TrackSnapshot latest;
         static TrackSnapshot getLatestSnapshot() { return latest; }
+        static void requestRefresh(Object page) { }
     }
     static final class LocalLyricsStore {
         final SharedPreferences prefs;
@@ -105,8 +106,9 @@ public final class LocalLyricsBridgeRegression {
         }
         final List<Callback> requests = new ArrayList<>();
         final Set<String> localLyrics = new HashSet<>();
-        int invalidations;
+        int invalidations, forgotten;
         void invalidateProviderSelection() { invalidations++; }
+        void forgetMissingLyrics() { forgotten++; }
         void loadLyrics(TrackSnapshot track, Callback callback) { requests.add(callback); }
         boolean hasLocalLyrics(TrackSnapshot track) { return localLyrics.contains(track.stableKey()); }
     }
@@ -150,6 +152,11 @@ public final class LocalLyricsBridgeRegression {
         // INSERT_PAGE_ERROR
         // INSERT_PAGE_MANUAL
         // INSERT_PAGE_ACCEPT
+        // INSERT_PAGE_RELOAD
+        String currentArtworkKey;
+        boolean currentArtworkFromSpotify;
+        void showCurrentTrackReloadLoading(TrackSnapshot track) { }
+        void resetWordSyncState() { }
         boolean isCurrentManualLrclibTrack(String key) { return key.equals(currentLyricsKey); }
         void appendLog(String message) { }
         void updateVinylLoadingIndicator(boolean force) { }
@@ -405,6 +412,10 @@ public final class LocalLyricsBridgeRegression {
         last(page.lyricsRepository).onLyricsLoaded("song", nothing);
         play(named);
         check(page.lyricsRepository.requests.size() == 2, "a page without lyrics looks again, as before");
+        last(page.lyricsRepository).onLyricsLoaded("song", nothing);
+        page.reloadCurrentLyricsFromSettings();
+        check(page.lyricsRepository.requests.size() == 3 && page.lyricsRepository.forgotten == 1,
+                "a reload by hand asks the sources and not what is remembered of them");
 
         page = waitingPage();
         last(engine.repository).onLyricsMetadataResolved("song", "X", "id");

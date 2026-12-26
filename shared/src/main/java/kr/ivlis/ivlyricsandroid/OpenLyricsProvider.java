@@ -152,7 +152,10 @@ final class OpenLyricsProvider {
                 try { selected = winner.get(100, TimeUnit.MILLISECONDS); break; }
                 catch (TimeoutException pending) { }
             }
-        } finally { request.cancel(); }
+        } finally {
+            if (request.isIncomplete() || remaining.get() > 0) RequestCancellation.sourceFailed(parent);
+            request.cancel();
+        }
         if (selected == null) { logger.write("open lyrics: no lyrics found"); return null; }
         LyricsResult best = selected.variants.best();
         logger.write("open lyrics loaded: source=" + selected.source
@@ -186,7 +189,10 @@ final class OpenLyricsProvider {
             HttpResult response = get(("server-a".equals(source) ? AGGREGATE_ONE_URL : AGGREGATE_TWO_URL) + "?isrc=" + encode(normalized));
             if (response.status < 200 || response.status >= 300) return null;
             Object parsed = parseJson(response.body);
-            if (!(parsed instanceof JSONObject)) return null;
+            if (!(parsed instanceof JSONObject)) {
+                RequestCancellation.sourceFailed();
+                return null;
+            }
             JSONObject body = (JSONObject) parsed;
             JSONObject metadata = body.optJSONObject("server-a".equals(source) ? "metadata" : "track");
             String returned = metadata == null ? "" : TrackSnapshot.normalizeIsrc(metadata.optString("isrc", ""));
@@ -290,7 +296,10 @@ final class OpenLyricsProvider {
         HttpResult search = get(searchUrl);
         if (search.status < 200 || search.status >= 300) return null;
         Object parsedSearch = parseJson(search.body);
-        if (!(parsedSearch instanceof JSONArray)) return null;
+        if (!(parsedSearch instanceof JSONArray)) {
+            RequestCancellation.sourceFailed();
+            return null;
+        }
 
         JSONArray results = (JSONArray) parsedSearch;
         List<MatchCandidate> candidates = new ArrayList<>();
@@ -332,9 +341,12 @@ final class OpenLyricsProvider {
                 + "&entity=song&limit=25";
         HttpResult search = get(searchUrl);
         Object parsedSearch = parseJson(search.body);
-        if (search.status < 200 || search.status >= 300 || !(parsedSearch instanceof JSONObject)) return null;
-        JSONArray results = ((JSONObject) parsedSearch).optJSONArray("results");
-        if (results == null) return null;
+        if (search.status < 200 || search.status >= 300) return null;
+        JSONArray results = parsedSearch instanceof JSONObject ? ((JSONObject) parsedSearch).optJSONArray("results") : null;
+        if (results == null) {
+            RequestCancellation.sourceFailed();
+            return null;
+        }
 
         List<MatchCandidate> candidates = new ArrayList<>();
         for (int index = 0; index < results.length(); index++) {
@@ -1406,6 +1418,7 @@ final class OpenLyricsProvider {
         URL url = URI.create(endpoint).toURL();
         RequestCancellation.check();
         HttpURLConnection connection = (HttpURLConnection) url.openConnection();
+        boolean answered = false;
         try (RequestCancellation.AutoCloseableConnection registration = RequestCancellation.register(connection)) {
             connection.setRequestMethod("GET");
             connection.setConnectTimeout(REQUEST_TIMEOUT_MS);
@@ -1417,8 +1430,11 @@ final class OpenLyricsProvider {
                 InputStream stream = status >= 200 && status < 400
                         ? connection.getInputStream()
                         : connection.getErrorStream();
-                return new HttpResult(status, stream == null ? "" : readUtf8(stream));
+                HttpResult result = new HttpResult(status, stream == null ? "" : readUtf8(stream));
+                answered = (status >= 200 && status < 300) || status == 400 || status == 404 || status == 410 || status == 422;
+                return result;
             } finally {
+                if (!answered) RequestCancellation.sourceFailed();
                 RequestCancellation.check();
             }
         }

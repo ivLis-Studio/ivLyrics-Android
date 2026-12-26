@@ -23,6 +23,9 @@ public final class OpenDbRegression {
     static final Map<String, CountDownLatch> held = new ConcurrentHashMap<>();
     static final Map<String, String> files = new ConcurrentHashMap<>();
     static volatile int manifestStatus = 200;
+    /** The server that does not answer as it should. Status 0 breaks the connection, and 200 comes with an unreadable text. */
+    static volatile String failingHost = "";
+    static volatile int failingStatus;
     static int checks;
 
     static TrackSnapshot song(String title, String isrc) {
@@ -43,14 +46,19 @@ public final class OpenDbRegression {
         public void connect() { }
         public boolean usingProxy() { return false; }
         public void disconnect() { disconnected = true; }
-        public int getResponseCode() {
+        public int getResponseCode() throws IOException {
+            if (getURL().getHost().equals(failingHost)) {
+                if (failingStatus == 0) throw new SocketException("Connection reset");
+                return failingStatus;
+            }
             String path = getURL().getPath();
             return path.equals(MANIFEST) ? manifestStatus : files.containsKey(path) ? 200 : 404;
         }
         public InputStream getErrorStream() { return new ByteArrayInputStream(new byte[0]); }
         public InputStream getInputStream() {
             String path = getURL().getPath();
-            return new ByteArrayInputStream(files.get(path).getBytes(StandardCharsets.UTF_8)) {
+            String text = getURL().getHost().equals(failingHost) ? "<html>" : files.getOrDefault(path, "<html>");
+            return new ByteArrayInputStream(text.getBytes(StandardCharsets.UTF_8)) {
                 /** Android's HTTP streams stop on disconnect and on a thread interrupt. */
                 @Override public int read(byte[] target, int offset, int length) {
                     CountDownLatch gate = held.get(path);
@@ -286,7 +294,145 @@ public final class OpenDbRegression {
         readsOnlyNewFiles();
         outage();
         closed();
-        System.out.println("PASS " + checks + " checks: skipped songs, shared and partial refreshes, outage pause and closed pages");
+        try { songWithoutLyrics(); }
+        catch (AssertionError failed) { failed.printStackTrace(); System.exit(1); } // A pool may still be working.
+        System.out.println("PASS " + checks + " checks: skipped songs, shared and partial refreshes, outage pause, closed pages and songs without lyrics");
         System.exit(0);
+    }
+
+    /** A repository as the card and the page inside Spotify have them. No song is in the sync index. */
+    static LyricsRepository embedded(SharedPreferences index, Map<String, Object> settings) throws Exception {
+        LyricsRepository repo = repository(index);
+        publish("{\"items\":{}}", List.of(), change("", ""));
+        // Mirrors that failed in the last run rest for a minute.
+        Field mirrors = LyricsPlusLyricsProvider.class.getDeclaredField("MIRROR_UNAVAILABLE_UNTIL");
+        mirrors.setAccessible(true);
+        ((Map<?, ?>) mirrors.get(null)).clear();
+        put(field(repo, "lyricsProviderSettings"), "preferences", java.lang.reflect.Proxy.newProxyInstance(
+                SharedPreferences.class.getClassLoader(), new Class<?>[]{SharedPreferences.class},
+                (proxy, method, args) -> settings.getOrDefault((String) args[0], args[1])));
+        return repo;
+    }
+    static Object field(Object target, String name) throws Exception {
+        Field field = target.getClass().getDeclaredField(name); field.setAccessible(true); return field.get(target);
+    }
+    /** Whether the last lookup ended with lyrics. */
+    static boolean found;
+    /** Looks a song up to the end and tells which servers were asked for it. */
+    static Set<String> lookUp(LyricsRepository repo, TrackSnapshot song) throws Exception {
+        android.os.Handler.drain();
+        requests.clear();
+        LyricsResult[] answer = {null};
+        repo.loadLyrics(song, (LyricsRepository.Callback) java.lang.reflect.Proxy.newProxyInstance(
+                LyricsRepository.Callback.class.getClassLoader(), new Class<?>[]{LyricsRepository.Callback.class}, (proxy, method, args) -> {
+                    if (method.getName().equals("onLyricsError")) throw new AssertionError(args[1]);
+                    if (method.getName().equals("onLyricsLoaded")) answer[0] = (LyricsResult) args[1];
+                    return null;
+                }));
+        waitFor(() -> { android.os.Handler.drain(); return answer[0] != null; }, "the lookup of " + song.title + " ends");
+        found = !answer[0].lines.isEmpty();
+        check(!answer[0].loading, "the lookup is over");
+        Set<String> hosts = new TreeSet<>();
+        for (Connection request : requests) hosts.add(request.getURL().getHost());
+        return hosts;
+    }
+
+    /** The card and the page look up a song in turns whenever the page opens and closes. */
+    static void songWithoutLyrics() throws Exception {
+        IvLyricsBridge.embedded = true;
+        Map<String, Object> settings = new HashMap<>(Map.of("enabled_unison", true));
+        SharedPreferences index = prefs();
+        LyricsRepository card = embedded(index, settings), page = embedded(index, settings);
+        String uri = "spotify:track:35xfPPSPHG42a8MSoHBymZ";
+        TrackSnapshot song = new TrackSnapshot("Song", "Artist", "Album", "test", uri, "USAAA2600001", 180000, 0, 1, 1f, false, null, "");
+        TrackSnapshot renamed = new TrackSnapshot("Other", "Artist", "Album", "test", uri, "USAAA2600001", 180000, 0, 1, 1f, false, null, "");
+        Set<String> sources = lookUp(card, song);
+        check(sources.size() >= 7 && !found, "the card asks every source and finds nothing: " + sources);
+        check(lookUp(page, song).isEmpty() && lookUp(card, song).isEmpty() && !found, "page and card rely on that answer");
+        check(lookUp(page, song.withIsrc("")).isEmpty(), "also before Spotify names the ISRC again");
+        check(!lookUp(page, song.withIsrc("USAAA2600002")).isEmpty(), "another recording is looked up");
+        check(!lookUp(page, song).isEmpty() && !lookUp(page, renamed).isEmpty(), "so is a song under another title");
+        lookUp(page, song);
+        settings.put("enabled_unison", false);
+        check(!lookUp(card, song).isEmpty(), "other settings are a reason to look again");
+        settings.put("enabled_unison", true);
+        lookUp(card, song);
+        page.forgetMissingLyrics();
+        check(!lookUp(page, song).isEmpty(), "and so is a reload by hand");
+        call(card, "putMemoryCachedLyrics", "another song", new LyricsResult(List.of(new LyricsLine(0, 1000, "Hello", List.of())), "LRCLIB", "", false));
+        check(!lookUp(page, song).isEmpty(), "and lyrics that were found since");
+
+        // Lyrics chosen by hand while the card was still looking, whose answer came last.
+        lookUp(card, song);
+        java.io.File folder = java.nio.file.Files.createTempDirectory("lyrics").toFile();
+        LyricsDiskCache disk = disk(folder);
+        disk.put(song.stableKey(), new LyricsResult(List.of(new LyricsLine(0, 1000, "Hello", List.of())), "LRCLIB", "", false).withSelection("lrclib", "manual"));
+        put(page, "diskCache", disk);
+        lookUp(page, song);
+        check(found, "stored lyrics count more than an answer without any");
+        put(page, "diskCache", null);
+        call(page, "clearMemoryLyricsCache");
+        for (java.io.File file : folder.listFiles()) deleteAll(file);
+        folder.delete();
+
+        lookUp(card, song);
+        Object note = field(card, "missingLyrics");
+        put(note, "savedAtMs", System.currentTimeMillis() + 3_600_000L);
+        check(!lookUp(page, song).isEmpty(), "an answer from before the clock was set back does not count");
+        card.shutdown();
+        page.shutdown();
+
+        for (String source : sources) {
+            // 200 comes with a page instead of an answer, as from a proxy.
+            for (int status : new int[]{500, 403, 302, 0, 200}) {
+                index = prefs();
+                card = embedded(index, settings);
+                page = embedded(index, settings);
+                card.forgetMissingLyrics();
+                failingStatus = status;
+                failingHost = source;
+                lookUp(card, song);
+                failingHost = "";
+                check(!lookUp(page, song).isEmpty(), "a song is looked up again after " + source + " failed with " + status);
+                if (unavailableMinutes(index) > 0) check(!lookUp(card, song).isEmpty(), "and while the sync index pauses after its failure");
+                card.shutdown();
+                page.shutdown();
+            }
+        }
+        index = prefs();
+        card = embedded(index, settings);
+        card.forgetMissingLyrics();
+        publish(LISTED, List.of(), change("", ""));
+        lookUp(card, song);
+        check(count("/lyrics/sync-data?") > 0 && !lookUp(card, song).isEmpty(), "and after its community sync could not be read");
+        card.shutdown();
+
+        IvLyricsBridge.embedded = false;
+        card = embedded(prefs(), settings);
+        lookUp(card, song);
+        check(!lookUp(card, song).isEmpty(), "outside Spotify every lookup asks, as before");
+        card.shutdown();
+    }
+    static LyricsDiskCache disk(java.io.File folder) throws Exception {
+        Field unsafe = Class.forName("sun.misc.Unsafe").getDeclaredField("theUnsafe");
+        unsafe.setAccessible(true);
+        // Its constructor asks an Android context for the folder.
+        LyricsDiskCache cache = (LyricsDiskCache) ((sun.misc.Unsafe) unsafe.get(null)).allocateInstance(LyricsDiskCache.class);
+        put(cache, "directory", folder);
+        put(cache, "cacheRoot", folder);
+        return cache;
+    }
+    static void deleteAll(java.io.File file) {
+        java.io.File[] children = file.listFiles();
+        if (children != null) for (java.io.File child : children) deleteAll(child);
+        file.delete();
+    }
+    static Object call(Object target, String name, Object... args) throws Exception {
+        for (Method method : target.getClass().getDeclaredMethods()) {
+            if (!method.getName().equals(name) || method.getParameterCount() != args.length) continue;
+            method.setAccessible(true);
+            return method.invoke(target, args);
+        }
+        throw new NoSuchMethodException(name);
     }
 }

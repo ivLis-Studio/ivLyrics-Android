@@ -76,6 +76,7 @@ final class LyricsRepository {
     private static final long SPOTIFY_TOKEN_REFRESH_GRACE_MS = 30_000L;
     private static final long SYNC_DATA_SERVER_CACHE_BYPASS_MS = 30L * 1_000L;
     private static final long LYRICS_CACHE_MAX_AGE_MS = DiskCachePolicy.MAX_AGE_MS;
+    private static final long MISSING_LYRICS_MAX_AGE_MS = 5L * 60L * 1_000L;
     private static final long OPENDB_FRESH_MS = 6L * 60L * 60L * 1_000L;
     private static final long OPENDB_UNAVAILABLE_RETRY_MS = 5L * 60L * 1_000L;
     private static final int SPOTIFY_ARTWORK_CACHE_MAX_ENTRIES = 8;
@@ -122,6 +123,11 @@ final class LyricsRepository {
         }
     };
     private final EmbeddedTrackLookup embeddedTrackLookup = new EmbeddedTrackLookup();
+    /**
+     * The last song without lyrics, after an answer from every source. Inside Spotify the card and the page
+     * look up the same song in turns, each with a repository of its own.
+     */
+    private static volatile MemoryLyricsCacheEntry missingLyrics;
     private final LocalLyricsStore localLyrics;
     private final Map<String, Bitmap> spotifyArtworkCache = new LinkedHashMap<String, Bitmap>(
             SPOTIFY_ARTWORK_CACHE_MAX_ENTRIES + 1,
@@ -309,6 +315,7 @@ final class LyricsRepository {
         if (key == null || key.trim().isEmpty() || result == null || result.lines.isEmpty()) {
             return;
         }
+        missingLyrics = null;
         cache.put(key, new MemoryLyricsCacheEntry(
                 result,
                 System.currentTimeMillis()
@@ -348,7 +355,19 @@ final class LyricsRepository {
     }
 
     private synchronized void clearMemoryLyricsCache() {
+        missingLyrics = null;
         cache.clear();
+    }
+
+    /** The next lookup asks every source again. */
+    void forgetMissingLyrics() {
+        missingLyrics = null;
+    }
+
+    /** What a lookup depends on, apart from the ISRC, which Spotify may name later. */
+    private static String missingLyricsKey(TrackSnapshot track, LyricsProviderSettings.Snapshot settings) {
+        return String.join("\n", track.stableKey(), track.title, track.artist, track.album,
+                String.valueOf(track.durationMs), settings.cacheKey());
     }
 
     static boolean isCachedResultReusable(
@@ -472,6 +491,16 @@ final class LyricsRepository {
                         postLyricsIfCurrent(requestGeneration, callback, key, finalCached);
                     }
                 }
+                MemoryLyricsCacheEntry missing = missingLyrics;
+                long age = missing == null ? -1L : System.currentTimeMillis() - missing.savedAtMs;
+                if (embeddedSpotify && reusableCached == null && age >= 0L && age < MISSING_LYRICS_MAX_AGE_MS
+                        && missing.result.selectionPolicyKey.equals(missingLyricsKey(track, providerSettings))
+                        && (track.isrc.isEmpty() || track.isrc.equals(missing.result.isrc))) {
+                    log.write("no lyrics: every source answered a moment ago");
+                    postLyricsIfCurrent(requestGeneration, callback, key, LyricsResult.empty(ui("repo.lyrics_not_found"))
+                            .withMetadata(missing.result.isrc, missing.result.spotifyTrackId));
+                    return;
+                }
                 // Every surface and cache reads this copy. Its lines fold radicals and keep
                 // the provider's text for community sync.
                 LyricsResult result = LyricRadicals.fold(loadLyricsBlocking(
@@ -494,6 +523,10 @@ final class LyricsRepository {
                     }
                 } else {
                     log.write("unison cache: skipped to match provider policy");
+                }
+                if (result.lines.isEmpty() && !result.isrc.isEmpty()) {
+                    missingLyrics = new MemoryLyricsCacheEntry(
+                            result.withSelection("", missingLyricsKey(track, providerSettings)), System.currentTimeMillis());
                 }
                 LyricsResult cachedPresentation = withoutCachedContributorIdentities(reusableCached);
                 if (shouldPublishRevalidatedLyrics(cachedPresentation, result)) {
@@ -1001,7 +1034,12 @@ final class LyricsRepository {
         } finally {
             lookups.cancel();
         }
-        return LyricsResult.empty(ui("repo.lyrics_not_found"));
+        LyricsResult nothing = LyricsResult.empty(ui("repo.lyrics_not_found"));
+        RequestCancellation request = RequestCancellation.current();
+        // The recording is named only where every source answered, so that the next lookup can rely on it.
+        return embeddedSpotify && request != null && !request.isIncomplete()
+                ? nothing.withMetadata(isrc, spotifyTrackId)
+                : nothing;
     }
 
     private ProviderCandidate loadProviderOnce(
@@ -1039,6 +1077,7 @@ final class LyricsRepository {
         } catch (Exception error) {
             String message = error.getMessage() == null ? error.getClass().getSimpleName() : error.getMessage();
             log.write(config.provider.id + " error: " + message);
+            RequestCancellation.sourceFailed();
         }
         if (candidate == null && result != null && !result.lines.isEmpty()) {
             candidate = candidateFromResult(result);
@@ -1148,6 +1187,7 @@ final class LyricsRepository {
             }
             return result == null || result.lines.isEmpty() ? null : candidateFromResult(result);
         } catch (Exception error) {
+            RequestCancellation.sourceFailed();
             String message = error.getMessage() == null ? error.getClass().getSimpleName() : error.getMessage();
             try {
                 log.write(providerId + " error: " + message);
@@ -1251,7 +1291,10 @@ final class LyricsRepository {
         if (normalized.isEmpty()) return Collections.emptySet();
         try {
             JSONObject providerMap = loadOpenDbProviderMap(log);
-            if (providerMap == null) return Collections.emptySet();
+            if (providerMap == null) {
+                RequestCancellation.sourceFailed();
+                return Collections.emptySet();
+            }
             Set<String> result = new LinkedHashSet<>();
             Iterator<String> providers = providerMap.keys();
             while (providers.hasNext()) {
@@ -1260,6 +1303,7 @@ final class LyricsRepository {
             }
             return result;
         } catch (Exception error) {
+            RequestCancellation.sourceFailed();
             log.write("sync-data opendb error: " + error.getMessage());
             return Collections.emptySet();
         }
@@ -1394,6 +1438,7 @@ final class LyricsRepository {
                 if (candidate != null) return candidate;
             } catch (Exception error) {
                 RequestCancellation.check();
+                RequestCancellation.sourceFailed();
                 log.write("lrclib playback stage failed: " + error.getClass().getSimpleName());
             }
         }
@@ -2244,6 +2289,7 @@ final class LyricsRepository {
                 if (candidate != null) candidates.add(candidate);
             }
         } catch (org.json.JSONException error) {
+            RequestCancellation.sourceFailed();
             log.write("lrclib search: invalid JSON payload");
         }
         return candidates;
@@ -2442,6 +2488,7 @@ final class LyricsRepository {
             }
             return result;
         } catch (Exception error) {
+            RequestCancellation.sourceFailed();
             log.write("sync-data error: " + error.getMessage());
             return null;
         }

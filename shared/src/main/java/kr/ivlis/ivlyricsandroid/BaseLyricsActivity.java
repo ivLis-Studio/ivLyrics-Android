@@ -13754,6 +13754,7 @@ public class BaseLyricsActivity extends Activity implements
             return;
         }
         showCurrentTrackReloadLoading(snapshot);
+        lyricsRepository.forgetMissingLyrics();
         currentLyricsKey = "";
         resetWordSyncState();
         currentArtworkKey = "";

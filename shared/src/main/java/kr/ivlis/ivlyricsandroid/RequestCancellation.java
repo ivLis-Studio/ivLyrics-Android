@@ -17,9 +17,14 @@ final class RequestCancellation {
     });
     private final Set<HttpURLConnection> connections = new HashSet<>();
     private volatile boolean cancelled;
+    private volatile boolean incomplete;
 
     static RequestCancellation current() { return CURRENT.get(); }
     boolean isCancelled() { return cancelled; }
+    /** Whether a source failed to answer. Finding nothing then does not mean that there is nothing. */
+    boolean isIncomplete() { return incomplete; }
+    static void sourceFailed() { sourceFailed(CURRENT.get()); }
+    static void sourceFailed(RequestCancellation request) { if (request != null) request.incomplete = true; }
     void throwIfCancelled() { if (cancelled) throw new CancellationException(); }
     static void check() { RequestCancellation request = CURRENT.get(); if (request != null) request.throwIfCancelled(); }
 

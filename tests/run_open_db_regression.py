@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run the production community sync index refresh and lookup with synthetic HTTP and storage."""
+"""Run the production lookup of a song, with the refresh of its community sync index, on synthetic HTTP and storage."""
 import subprocess
 from regression_runtime import ROOT, SHARED, REPORTS, android_jar, classpath, compiled_classes, java_tool, json_jar
 
@@ -10,13 +10,17 @@ stubs = {
 public final class Log { public static int d(String tag,String text){return 0;} public static int i(String tag,String text){return 0;} }
 """,
     "Handler.java": """package android.os;
-public final class Handler { public Handler(Looper looper){} public boolean post(Runnable task){return true;} }
+public final class Handler {
+ private static final java.util.Queue<Runnable> queue = new java.util.concurrent.ConcurrentLinkedQueue<>();
+ public Handler(Looper looper){} public boolean post(Runnable task){return queue.add(task);}
+ public static void drain(){Runnable task;while((task=queue.poll())!=null)task.run();}
+}
 """,
     "ArraySet.java": """package android.util;
 public final class ArraySet<E> extends java.util.HashSet<E> { public ArraySet(int capacity){super(capacity);} }
 """,
     "IvLyricsBridge.java": """package kr.ivlis.ivlyricsandroid;
-public final class IvLyricsBridge { public static boolean isEmbedded(android.content.Context context){return false;} }
+public final class IvLyricsBridge { static volatile boolean embedded; public static boolean isEmbedded(android.content.Context context){return embedded;} }
 """,
 }
 files = []
@@ -30,6 +34,7 @@ files += [SHARED / name for name in (
     "LyricsRepository.java", "RequestCancellation.java", "LatestLyricsRequest.java", "LyricsResult.java", "LyricsLine.java",
     "TrackSnapshot.java", "LyricsProviderSettings.java", "LocalLyricsStore.java", "LocalLyricsI18n.java",
     "LyricsSearchI18n.java", "LrcRedWordSync.java", "ProviderLookupWindow.java",
+    "OpenLyricsProvider.java", "LrcRedLyricsProvider.java", "EmbeddedTrackLookup.java",
 )]
 files += [ROOT / "tests/android/os/Looper.java", fixture]
 cp = classpath(work, json_jar(), compiled_classes("shared"), android_jar())

@@ -118,6 +118,7 @@ final class LrcRedLyricsProvider {
                     HttpResult response = get(API_BASE + "/search.json?q=" + urlEncode(query));
                     JSONObject body = response.ok() ? parseObject(response.body) : null;
                     hits = body == null ? null : body.optJSONArray("hits");
+                    if (response.ok() && hits == null) RequestCancellation.sourceFailed();
                 } catch (CancellationException | SocketTimeoutException | HttpStatusException stop) {
                     throw stop;
                 } catch (Exception ignored) {
@@ -459,6 +460,7 @@ final class LrcRedLyricsProvider {
         RequestCancellation.check();
         checkCooldown();
         HttpURLConnection connection = (HttpURLConnection) URI.create(endpoint).toURL().openConnection();
+        boolean answered = false;
         try (RequestCancellation.AutoCloseableConnection registration = RequestCancellation.register(connection)) {
             connection.setConnectTimeout(REQUEST_TIMEOUT_MS);
             connection.setReadTimeout(REQUEST_TIMEOUT_MS);
@@ -472,8 +474,11 @@ final class LrcRedLyricsProvider {
                 int status = connection.getResponseCode();
                 checkOverload(connection, status);
                 InputStream stream = status >= 200 && status < 300 ? connection.getInputStream() : connection.getErrorStream();
-                return new HttpResult(status, stream == null ? "" : readBody(stream));
+                HttpResult result = new HttpResult(status, stream == null ? "" : readBody(stream));
+                answered = (status >= 200 && status < 300) || status == 400 || status == 404 || status == 410 || status == 422;
+                return result;
             } finally {
+                if (!answered) RequestCancellation.sourceFailed();
                 RequestCancellation.check();
             }
         }

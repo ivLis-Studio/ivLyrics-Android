@@ -50,6 +50,7 @@ methods = {
     "PAGE_ERROR": delivery("public void onLyricsError(String trackKey, String message)", "LyricsResult.empty(message)"),
     "PAGE_MANUAL": delivery("public void onManualLrclibLyricsLoaded(String trackKey, LyricsResult result)", "result"),
     "PAGE_ACCEPT": declaration("boolean acceptEmbeddedLyrics(String trackKey, LyricsResult result)", text=page),
+    "PAGE_RELOAD": declaration("private void reloadCurrentLyricsFromSettings()", text=page),
 }
 fixture = (ROOT / "tests/LocalLyricsBridgeRegression.java.in").read_text()
 for name, body in methods.items():
