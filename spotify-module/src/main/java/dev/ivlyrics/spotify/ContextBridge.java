@@ -71,7 +71,7 @@ public final class ContextBridge {
 
     public static Intent lyricsIntent(Context context) {
         Intent intent = new Intent().setClassName(context.getPackageName(), HOST_LYRICS_ACTIVITY);
-        intent.addFlags(Intent.FLAG_ACTIVITY_NO_ANIMATION);
+        intent.addFlags(Intent.FLAG_ACTIVITY_NO_ANIMATION | Intent.FLAG_ACTIVITY_SINGLE_TOP);
         intent.putExtra(IvLyricsBridge.EXTRA_EMBEDDED_MODE, true);
         intent.putExtra(BaseLyricsActivity.EXTRA_OPEN_LYRICS_PAGE, true);
         return intent;

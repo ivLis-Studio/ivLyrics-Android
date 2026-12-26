@@ -50,6 +50,8 @@ public final class IvLyricsBridge {
     private static SharedPreferences localLyricsPreferences;
     private static Runnable stopObservingLocalLyrics;
     private static WeakReference<BaseLyricsActivity> foregroundPage = new WeakReference<>(null);
+    /** Until then the page that was asked for last may still be on its way to the front. */
+    private static long lyricsPageOpeningUntilMs;
     private static final List<WeakReference<NativeSurface>> CARDS = new ArrayList<>();
     /** Host windows open and at rest above the player, keyed by owner; main thread only. */
     private static final Map<Object, View> PLAYER_COVERS = new IdentityHashMap<>();
@@ -151,7 +153,9 @@ public final class IvLyricsBridge {
     }
 
     public static void openLyrics(Context context) {
-        if (context == null) return;
+        // The card takes touches until the page stands in front of it. A second tap must not open another.
+        if (context == null || foregroundPage.get() != null
+                || SystemClock.uptimeMillis() < lyricsPageOpeningUntilMs) return;
         initialize(context);
         Intent intent = lyricsIntent(context);
         intent.putExtra(EXTRA_EMBEDDED_MODE, true);
@@ -164,6 +168,7 @@ public final class IvLyricsBridge {
         }
         if (!(launchContext instanceof Activity)) intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
         launchContext.startActivity(intent);
+        lyricsPageOpeningUntilMs = SystemClock.uptimeMillis() + 1000L;
     }
 
     public static void onMediaSession(MediaSession session) {
@@ -273,6 +278,7 @@ public final class IvLyricsBridge {
     static void setLyricsPageForeground(BaseLyricsActivity activity, boolean visible) {
         if (visible) {
             foregroundPage = new WeakReference<>(activity);
+            lyricsPageOpeningUntilMs = 0L;
         } else if (foregroundPage.get() == activity) {
             foregroundPage.clear();
             if (engine != null && !engine.requestInFlight

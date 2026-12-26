@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run production local-override bridge invalidation and engine routing with controlled collaborators."""
+"""Run production local-override bridge invalidation, page opening and engine routing with controlled collaborators."""
 import subprocess
 from regression_runtime import ROOT, SHARED, REPORTS, java_tool
 
@@ -17,6 +17,8 @@ def declaration(signature, start=0):
 engine = source.index("private static final class Engine")
 methods = {
     "OBSERVER": declaration("private static void observeLocalLyrics(Context context)"),
+    "OPEN": declaration("public static void openLyrics(Context context)"),
+    "FOREGROUND": declaration("static void setLyricsPageForeground(BaseLyricsActivity activity, boolean visible)"),
     "CHANGE": declaration("private static void onLocalLyricsChanged(String changedKey)"),
     "PUBLISH": declaration("static void publishLyrics(TrackSnapshot track, LyricsResult result, String sourceLanguage)"),
     "CACHED": declaration("static LyricsResult cachedLyrics(TrackSnapshot track)"),

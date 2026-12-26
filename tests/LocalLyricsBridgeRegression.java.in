@@ -2,8 +2,9 @@ import java.lang.ref.WeakReference;
 import java.util.*;
 import java.util.function.Consumer;
 
-/** Production bridge/engine methods; controlled storage notifications, playback, UI and provider callbacks. */
+/** Production bridge/engine methods; controlled storage notifications, playback, UI, starts of the page and provider callbacks. */
 public final class LocalLyricsBridgeRegression {
+    static final String EXTRA_EMBEDDED_MODE = "embedded";
     static final Handler MAIN = new Handler();
     static SharedPreferences localLyricsPreferences;
     static Runnable stopObservingLocalLyrics;
@@ -12,6 +13,7 @@ public final class LocalLyricsBridgeRegression {
     static LyricsResult sharedResult;
     static String sharedSourceLanguage = "auto";
     static WeakReference<BaseLyricsActivity> foregroundPage = new WeakReference<>(null);
+    static long lyricsPageOpeningUntilMs;
     static final List<WeakReference<NativeSurface>> CARDS = new ArrayList<>();
     static int checks;
     static void check(boolean value, String message) { checks++; if (!value) throw new AssertionError(message); }
@@ -32,11 +34,27 @@ public final class LocalLyricsBridgeRegression {
         final List<Consumer<String>> listeners = new ArrayList<>();
         void changed(String key) { for (Consumer<String> listener : List.copyOf(listeners)) listener.accept(key); }
     }
-    static final class Context {
+    static class Context {
         static final int MODE_PRIVATE = 0;
         final SharedPreferences prefs = new SharedPreferences();
         SharedPreferences getSharedPreferences(String name, int mode) { return prefs; }
+        int pagesStarted;
+        boolean refusesStarts;
+        void startActivity(Intent intent) {
+            if (refusesStarts) throw new IllegalStateException("refused");
+            pagesStarted++;
+        }
     }
+    static class ContextWrapper extends Context { Context getBaseContext() { return null; } }
+    static final class Activity extends ContextWrapper { }
+    static final class Intent {
+        static final int FLAG_ACTIVITY_NEW_TASK = 1;
+        void putExtra(String name, boolean value) { }
+        void addFlags(int flags) { }
+    }
+    static void initialize(Context context) { }
+    static Intent lyricsIntent(Context context) { return new Intent(); }
+    static final class NowPlayingService { static TrackSnapshot getLatestSnapshot() { return SONG; } }
     static final class LocalLyricsStore {
         final SharedPreferences prefs;
         LocalLyricsStore(Context context) { prefs = context.prefs; }
@@ -62,7 +80,11 @@ public final class LocalLyricsBridgeRegression {
         static LyricsResult loading(String reason) { return empty(reason); }
     }
     static final class Bitmap { }
-    static final class SystemClock { static long elapsedRealtime() { return 0; } }
+    static final class SystemClock {
+        static long now = 5_000;
+        static long elapsedRealtime() { return 0; }
+        static long uptimeMillis() { return now; }
+    }
     static final class Timeline { long update(Object... ignored) { return 0; } void reset() { } }
     interface PlaybackListener { void onNowPlayingChanged(TrackSnapshot track); }
     static final class LyricsRepository {
@@ -86,6 +108,7 @@ public final class LocalLyricsBridgeRegression {
         static LyricsResult retime(LyricsResult shown, LyricsResult timed) { return timed; }
     }
     static final class BaseLyricsActivity {
+        static final String EXTRA_OPEN_LYRICS_PAGE = "open";
         final String trackKey;
         final Set<String> pending = new HashSet<>();
         int refreshes;
@@ -105,6 +128,8 @@ public final class LocalLyricsBridgeRegression {
         void wakeTicks() { }
     }
     // INSERT_OBSERVER
+    // INSERT_OPEN
+    // INSERT_FOREGROUND
     // INSERT_CHANGE
     // INSERT_PUBLISH
     // INSERT_CACHED
@@ -145,7 +170,42 @@ public final class LocalLyricsBridgeRegression {
         return engine;
     }
 
+    /** The card beneath takes touches until the page it opened stands in front of it. */
+    static void opensOnePage() {
+        reset();
+        Activity player = new Activity();
+        openLyrics(player);
+        SystemClock.now += 250;
+        openLyrics(player);
+        check(player.pagesStarted == 1, "a second tap while the page comes up opens no other");
+        BaseLyricsActivity page = new BaseLyricsActivity("song");
+        setLyricsPageForeground(page, true);
+        openLyrics(player);
+        SystemClock.now += 60_000;
+        openLyrics(player);
+        check(player.pagesStarted == 1, "nor does a tap that arrives once it is in front");
+        setLyricsPageForeground(page, false);
+        openLyrics(player);
+        check(player.pagesStarted == 2, "one tap after closing it opens the page");
+        setLyricsPageForeground(page, true);
+        setLyricsPageForeground(page, false);
+        openLyrics(player);
+        check(player.pagesStarted == 3, "also at once after a short look");
+        SystemClock.now += 1_000;
+        openLyrics(player);
+        check(player.pagesStarted == 4, "a page that never came does not hold up the next tap");
+        setLyricsPageForeground(page, true);
+        setLyricsPageForeground(page, false);
+        player.refusesStarts = true;
+        try { openLyrics(player); check(false, "the refusal reaches the caller"); }
+        catch (IllegalStateException expected) { }
+        player.refusesStarts = false;
+        openLyrics(player);
+        check(player.pagesStarted == 5, "nor does a start the system refused");
+    }
+
     public static void main(String[] args) {
+        opensOnePage();
         Context context = reset();
         observeLocalLyrics(context); observeLocalLyrics(context);
         check(context.prefs.listeners.size() == 1, "reinitialization keeps one process observer");
@@ -201,6 +261,6 @@ public final class LocalLyricsBridgeRegression {
         check(sharedResult != null, "queued callbacks from old storage are ignored");
         newContext.prefs.changed(null);
         check(sharedResult == null, "storage clear invalidates retained shared lyrics");
-        System.out.println("PASS " + checks + " checks: production local-store bridge notifications, card/inline invalidation and stale callbacks");
+        System.out.println("PASS " + checks + " checks: production page opening, local-store bridge notifications, card/inline invalidation and stale callbacks");
     }
 }
