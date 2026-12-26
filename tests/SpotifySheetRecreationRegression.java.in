@@ -1,0 +1,136 @@
+import java.util.*;
+
+/** Opens, recreates and closes the module's page through its own sheet, on a stub window. */
+public final class SpotifySheetRecreationRegression {
+    static final int HEIGHT = 2400;
+    static int checks;
+    static void check(boolean value, String message) {
+        checks++;
+        if (!value) throw new AssertionError(message);
+    }
+
+    static final class Bundle { }
+    static final class Build { static final class VERSION { static int SDK_INT = 29; } }
+    static final class Color { static final int TRANSPARENT = 0; }
+    static final class Outline { void setRoundRect(int left, int top, int right, int bottom, float radius) { } }
+    static final class ColorDrawable { ColorDrawable(int color) { } }
+    static final class DecelerateInterpolator { DecelerateInterpolator(float factor) { } }
+    static class ViewOutlineProvider { public void getOutline(View view, Outline outline) { } }
+    static final class ViewTreeObserver {
+        interface OnPreDrawListener { boolean onPreDraw(); }
+        final List<OnPreDrawListener> listeners = new ArrayList<>();
+        boolean isAlive() { return true; }
+        void addOnPreDrawListener(OnPreDrawListener listener) { listeners.add(listener); }
+        void removeOnPreDrawListener(OnPreDrawListener listener) { listeners.remove(listener); }
+    }
+    static final class View {
+        final ViewTreeObserver observer = new ViewTreeObserver();
+        final List<Runnable> nextFrame = new ArrayList<>();
+        float translationY;
+        int getWidth() { return 1080; }
+        int getHeight() { return HEIGHT; }
+        float getTranslationY() { return translationY; }
+        void setTranslationY(float value) { translationY = value; }
+        void invalidateOutline() { }
+        ViewOutlineProvider getOutlineProvider() { return null; }
+        void setOutlineProvider(ViewOutlineProvider provider) { }
+        boolean getClipToOutline() { return false; }
+        void setClipToOutline(boolean clip) { }
+        ViewTreeObserver getViewTreeObserver() { return observer; }
+        void postOnAnimation(Runnable action) { nextFrame.add(action); }
+        void removeCallbacks(Runnable action) { nextFrame.remove(action); }
+        void drawFrame() {
+            List<Runnable> due = new ArrayList<>(nextFrame);
+            nextFrame.clear();
+            for (Runnable action : due) action.run();
+            for (ViewTreeObserver.OnPreDrawListener listener : new ArrayList<>(observer.listeners)) listener.onPreDraw();
+        }
+    }
+    static final class Animator { }
+    static class AnimatorListenerAdapter { public void onAnimationEnd(Animator animation) { } }
+    static final class ValueAnimator {
+        interface AnimatorUpdateListener { void onAnimationUpdate(ValueAnimator animation); }
+        static ValueAnimator running;
+        final float from, to;
+        AnimatorListenerAdapter end;
+        ValueAnimator(float from, float to) { this.from = from; this.to = to; }
+        static boolean areAnimatorsEnabled() { return true; }
+        static ValueAnimator ofFloat(float... values) { return new ValueAnimator(values[0], values[1]); }
+        void setDuration(long duration) { }
+        void setInterpolator(DecelerateInterpolator interpolator) { }
+        void addUpdateListener(AnimatorUpdateListener listener) { }
+        void addListener(AnimatorListenerAdapter listener) { end = listener; }
+        Object getAnimatedValue() { return to; }
+        void start() { running = this; }
+        void cancel() { running = null; }
+        static void finish() {
+            ValueAnimator done = running;
+            running = null;
+            done.end.onAnimationEnd(null);
+        }
+    }
+    static final class Window {
+        void setWindowAnimations(int animations) { }
+        void setBackgroundDrawable(ColorDrawable drawable) { }
+        View getDecorView() { return new View(); }
+    }
+    static final class DisplayMetrics { final float density = 3f; final int heightPixels = HEIGHT; }
+    static final class Resources { DisplayMetrics getDisplayMetrics() { return new DisplayMetrics(); } }
+    static class Activity {
+        static final int OVERRIDE_TRANSITION_OPEN = 0, OVERRIDE_TRANSITION_CLOSE = 1;
+        final Window window = new Window();
+        Resources getResources() { return new Resources(); }
+        Window getWindow() { return window; }
+        void setTranslucent(boolean translucent) { }
+        void overrideActivityTransition(int type, int enter, int exit) { }
+        void overridePendingTransition(int enter, int exit) { }
+        android.window.OnBackInvokedDispatcher getOnBackInvokedDispatcher() { return null; }
+        void onBackPressed() { }
+    }
+    /** Covers the player on newer versions than this window has. */
+    static final class PlayerSurfaceCover {
+        PlayerSurfaceCover(Activity activity) { }
+        void settledOpen(View root) { }
+        void uncover() { }
+        void prewarm() { }
+        void endPrewarm() { }
+        void release() { }
+    }
+    /** The shared page builds its views in onCreate and asks for the sheet there. */
+    static class BaseLyricsActivity extends Activity {
+        final View root = new View();
+        LyricsActivityHost sheet;
+        protected void onCreate(Bundle savedInstanceState) { sheet = createLyricsActivityHost(root); }
+        protected LyricsActivityHost createLyricsActivityHost(View root) { return null; }
+    }
+    // INSERT_SHEET
+    static final class SpotifyLyricsActivity extends BaseLyricsActivity {
+        // INSERT_PAGE
+    }
+
+    public static void main(String[] arguments) {
+        SpotifyLyricsActivity opened = new SpotifyLyricsActivity();
+        opened.onCreate(null);
+        check(opened.root.translationY == HEIGHT, "a page that is opened starts below the screen");
+        opened.root.drawFrame();
+        opened.root.drawFrame();
+        check(ValueAnimator.running != null && ValueAnimator.running.from == HEIGHT && ValueAnimator.running.to == 0f,
+                "and slides up");
+        ValueAnimator.finish();
+        check(opened.root.translationY == 0f, "to its place");
+
+        SpotifyLyricsActivity recreated = new SpotifyLyricsActivity();
+        recreated.onCreate(new Bundle());
+        check(recreated.root.translationY == 0f, "a page the system recreates stands in its place at once");
+        recreated.root.drawFrame();
+        recreated.root.drawFrame();
+        check(recreated.root.translationY == 0f && ValueAnimator.running == null, "and does not slide up again");
+
+        boolean[] finished = {false};
+        recreated.sheet.close(() -> finished[0] = true);
+        check(!finished[0] && ValueAnimator.running != null && ValueAnimator.running.to == HEIGHT, "it still slides down when it is closed");
+        ValueAnimator.finish();
+        check(finished[0], "and ends after that");
+        System.out.println("SPOTIFY_SHEET_RECREATION_PASSED checks=" + checks);
+    }
+}

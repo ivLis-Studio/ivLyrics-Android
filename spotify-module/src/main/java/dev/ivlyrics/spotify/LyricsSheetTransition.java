@@ -44,12 +44,16 @@ public final class LyricsSheetTransition implements LyricsActivityHost {
     };
 
     public LyricsSheetTransition(Activity activity, View root) {
+        this(activity, root, true);
+    }
+
+    public LyricsSheetTransition(Activity activity, View root, boolean animate) {
         this.activity = activity;
         density = activity.getResources().getDisplayMetrics().density;
         prepareWindow();
         playerCover = Build.VERSION.SDK_INT >= 30 ? new PlayerSurfaceCover(activity) : null;
         if (Build.VERSION.SDK_INT >= 33) unregisterBack = Api33.registerBack(activity);
-        attachRoot(root, true);
+        attachRoot(root, animate);
     }
 
     @SuppressWarnings("deprecation")

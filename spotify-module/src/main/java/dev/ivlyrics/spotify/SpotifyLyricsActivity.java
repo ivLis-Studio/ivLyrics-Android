@@ -1,6 +1,7 @@
 package dev.ivlyrics.spotify;
 
 import android.content.Context;
+import android.os.Bundle;
 import android.view.MotionEvent;
 import android.view.View;
 
@@ -15,6 +16,12 @@ public final class SpotifyLyricsActivity extends BaseLyricsActivity {
     private static SpotifyLyricsActivity karaokeOwner;
     private SpotifyKaraokeToolbar karaokeToolbar;
     private String karaokeTrack = "";
+    private boolean recreated;
+
+    @Override protected void onCreate(Bundle savedInstanceState) {
+        recreated = savedInstanceState != null;
+        super.onCreate(savedInstanceState);
+    }
 
     @Override protected View createLyricsFooterAccessory() {
         // The control speaks the app's UI language, like the rest of this page, rather than the phone's.
@@ -86,6 +93,7 @@ public final class SpotifyLyricsActivity extends BaseLyricsActivity {
     }
 
     @Override protected LyricsActivityHost createLyricsActivityHost(View root) {
-        return new LyricsSheetTransition(this, root);
+        // A page the system recreates, as after a rotation, is open already.
+        return new LyricsSheetTransition(this, root, !recreated);
     }
 }

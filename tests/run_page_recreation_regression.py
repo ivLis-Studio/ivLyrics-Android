@@ -6,12 +6,13 @@ and open its pages run on a stub Activity whose window outlives the instances, a
 An open lyrics page is open again and a closed one stays closed, whatever intent first launched the app.
 In picture-in-picture, where the system tells the new instance nothing, it shows that window's page.
 Motion lyrics' hold on the orientation ends with the instance that asked for it. The version of 2.0.34
-runs through the same steps and must still show the defects. No device or rendering.
+runs through the same steps and must still show the defects. The page inside Spotify stands in its place
+at once, without sliding up again, and slides down when it is closed. No device or rendering.
 """
 from pathlib import Path
 import subprocess
 
-from regression_runtime import ROOT, SHARED, REPORTS, java_tool
+from regression_runtime import ROOT, SHARED, REPORTS, android_jar, classpath, java_tool
 
 BASELINE = "61e6dc862174b8de9650ea758f55651077aa0505"
 PATH = "shared/src/main/java/kr/ivlis/ivlyricsandroid/BaseLyricsActivity.java"
@@ -71,5 +72,31 @@ subprocess.run([java_tool("javac"), "-encoding", "UTF-8", "-d", str(work), str(t
 result = subprocess.run([java_tool("java"), "-cp", str(work), "PageRecreationRegression"],
                         text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
 (work / "result.txt").write_text(result.stdout)
+print(result.stdout, end="")
+if result.returncode:
+    raise SystemExit(result.returncode)
+
+
+def body(path):
+    """A top-level type as a nested one, so that it finds the stubs beside it."""
+    text = path.read_text()
+    text = text[text.index("public "):]
+    return "static " + text.removeprefix("public ")
+
+
+module = ROOT / "spotify-module/src/main/java/dev/ivlyrics/spotify"
+activity = (module / "SpotifyLyricsActivity.java").read_text()
+page_methods = [declaration(activity, signature) for signature in (
+    "@Override protected void onCreate(Bundle savedInstanceState)",
+    "@Override protected LyricsActivityHost createLyricsActivityHost(View root)") if signature in activity]
+sheet = work / "SpotifySheetRecreationRegression.java"
+sheet.write_text(Path(__file__).with_name("SpotifySheetRecreationRegression.java.in").read_text().replace(
+    "// INSERT_SHEET", body(SHARED / "LyricsActivityHost.java") + body(module / "LyricsSheetTransition.java")).replace(
+    "// INSERT_PAGE", "boolean recreated;\n" + "\n".join(page_methods)))
+cp = classpath(work, android_jar())
+subprocess.run([java_tool("javac"), "-encoding", "UTF-8", "-cp", cp, "-d", str(work), str(sheet)], check=True)
+result = subprocess.run([java_tool("java"), "-cp", cp, "SpotifySheetRecreationRegression"],
+                        text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+(work / "sheet-result.txt").write_text(result.stdout)
 print(result.stdout, end="")
 raise SystemExit(result.returncode)
