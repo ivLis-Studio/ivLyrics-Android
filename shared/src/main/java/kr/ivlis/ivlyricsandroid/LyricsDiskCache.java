@@ -9,7 +9,6 @@ import java.io.File;
 import java.io.FileOutputStream;
 import java.io.RandomAccessFile;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
 import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.List;
@@ -392,8 +391,16 @@ final class LyricsDiskCache {
         }
     }
 
+    /**
+     * Files.readAllBytes fails on an interrupted thread, as after a change of song, and get() would
+     * then delete a file that is fine.
+     */
     private static String readUtf8(File file) throws Exception {
-        return new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8);
+        try (RandomAccessFile input = new RandomAccessFile(file, "r")) {
+            byte[] bytes = new byte[(int) input.length()];
+            input.readFully(bytes);
+            return new String(bytes, StandardCharsets.UTF_8);
+        }
     }
 
     private static void writeUtf8(File file, String value) throws Exception {

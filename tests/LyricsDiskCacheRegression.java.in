@@ -56,6 +56,19 @@ public final class LyricsDiskCacheRegression {
         cache.clear();
     }
 
+    /** Skipping a song interrupts the thread that may be reading its file at that moment. */
+    private static void keepsFilesOfAnInterruptedThread(LyricsDiskCache cache) throws Exception {
+        cache.put("spotify:AAAA|x", new LyricsResult(List.of(new LyricsLine(1000, 4000, "가사", List.of())), "fixture", "", false));
+        File stored = directory().listFiles()[0];
+        Thread.currentThread().interrupt();
+        LyricsResult read = cache.get("spotify:AAAA|x");
+        check(Thread.interrupted(), "the interrupt is left for the caller");
+        check(stored.exists(), "an interrupted thread does not delete the file");
+        check(read != null && "가사".equals(read.lines.get(0).text), "an interrupted thread reads the whole file");
+        Files.writeString(stored.toPath(), Files.readString(stored.toPath()).substring(0, 40));
+        check(cache.get("spotify:AAAA|x") == null && !stored.exists(), "a damaged file is still deleted");
+    }
+
     /** Clearing runs on the main thread while up to a year of songs is stored. */
     private static void readsLittle(LyricsDiskCache cache) throws Exception {
         String song = String.join(",", Collections.nCopies(500, line("가사 한 줄과 발음과 번역이 들어 있는 파일")));
@@ -79,6 +92,7 @@ public final class LyricsDiskCacheRegression {
         try {
             LyricsDiskCache cache = new LyricsDiskCache(new Context(root.toFile()), "ai_lyrics", 0);
             clearsOneSong(cache);
+            keepsFilesOfAnInterruptedThread(cache);
             readsLittle(cache);
         } finally {
             try (var paths = Files.walk(root)) { paths.sorted(Comparator.reverseOrder()).forEach(path -> path.toFile().delete()); }
