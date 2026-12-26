@@ -21,6 +21,8 @@ import java.util.regex.Pattern;
 /** User imports are durable overrides, separate from the disposable network cache. */
 final class LocalLyricsStore {
     static final int MAX_BYTES = 1024 * 1024;
+    /** Far beyond any song. A file within the size limit can hold half a million lines, and all of them are measured. */
+    static final int MAX_LINES = 20_000;
     private static final Pattern TIMESTAMP = Pattern.compile("\\[(\\d{1,6}):([0-5]?\\d)(?:[.,](\\d{1,3}))?\\]");
     private static final Pattern OFFSET = Pattern.compile("(?im)^\\s*\\[offset:([+-]?\\d{1,9})\\]\\s*$");
     private static final Pattern METADATA = Pattern.compile("(?i)^\\[(?:ar|al|ti|au|length|by|offset|re|ve):.*\\]$");
@@ -106,6 +108,7 @@ final class LocalLyricsStore {
         while (offsetMatcher.find()) offset = Long.parseLong(offsetMatcher.group(1));
         List<LyricsLine> timed = new ArrayList<>();
         List<String> plain = new ArrayList<>();
+        long length = 0;
         for (String raw : text.split("\\r\\n|\\r|\\n")) {
             String line = raw.trim();
             if (line.isEmpty() || METADATA.matcher(line).matches()) continue;
@@ -123,8 +126,12 @@ final class LocalLyricsStore {
                 plain.add(line);
             } else {
                 String words = line.substring(end).trim();
+                // Every time repeats the text of its line, so a small file can stand for gigabytes.
+                length += (long) times.size() * words.length();
+                if (length > MAX_BYTES) throw new IOException("Too much text in the lyrics file");
                 for (long time : times) timed.add(new LyricsLine(time, time, words, Collections.emptyList()));
             }
+            if (timed.size() + plain.size() > MAX_LINES) throw new IOException("Too many lines in the lyrics file");
         }
         boolean synced = !timed.isEmpty();
         List<LyricsLine> lines;
