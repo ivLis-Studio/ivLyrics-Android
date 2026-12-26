@@ -25,11 +25,14 @@ public final class PlayerBackgroundView extends View {
     private final Paint noisePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final RectF dst = new RectF();
     private final Runnable animationTick = this::postInvalidateOnAnimation;
+    private final Runnable dropArtwork = this::dropArtwork;
 
     private long artworkGeneration;
     private Runnable cancelArtworkPreparation;
     private Bitmap sourceArtwork;
     private Bitmap blurredArtwork;
+    /** Whether the last song's picture is still here for a song that has none yet. */
+    private boolean awaitingArtwork;
     /** The last song's picture, in its last place. It stays until the new one is ready and then fades out over it. */
     private Bitmap outgoingArtwork;
     private final RectF outgoingFrame = new RectF();
@@ -69,8 +72,26 @@ public final class PlayerBackgroundView extends View {
         setArtwork(artwork, "");
     }
 
+    /** A song without a picture has a key all the same. No key stands for no song. */
     void setArtwork(Bitmap artwork, String artworkKey) {
         String safeArtworkKey = artworkKey == null ? "" : artworkKey;
+        if (artwork == null && !safeArtworkKey.isEmpty() && sourceArtwork != null && isShown()) {
+            // The picture often follows the title. The last one stays for it, as the cover does.
+            if (!awaitingArtwork) postDelayed(dropArtwork, CoverDrawable.WAIT_MS);
+            awaitingArtwork = true;
+            return;
+        }
+        awaitingArtwork = false;
+        removeCallbacks(dropArtwork);
+        showArtwork(artwork, safeArtworkKey);
+    }
+
+    private void dropArtwork() {
+        awaitingArtwork = false;
+        showArtwork(null, "");
+    }
+
+    private void showArtwork(Bitmap artwork, String safeArtworkKey) {
         if (!safeArtworkKey.isEmpty() && safeArtworkKey.equals(sourceArtworkKey)) {
             return;
         }
@@ -101,14 +122,20 @@ public final class PlayerBackgroundView extends View {
 
     private void keepOutgoingArtwork(Bitmap next) {
         Bitmap shown = backgroundSettings.blur == 0 ? sourceArtwork : blurredArtwork;
-        boolean fades = next != null && shown != null && !shown.isRecycled() && !dst.isEmpty() && isShown()
-                && AiLyricsSettings.BACKGROUND_MODE_GRADIENT.equals(backgroundSettings.mode)
-                && !backgroundSettings.reduceMotion && MotionPreferences.animationsEnabled(getContext());
+        // The last picture may still be leaving when the new one comes after all.
+        if (next != null && shown == null && outgoingArtwork != null) return;
+        boolean fades = shown != null && !shown.isRecycled() && !dst.isEmpty() && isShown()
+                && fadesArtwork(backgroundSettings) && MotionPreferences.animationsEnabled(getContext());
         outgoingArtwork = fades ? shown : null;
         if (!fades) return;
         outgoingFrame.set(dst);
-        // Without a blur there is nothing to prepare.
-        outgoingSinceMs = backgroundSettings.blur == 0 ? SystemClock.uptimeMillis() : 0L;
+        // Without a blur, or without a next picture, there is nothing to prepare.
+        outgoingSinceMs = next == null || backgroundSettings.blur == 0 ? SystemClock.uptimeMillis() : 0L;
+    }
+
+    /** Only the moving cover is drawn often enough to fade, and only its frames draw the last song's picture. */
+    private static boolean fadesArtwork(AiLyricsSettings.BackgroundSettings settings) {
+        return AiLyricsSettings.BACKGROUND_MODE_GRADIENT.equals(settings.mode) && !settings.reduceMotion;
     }
 
     void setBackgroundSettings(AiLyricsSettings.BackgroundSettings settings) {
@@ -117,6 +144,8 @@ public final class PlayerBackgroundView extends View {
                 : settings;
         boolean blurChanged = backgroundSettings.blur != safeSettings.blur;
         backgroundSettings = safeSettings;
+        // The new song's own background may follow its picture.
+        if (!fadesArtwork(safeSettings)) outgoingArtwork = null;
         if (blurChanged && sourceArtwork != null && !sourceArtwork.isRecycled()) {
             requestBlurredArtwork();
         }
@@ -131,7 +160,7 @@ public final class PlayerBackgroundView extends View {
             PlayerBackgroundView view = reference.get();
             if (view == null || view.artworkGeneration != generation || bitmap == null) return;
             view.blurredArtwork = bitmap;
-            view.outgoingSinceMs = SystemClock.uptimeMillis();
+            if (view.outgoingSinceMs == 0L) view.outgoingSinceMs = SystemClock.uptimeMillis();
             view.postInvalidateOnAnimation();
         });
     }
@@ -153,6 +182,8 @@ public final class PlayerBackgroundView extends View {
     protected void onDetachedFromWindow() {
         artworkGeneration++;
         outgoingArtwork = null;
+        if (awaitingArtwork) dropArtwork();
+        removeCallbacks(dropArtwork);
         if (cancelArtworkPreparation != null) cancelArtworkPreparation.run();
         cancelArtworkPreparation = null;
         removeCallbacks(animationTick);
@@ -205,12 +236,19 @@ public final class PlayerBackgroundView extends View {
 
     private void drawAlbumGradient(Canvas canvas, int width, int height, double seconds) {
         Bitmap artwork = backgroundSettings.blur == 0 ? sourceArtwork : blurredArtwork;
+        float outgoing = outgoingOpacity();
         if (artwork == null || artwork.isRecycled()) {
             drawBlurGradient(canvas, width, height, seconds);
+            if (outgoing > 0f) {
+                // The picture leaves together with its dimming, or it would brighten on the way.
+                int layer = canvas.saveLayerAlpha(0f, 0f, width, height, Math.round(255f * outgoing));
+                drawOutgoingArtwork(canvas, 1f);
+                drawDimmingGradient(canvas, width, height, 1f);
+                canvas.restoreToCount(layer);
+            }
             return;
         }
 
-        float outgoing = outgoingOpacity();
         if (outgoing < 1f) {
             // Keep the cover recognizable; leave a small motion margin instead of cropping 2.2x.
             float scale = Math.max(width / (float) artwork.getWidth(), height / (float) artwork.getHeight())
@@ -218,12 +256,16 @@ public final class PlayerBackgroundView extends View {
             drawMovingArtwork(canvas, artwork, width, height, seconds, scale, 1f);
         }
         if (outgoing > 0f) {
-            paint.setShader(null);
-            paint.setAlpha(Math.round(255f * outgoing));
-            canvas.drawBitmap(outgoingArtwork, null, outgoingFrame, paint);
-            paint.setAlpha(255);
+            drawOutgoingArtwork(canvas, outgoing);
         }
         drawDimmingGradient(canvas, width, height, 1f);
+    }
+
+    private void drawOutgoingArtwork(Canvas canvas, float opacity) {
+        paint.setShader(null);
+        paint.setAlpha(Math.round(255f * opacity));
+        canvas.drawBitmap(outgoingArtwork, null, outgoingFrame, paint);
+        paint.setAlpha(255);
     }
 
     private float outgoingOpacity() {

@@ -19024,7 +19024,8 @@ public class BaseLyricsActivity extends Activity implements
             pictureInPictureBackgroundView.setArtwork(artwork, artworkKey);
         }
         for (ImageView cover : new ImageView[]{artworkView, lyricsArtworkView, pictureInPictureArtworkView}) {
-            if (cover != null) CoverDrawable.show(cover, artwork);
+            // Without a key there is no song, and no cover will come.
+            if (cover != null) CoverDrawable.show(cover, artwork, !artworkKey.isEmpty());
         }
         updateSettingsHomeArtwork();
     }

@@ -16,29 +16,45 @@ import android.widget.ImageView;
 /** An album cover that fades in over the one it replaces and lets go of that one afterwards. */
 final class CoverDrawable extends Drawable {
     private static final long FADE_MS = 240L;
+    /** A song's cover often follows its title. The old one stays that long, so that the two fade into each other. */
+    static final long WAIT_MS = 600L;
 
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
     private final RectF frame = new RectF();
+    private final Runnable redraw = this::invalidateSelf;
     /** Null while a song has no cover: the old one fades out to the placeholder behind this. */
     private final Bitmap cover;
     private Bitmap previous;
+    /** What was left of the old cover when this one replaced it. */
+    private final float previousOpacity;
+    private final long waitUntil;
     private long startedAt;
     private int alpha = 255;
 
-    private CoverDrawable(Bitmap cover, Bitmap previous) {
+    private CoverDrawable(Bitmap cover, Bitmap previous, float previousOpacity, long waitUntil) {
         this.cover = cover;
         this.previous = previous;
+        this.previousOpacity = previousOpacity;
+        this.waitUntil = waitUntil;
     }
 
-    /** Shows a cover, or none. A view that is not on screen changes at once, as does one without animations. */
-    static void show(ImageView view, Bitmap cover) {
-        Drawable shown = view.getDrawable();
-        Bitmap old = shown instanceof CoverDrawable ? ((CoverDrawable) shown).cover : null;
-        if (shown instanceof CoverDrawable && old == cover) return;
+    /**
+     * Shows a cover, or none. A view that is not on screen changes at once, as does one without animations.
+     *
+     * @param awaited whether the song that has no cover yet may still get one
+     */
+    static void show(ImageView view, Bitmap cover, boolean awaited) {
+        CoverDrawable shown = view.getDrawable() instanceof CoverDrawable ? (CoverDrawable) view.getDrawable() : null;
+        if (shown != null && shown.cover == cover) return;
+        Bitmap old = shown == null ? null : shown.cover != null ? shown.cover : shown.previous;
         boolean fade = old != cover && view.isShown() && view.isLaidOut()
                 && MotionPreferences.animationsEnabled(view.getContext());
-        if (cover == null && !fade) view.setImageDrawable(null);
-        else view.setImageDrawable(new CoverDrawable(cover, fade ? old : cover));
+        if (fade) {
+            view.setImageDrawable(new CoverDrawable(cover, old, shown == null || shown.cover != null ? 1f : shown.previousLeft(),
+                    cover == null && awaited ? SystemClock.uptimeMillis() + WAIT_MS : 0L));
+        } else {
+            view.setImageDrawable(cover == null ? null : new CoverDrawable(cover, cover, 1f, 0L));
+        }
     }
 
     @Override public void draw(Canvas canvas) {
@@ -47,13 +63,25 @@ final class CoverDrawable extends Drawable {
             return;
         }
         long now = SystemClock.uptimeMillis();
+        if (now < waitUntil) {
+            drawFitted(canvas, previous, alpha);
+            unscheduleSelf(redraw);
+            scheduleSelf(redraw, waitUntil);
+            return;
+        }
         if (startedAt == 0L) startedAt = now;
         float progress = Math.min(1f, (now - startedAt) / (float) FADE_MS);
         // The old cover stays under a new one, or the page would show through both in the middle of the fade.
-        if (previous != null) drawFitted(canvas, previous, cover == null ? Math.round(alpha * (1f - progress)) : alpha);
+        if (previous != null) drawFitted(canvas, previous, Math.round(alpha * (cover == null ? previousLeft() : previousOpacity)));
         if (cover != null) drawFitted(canvas, cover, Math.round(alpha * progress));
         if (progress >= 1f) previous = cover;
         invalidateSelf();
+    }
+
+    /** How much of the old cover is still there while it fades out to no cover. */
+    private float previousLeft() {
+        if (startedAt == 0L) return previousOpacity;
+        return previousOpacity * Math.max(0f, 1f - (SystemClock.uptimeMillis() - startedAt) / (float) FADE_MS);
     }
 
     private void drawFitted(Canvas canvas, Bitmap bitmap, int opacity) {

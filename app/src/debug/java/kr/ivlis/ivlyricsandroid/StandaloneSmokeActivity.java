@@ -70,6 +70,8 @@ public final class StandaloneSmokeActivity extends BaseLyricsActivity {
     private static final String EXTRA_LOADING = "loading";
     /** Gives each track an album cover. */
     private static final String EXTRA_COVER = "cover";
+    /** Milliseconds from a track's title to its cover, which Spotify also sends later ({@code --el coverDelay 250}). */
+    private static final String EXTRA_COVER_DELAY = "coverDelay";
     /** Opens motion lyrics once the first track's rows are in. */
     private static final String EXTRA_MOTION = "motion";
     /**
@@ -266,13 +268,14 @@ public final class StandaloneSmokeActivity extends BaseLyricsActivity {
     private void setTrack(String track, boolean play, long position) {
         sessionTrack = track;
         int generation = ++deliveryGeneration;
-        session.setMetadata(new MediaMetadata.Builder()
-                .putBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART, getIntent().getBooleanExtra(EXTRA_COVER, false) ? cover(track) : null)
-                .putString(MediaMetadata.METADATA_KEY_MEDIA_ID, EmbeddedSmokeActivity.fixtureUri(track))
-                .putString(MediaMetadata.METADATA_KEY_TITLE, "Integration fixture " + track)
-                .putString(MediaMetadata.METADATA_KEY_ARTIST, "ivLyrics test")
-                .putString(MediaMetadata.METADATA_KEY_ALBUM, "Debug only")
-                .putLong(MediaMetadata.METADATA_KEY_DURATION, EmbeddedSmokeActivity.durationMs(track)).build());
+        Bitmap cover = getIntent().getBooleanExtra(EXTRA_COVER, false) ? cover(track) : null;
+        long coverDelay = getIntent().getLongExtra(EXTRA_COVER_DELAY, 0L);
+        setMetadata(track, coverDelay > 0L ? null : cover);
+        if (cover != null && coverDelay > 0L) {
+            main.postDelayed(() -> {
+                if (!destroyed && generation == deliveryGeneration) setMetadata(track, cover);
+            }, coverDelay);
+        }
         setState(play, position);
         long deadline = SystemClock.uptimeMillis() + 10_000L;
         main.post(new Runnable() {
@@ -298,6 +301,16 @@ public final class StandaloneSmokeActivity extends BaseLyricsActivity {
                 }
             }
         });
+    }
+
+    private static void setMetadata(String track, Bitmap cover) {
+        session.setMetadata(new MediaMetadata.Builder()
+                .putBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART, cover)
+                .putString(MediaMetadata.METADATA_KEY_MEDIA_ID, EmbeddedSmokeActivity.fixtureUri(track))
+                .putString(MediaMetadata.METADATA_KEY_TITLE, "Integration fixture " + track)
+                .putString(MediaMetadata.METADATA_KEY_ARTIST, "ivLyrics test")
+                .putString(MediaMetadata.METADATA_KEY_ALBUM, "Debug only")
+                .putLong(MediaMetadata.METADATA_KEY_DURATION, EmbeddedSmokeActivity.durationMs(track)).build());
     }
 
     private void showSupplementLoading(boolean loading) {

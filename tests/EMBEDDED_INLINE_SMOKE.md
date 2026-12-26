@@ -113,6 +113,8 @@ adb -s DEVICE_SERIAL shell am start -n kr.ivlis.ivlyricsandroid.qa/kr.ivlis.ivly
 the first track (`--es track three|one`), its state (`--ez play`, `--el position`) and a
 static background (`--ez reduceMotion true`) for pixel comparisons; `--ez motion true` opens
 motion lyrics once the rows are in (`STANDALONE_MOTION shown`; Back closes it).
+`--ez cover true` gives each track an album cover, and `--el coverDelay 250` sends it that many
+milliseconds after the title, as Spotify does.
 `--es video <YouTube ID>` plays that video as the track's video background
 (`STANDALONE_VIDEO <id>`), with `--es aspect fit|fill|stretch` and `--ez edges true|false`
 for the two video settings. The page gets the video from the fixture, never from the video

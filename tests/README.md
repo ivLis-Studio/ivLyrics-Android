@@ -461,7 +461,7 @@ the keyboard shrinks to a small floating bar and the keyboard scenarios fail):
   -Pandroid.testInstrumentationRunnerArguments.class=kr.ivlis.ivlyricsandroid.SettingsUiRegressionTest
 ```
 
-Five classes share the work:
+Six classes share the work:
 
 - `SettingsUiRegressionTest` renders every page and track-popup tab in six combinations of language, size
   and font, and taps through the production callbacks.
@@ -472,6 +472,8 @@ Five classes share the work:
   that a page edits only its own provider and that pages built ahead leave typed text and running requests alone.
 - `SettingsSheetRegressionTest` opens every sheet, leaves it in every way, searches and chooses, and types
   with the keyboard over it.
+- `PlayerPageRegressionTest` rests a finger on the progress bar while the playback goes on, and changes covers
+  and backgrounds whose picture comes late, not at all, or with settings of the song's own.
 - `SettingsLayoutRegressionTest` gives the display other sizes (320dp to 800dp, upright and on its side, with
   fonts up to 2×) and looks at every page, provider, popup tab and sheet. It reports each text that is
   clipped, ends in an ellipsis or is torn inside a word, each control under 48dp, without a name or without a
@@ -485,7 +487,7 @@ Five classes share the work:
   -Pandroid.testInstrumentationRunnerArguments.languages=all
 ```
 
-The last four extend `UiDriver`. It sends real touches to views that are at rest and whose window would
+The last five extend `UiDriver`. It sends real touches to views that are at rest and whose window would
 receive them, waits for states instead of times, and puts the display, rotation and animation settings back.
 
 Runner: `androidx.test.runner.AndroidJUnitRunner`. The unexported
