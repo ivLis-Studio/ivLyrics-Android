@@ -14,6 +14,8 @@ import shutil
 import subprocess
 import sys
 import tarfile
+import time
+import urllib.error
 import urllib.request
 
 NDK_VERSION = "29.0.14206865"
@@ -39,11 +41,23 @@ def sha256(path):
     return digest.hexdigest()
 
 
+def download(url):
+    # GitHub now and then answers 503 for a few seconds.
+    for wait in (2, 5, 15, 30, None):
+        try:
+            with urllib.request.urlopen(url, timeout=120) as response:
+                return response.read()
+        except (urllib.error.URLError, ConnectionError, TimeoutError) as error:
+            if wait is None or getattr(error, "code", 500) < 500:
+                raise
+            print(f"{url}: {error}, asking again in {wait} s", file=sys.stderr)
+        time.sleep(wait)
+
+
 def fetch(name, spec, cache):
     path = cache / name
     if not path.exists():
-        with urllib.request.urlopen(spec["url"], timeout=120) as response:
-            data = response.read()
+        data = download(spec["url"])
         if hashlib.sha256(data).hexdigest() != spec["sha256"]:
             raise RuntimeError("Dependency checksum mismatch: " + name)
         temporary = path.with_suffix(path.suffix + ".download")
