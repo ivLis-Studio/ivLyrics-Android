@@ -261,6 +261,8 @@ public final class IvLyricsBridge {
         sharedResult = result;
         sharedSourceLanguage = sourceLanguage == null ? "auto" : sourceLanguage;
         if (engine != null) engine.acceptShared(track, result, sharedSourceLanguage);
+        BaseLyricsActivity page = foregroundPage.get();
+        if (page != null) page.acceptSharedLyrics(track.stableKey(), result);
     }
 
     static LyricsResult cachedLyrics(TrackSnapshot track) {

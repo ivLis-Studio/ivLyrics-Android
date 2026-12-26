@@ -151,6 +151,7 @@ public final class LocalLyricsBridgeRegression {
         // INSERT_PAGE_LOADED
         // INSERT_PAGE_ERROR
         // INSERT_PAGE_MANUAL
+        // INSERT_PAGE_SHARED
         // INSERT_PAGE_ACCEPT
         // INSERT_PAGE_RELOAD
         String currentArtworkKey;
@@ -427,9 +428,20 @@ public final class LocalLyricsBridgeRegression {
         check(page.shown.equals(List.of(words)) && page.lyricsRepository.requests.isEmpty(), "and gets the answer of the one lookup");
     }
 
+    /** The page was closed and opened again at once. The last one finds the lyrics while the new one waits for the card. */
+    static void lastPageFindsTheLyrics() {
+        BaseLyricsActivity page = waitingPage();
+        LyricsResult found = new LyricsResult("words", "remote");
+        publishLyrics(SONG, found, "en");
+        check(page.shown.equals(List.of(found)) && !page.lyricsLookupInFlight, "the page in front shows what the last one has found");
+        publishLyrics(SONG, new LyricsResult("other words", "remote"), "en");
+        check(page.shown.size() == 1, "and keeps it");
+    }
+
     public static void main(String[] args) {
         opensOnePage();
         cardAnswersWhileThePageIsAway();
+        lastPageFindsTheLyrics();
         isrcFollowsTheSong();
         Context context = reset();
         observeLocalLyrics(context); observeLocalLyrics(context);

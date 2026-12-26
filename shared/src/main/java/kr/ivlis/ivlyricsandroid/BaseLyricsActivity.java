@@ -2315,6 +2315,13 @@ public class BaseLyricsActivity extends Activity implements
         updateVinylLoadingIndicator(true);
     }
 
+    /** Another page has found the lyrics of this song. That ended the card's lookup, for which this one may be waiting. */
+    void acceptSharedLyrics(String trackKey, LyricsResult result) {
+        if (trackKey.equals(currentLyricsKey) && (currentBaseLyricsResult == null || currentBaseLyricsResult.lines.isEmpty())) {
+            onLyricsLoaded(trackKey, result);
+        }
+    }
+
     boolean acceptEmbeddedLyrics(String trackKey, LyricsResult result) {
         if (!IvLyricsBridge.isEmbedded(this) || !trackKey.equals(currentLyricsKey)
                 || (!lyricsLookupInFlight && !awaitingCardLyrics)) return false;

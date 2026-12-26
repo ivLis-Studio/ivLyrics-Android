@@ -49,6 +49,7 @@ methods = {
     "PAGE_LOADED": delivery("public void onLyricsLoaded(String trackKey, LyricsResult result)", "result"),
     "PAGE_ERROR": delivery("public void onLyricsError(String trackKey, String message)", "LyricsResult.empty(message)"),
     "PAGE_MANUAL": delivery("public void onManualLrclibLyricsLoaded(String trackKey, LyricsResult result)", "result"),
+    "PAGE_SHARED": declaration("void acceptSharedLyrics(String trackKey, LyricsResult result)", text=page),
     "PAGE_ACCEPT": declaration("boolean acceptEmbeddedLyrics(String trackKey, LyricsResult result)", text=page),
     "PAGE_RELOAD": declaration("private void reloadCurrentLyricsFromSettings()", text=page),
 }
