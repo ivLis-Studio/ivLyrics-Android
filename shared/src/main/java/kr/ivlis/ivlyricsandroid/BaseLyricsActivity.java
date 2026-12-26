@@ -2889,7 +2889,8 @@ public class BaseLyricsActivity extends Activity implements
     /** Asks AI for unit timing once the pronunciation of a karaoke result has settled. */
     private void schedulePronunciationTiming() {
         handler.removeCallbacks(requestPronunciationTimingRunnable);
-        if (!pronunciationTimingWanted() || currentLyricsResult == null || !currentLyricsResult.karaoke) return;
+        // An answer can reach a page that has been destroyed, whose requests are refused.
+        if (isDestroyed() || !pronunciationTimingWanted() || currentLyricsResult == null || !currentLyricsResult.karaoke) return;
         handler.postDelayed(requestPronunciationTimingRunnable, 700L);
     }
 
