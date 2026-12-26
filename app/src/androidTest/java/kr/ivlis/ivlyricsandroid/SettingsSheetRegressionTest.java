@@ -90,6 +90,16 @@ public final class SettingsSheetRegressionTest extends UiDriver {
         assertEquals(1, sheets().size());
         swipe(x, y, x, y + panel.height() * 0.8f);
         awaitNoSheet();
+        // A finger that rests on "Delete" and then pulls the sheet away has not chosen it.
+        SettingsSheet question = show("confirm");
+        int before = activity.confirmedActions;
+        Rect confirm = onScreen(find(panel(question), view -> "sheet.confirm".equals(view.getTag())));
+        touch(MotionEvent.ACTION_DOWN, confirm.exactCenterX(), confirm.exactCenterY());
+        SystemClock.sleep(300);
+        slide(confirm.exactCenterX(), confirm.exactCenterY(), confirm.exactCenterX(), confirm.exactCenterY() + dp(24), 6);
+        touch(MotionEvent.ACTION_UP, confirm.exactCenterX(), confirm.exactCenterY() + dp(24));
+        SystemClock.sleep(400);
+        assertEquals("pulling the sheet by its button", before, activity.confirmedActions);
     }
 
     @Test public void aLongListIsSearchedAndChosenFrom() {
