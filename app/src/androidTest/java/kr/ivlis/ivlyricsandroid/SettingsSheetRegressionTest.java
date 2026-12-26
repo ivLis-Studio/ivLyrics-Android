@@ -300,6 +300,18 @@ public final class SettingsSheetRegressionTest extends UiDriver {
         doublePress(KeyEvent.KEYCODE_ENTER);
         awaitNoSheet();
         assertEquals("and so does a double press of a key", 2, activity.confirmedActions);
+        View busy = find(panel(show("confirm")), view -> "sheet.confirm".equals(view.getTag()));
+        onMain(() -> {
+            // The app gets to both taps at once, before the first one has counted.
+            long now = SystemClock.uptimeMillis();
+            for (int action : new int[]{MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP, MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP}) {
+                MotionEvent event = MotionEvent.obtain(now, now, action, busy.getWidth() / 2f, busy.getHeight() / 2f, 0);
+                busy.dispatchTouchEvent(event);
+                event.recycle();
+            }
+        });
+        awaitNoSheet();
+        assertEquals("also when both taps were waiting", 3, activity.confirmedActions);
         SettingsSheet choices = show("choices");
         assertEquals("검색", label(find(panel(choices), view -> "sheet.search".equals(view.getTag()))));
     }

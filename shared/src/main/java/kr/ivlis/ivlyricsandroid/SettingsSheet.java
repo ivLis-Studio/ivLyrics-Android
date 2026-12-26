@@ -189,7 +189,7 @@ class SettingsSheet extends Dialog {
     Button addAction(String label, int kind, Runnable action) {
         footer.setVisibility(View.VISIBLE);
         Button button = kit.button(label, kind, null);
-        button.setOnClickListener(view -> action.run());
+        button.setOnClickListener(view -> act(action));
         footer.addView(button, footer.getChildCount() == 0 ? SettingsKit.matchWrap()
                 : SettingsKit.topMargin(SettingsKit.matchWrap(), kit.dp(6)));
         return button;
@@ -210,9 +210,14 @@ class SettingsSheet extends Dialog {
         row.addView(dismiss);
         Button confirm = kit.button(actionLabel, danger ? SettingsKit.BUTTON_DANGER : SettingsKit.BUTTON_PRIMARY, null);
         confirm.setTag("sheet.confirm");
-        confirm.setOnClickListener(view -> action.run());
+        confirm.setOnClickListener(view -> act(action));
         row.addView(confirm);
         footer.addView(row, SettingsKit.matchWrap());
+    }
+
+    /** In a busy moment a second tap is already waiting when the first one takes the sheet away. */
+    private void act(Runnable action) {
+        if (!closing) action.run();
     }
 
     /** Fills the sheet with single-choice rows, starting at the current one. A long list can be searched. */
