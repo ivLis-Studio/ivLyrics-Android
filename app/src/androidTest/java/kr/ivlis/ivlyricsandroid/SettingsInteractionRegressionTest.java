@@ -510,11 +510,16 @@ public final class SettingsInteractionRegressionTest extends UiDriver {
             onMain(() -> assertTrue(activity.view("settingsNavBackButton").requestFocus()));
             List<View> visited = new ArrayList<>();
             for (int press = 0; press < 90; press++) {
+                View last = visited.isEmpty() ? activity.view("settingsNavBackButton") : visited.get(visited.size() - 1);
                 if (remote) remote(KeyEvent.KEYCODE_DPAD_DOWN);
                 else key(KeyEvent.KEYCODE_TAB);
                 View[] now = {null};
-                onMain(() -> now[0] = activity.getCurrentFocus());
-                if (now[0] == null || !visited.isEmpty() && now[0] == visited.get(visited.size() - 1)) break;
+                // A text field gives the key to the software keyboard first, which may hand it back late.
+                for (long end = SystemClock.uptimeMillis() + 1000; ; SystemClock.sleep(20)) {
+                    onMain(() -> now[0] = activity.getCurrentFocus());
+                    if (now[0] != last || SystemClock.uptimeMillis() > end) break;
+                }
+                if (now[0] == null || now[0] == last) break;
                 // After the last control Tab starts over.
                 if (!remote && now[0] == activity.view("settingsNavBackButton")) break;
                 assertFalse(route + ": the focus goes round in circles at " + label(now[0]), visited.contains(now[0]));
