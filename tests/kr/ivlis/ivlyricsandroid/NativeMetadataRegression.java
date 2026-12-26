@@ -81,6 +81,21 @@ public final class NativeMetadataRegression {
         NowPlayingService.publishEmbeddedSnapshot(unknown);
         android.os.Handler.drain();
         check(NowPlayingService.getLatestSnapshot() == unknown && unknown.isrc.isEmpty(), "missing ID never inherits ISRC by matching title/artist/album");
+        // A card names the next song before it plays, so that song starts with its ISRC and needs one lookup.
+        latest.set(null, b);
+        List<String> heard = new ArrayList<>();
+        NowPlayingService.register(track -> heard.add(track.mediaId + " " + track.isrc));
+        SpotifyMetadataBridge.onContextTrack(a.mediaId, Map.of("isrc", "JPP302400443"));
+        android.os.Handler.drain();
+        heard.clear();
+        NowPlayingService.publishEmbeddedSnapshot(snapshot(a.mediaId, 0));
+        android.os.Handler.drain();
+        check(heard.equals(List.of(a.mediaId + " JPP302400443")), "a song named in advance starts with its ISRC: " + heard);
+        heard.clear();
+        NowPlayingService.publishEmbeddedSnapshot(b);
+        NowPlayingService.publishEmbeddedSnapshot(unknown);
+        android.os.Handler.drain();
+        check(heard.equals(List.of(b.mediaId + " ", " ")), "another song and one without an ID start without it: " + heard);
         if (args.length == 2) {
             JSONObject response = new JSONObject(Files.readString(Path.of(args[0]))).getJSONObject("data");
             JSONObject base = new JSONObject(Files.readString(Path.of(args[1])));

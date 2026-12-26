@@ -19,7 +19,7 @@ def declaration(signature, start=0, text=source):
 def delivery(signature, shown):
     """What a delivery changes before it reaches the views, which are a list here."""
     body = declaration(signature, text=page)
-    return body[:body.index('lyricsLoadingProviderName = "";')] + f"shown.add({shown}); }}"
+    return body[:body.index('lyricsLoadingProviderName = "";')] + f"show({shown}); }}"
 
 # Of a change of track or its metadata only the steps that decide on a lookup run here.
 changed = declaration("public void onNowPlayingChanged(TrackSnapshot snapshot)", text=page)

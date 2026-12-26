@@ -32,8 +32,15 @@ public final class SpotifyMetadataBridge {
 
     private static void observePlayer() {
         if (OBSERVING_PLAYER.compareAndSet(false, true)) {
+            NowPlayingService.hostIsrcs = SpotifyMetadataBridge::knownIsrc;
             MAIN.post(() -> NowPlayingService.register(snapshot -> scheduleMerge()));
         }
+    }
+
+    private static String knownIsrc(String mediaId) {
+        String isrc;
+        synchronized (ISRC) { isrc = ISRC.get(NativeTrackIdentity.canonicalUri(mediaId)); }
+        return isrc == null ? "" : isrc;
     }
 
     public static void onMediaSession(MediaSession session) {

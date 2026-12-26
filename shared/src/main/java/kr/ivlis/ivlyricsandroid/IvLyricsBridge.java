@@ -715,6 +715,8 @@ public final class IvLyricsBridge {
         List<CulturalAnnotation> annotations = Collections.emptyList();
         String sourceLanguage = "auto";
         String key = "";
+        /** The ISRC the running lookup found by itself. Spotify often names the same one a moment later. */
+        String resolvedIsrc = "";
         long generation;
         long djOffset;
         int bluetoothOffset;
@@ -812,7 +814,8 @@ public final class IvLyricsBridge {
         @Override public void onNowPlayingChanged(TrackSnapshot next) {
             if (released) return;
             boolean enriched = track != null && next != null && key.equals(next.stableKey())
-                    && !next.isrc.isEmpty() && !next.isrc.equals(track.isrc);
+                    && !next.isrc.isEmpty() && !next.isrc.equals(track.isrc) && !next.isrc.equals(resolvedIsrc)
+                    && (base == null || !next.isrc.equals(base.isrc));
             track = next;
             if (next == null || !next.hasUsableMetadata()) {
                 timeline.reset();
@@ -834,6 +837,7 @@ public final class IvLyricsBridge {
                     next.automixFadeInCueMs, next.automixFadeOverlapMs, SystemClock.elapsedRealtime()) - nowPosition);
             if (!key.equals(next.stableKey()) || enriched) {
                 key = next.stableKey();
+                resolvedIsrc = "";
                 long request = ++generation;
                 if (!enriched) {
                     base = null;
@@ -862,6 +866,7 @@ public final class IvLyricsBridge {
                         if (!current(callbackKey)) return;
                         loading = false;
                         requestInFlight = false;
+                        resolvedIsrc = "";
                         base = result = loaded;
                         furiganaResult = null;
                         sourceLanguage = detectLanguage(loaded);
@@ -874,6 +879,7 @@ public final class IvLyricsBridge {
                         if (!current(callbackKey)) return;
                         loading = false;
                         requestInFlight = false;
+                        resolvedIsrc = "";
                         if (result == null || result.lines.isEmpty()) result = LyricsResult.empty(ui("status.lyrics_request_failed"));
                         renderCards();
                         BaseLyricsActivity page = foregroundPage.get();
@@ -885,7 +891,9 @@ public final class IvLyricsBridge {
                     @Override public void onLyricsProviderLoading(String callbackKey, String provider) {}
                     @Override public void onLyricsLog(String callbackKey, String message) {}
                     @Override public void onLyricsArtworkLoaded(String callbackKey, Bitmap artwork, String artworkKey) {}
-                    @Override public void onLyricsMetadataResolved(String callbackKey, String isrc, String spotifyTrackId) {}
+                    @Override public void onLyricsMetadataResolved(String callbackKey, String isrc, String spotifyTrackId) {
+                        if (current(callbackKey) && requestInFlight) resolvedIsrc = isrc;
+                    }
                     @Override public void onLyricsWordSyncFinished(String callbackKey, LyricsResult upgraded) {
                         // Only the timing changes; the card keeps its supplements and requests.
                         if (!current(callbackKey) || !LyricsTimingUpgrade.upgrades(base, upgraded)) return;

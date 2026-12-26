@@ -1855,9 +1855,11 @@ public class BaseLyricsActivity extends Activity implements
             applyDebugLyricsLoadingState(getIntent());
             return;
         }
+        // The running lookup, or the one that found these lyrics, may have had this ISRC already.
         boolean embeddedMetadataEnriched = IvLyricsBridge.isEmbedded(this) && currentTrack != null && snapshot != null
                 && currentTrack.stableKey().equals(snapshot.stableKey()) && !snapshot.isrc.isEmpty()
-                && !snapshot.isrc.equals(currentTrack.isrc);
+                && !snapshot.isrc.equals(currentTrack.isrc) && (!snapshot.isrc.equals(currentResolvedIsrc)
+                || (!lyricsLookupInFlight && currentBaseLyricsResult.lines.isEmpty()));
         currentTrack = snapshot;
         lastProgressUiUpdateMs = 0L;
         requestPlaybackFrame();

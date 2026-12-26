@@ -32,6 +32,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArraySet;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.function.UnaryOperator;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -59,6 +60,8 @@ public final class NowPlayingService extends NotificationListenerService {
     private static volatile MediaController activeController;
     private static volatile MediaController.Callback activeCallback;
     private static volatile boolean embeddedPlayback;
+    /** The ISRC the host app named for a track, which may be before the track plays. */
+    static volatile UnaryOperator<String> hostIsrcs = mediaId -> "";
 
     private final ExecutorService artworkExecutor = Executors.newSingleThreadExecutor();
     private final Map<String, Bitmap> artworkCache = new ConcurrentHashMap<>();
@@ -328,6 +331,10 @@ public final class NowPlayingService extends NotificationListenerService {
                     && snapshot.mediaId.equals(current.mediaId)
                     && snapshot.isrc.isEmpty() && !current.isrc.isEmpty()) {
                 published = snapshot.withIsrc(current.isrc);
+            } else if (snapshot != null && snapshot.isrc.isEmpty()) {
+                // With it the song is looked up once, and no server is asked for its ISRC.
+                String isrc = hostIsrcs.apply(snapshot.mediaId);
+                if (!isrc.isEmpty()) published = snapshot.withIsrc(isrc);
             }
             latestSnapshot = published;
             for (Listener listener : LISTENERS) listener.onNowPlayingChanged(published);

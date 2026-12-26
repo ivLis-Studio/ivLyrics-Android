@@ -128,6 +128,8 @@ public final class LocalLyricsBridgeRegression {
         final LyricsRepository lyricsRepository = new LyricsRepository();
         /** What the page put on its views, in order. */
         final List<LyricsResult> shown = new ArrayList<>();
+        LyricsResult currentBaseLyricsResult = LyricsResult.empty("");
+        void show(LyricsResult value) { shown.add(value); currentBaseLyricsResult = value; }
         TrackSnapshot currentTrack;
         String currentLyricsKey = "", currentResolvedIsrc = "";
         boolean lyricsLookupInFlight, manualLrclibSearchInFlight, embeddedInitialLyricsConsumed, awaitingCardLyrics;
@@ -179,7 +181,7 @@ public final class LocalLyricsBridgeRegression {
         LyricsResult base, result = LyricsResult.empty("initial"), furiganaResult;
         LyricsResult timingSource;
         List<String> annotations = List.of();
-        String sourceLanguage = "auto", key = "";
+        String sourceLanguage = "auto", key = "", resolvedIsrc = "";
         long generation, djOffset;
         boolean loading, requestInFlight, pronunciationLoading, translationLoading, released;
         String ui(String key) { return key; }
@@ -334,9 +336,90 @@ public final class LocalLyricsBridgeRegression {
                 "the next song is looked up once, and the answer for the last one is not shown");
     }
 
+    static LyricsRepository.Callback last(LyricsRepository repository) { return repository.requests.get(repository.requests.size() - 1); }
+
+    /** Spotify names the ISRC of a song a moment after the song. The lookup may have found it by then. */
+    static void isrcFollowsTheSong() {
+        TrackSnapshot named = new TrackSnapshot("song", "X"), renamed = new TrackSnapshot("song", "Y");
+        LyricsResult words = new LyricsResult("words", "remote"), nothing = LyricsResult.empty("No lyrics");
+        words.isrc = "X";
+
+        reset();
+        engine = new Engine();
+        play(SONG);
+        LyricsRepository lookups = engine.repository;
+        last(lookups).onLyricsMetadataResolved("song", "X", "id");
+        play(named);
+        check(lookups.requests.size() == 1 && engine.requestInFlight, "the card goes on with a lookup that knows the ISRC");
+        last(lookups).onLyricsLoaded("song", words);
+        play(new TrackSnapshot("song", "X"));
+        check(lookups.requests.size() == 1 && engine.result == words, "and uses its answer");
+        play(renamed);
+        check(lookups.requests.size() == 2, "the ISRC of another recording starts a lookup");
+        last(lookups).onLyricsMetadataResolved("song", "Y", "id");
+        play(new TrackSnapshot("next"));
+        play(new TrackSnapshot("next", "Y"));
+        check(lookups.requests.size() == 4, "what one song's lookup found says nothing about the next");
+
+        reset();
+        engine = new Engine();
+        play(SONG);
+        last(engine.repository).onLyricsLoaded("song", words);
+        play(named);
+        check(engine.repository.requests.size() == 1, "lyrics found for this ISRC are not looked up again");
+
+        reset();
+        engine = new Engine();
+        play(SONG);
+        play(named);
+        check(engine.repository.requests.size() == 2, "an ISRC the lookup did not know starts it again");
+
+        for (LyricsResult answer : new LyricsResult[]{nothing, null}) {
+            reset();
+            engine = new Engine();
+            play(SONG);
+            last(engine.repository).onLyricsMetadataResolved("song", "X", "id");
+            if (answer == null) last(engine.repository).onLyricsError("song", "offline");
+            else last(engine.repository).onLyricsLoaded("song", answer);
+            play(named);
+            check(engine.repository.requests.size() == 2, "a song without lyrics gets its second lookup");
+        }
+
+        reset();
+        BaseLyricsActivity page = new BaseLyricsActivity("song");
+        comeToFront(page);
+        last(page.lyricsRepository).onLyricsMetadataResolved("song", "X", "id");
+        play(named);
+        check(page.lyricsRepository.requests.size() == 1, "a page goes on with its own lookup, too");
+        last(page.lyricsRepository).onLyricsLoaded("song", words);
+        play(SONG);
+        play(named);
+        check(page.lyricsRepository.requests.size() == 1 && page.shown.equals(List.of(words)), "and keeps the lyrics it found");
+        play(renamed);
+        check(page.lyricsRepository.requests.size() == 2, "until another recording is named");
+
+        reset();
+        page = new BaseLyricsActivity("song");
+        comeToFront(page);
+        last(page.lyricsRepository).onLyricsMetadataResolved("song", "X", "id");
+        last(page.lyricsRepository).onLyricsLoaded("song", nothing);
+        play(named);
+        check(page.lyricsRepository.requests.size() == 2, "a page without lyrics looks again, as before");
+
+        page = waitingPage();
+        last(engine.repository).onLyricsMetadataResolved("song", "X", "id");
+        play(named);
+        check(engine.repository.requests.size() == 1 && page.lyricsRepository.requests.isEmpty(),
+                "a page that waits for the card goes on waiting");
+        last(engine.repository).onLyricsLoaded("song", words);
+        play(named);
+        check(page.shown.equals(List.of(words)) && page.lyricsRepository.requests.isEmpty(), "and gets the answer of the one lookup");
+    }
+
     public static void main(String[] args) {
         opensOnePage();
         cardAnswersWhileThePageIsAway();
+        isrcFollowsTheSong();
         Context context = reset();
         observeLocalLyrics(context); observeLocalLyrics(context);
         check(context.prefs.listeners.size() == 1, "reinitialization keeps one process observer");

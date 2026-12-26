@@ -52,6 +52,7 @@ import java.util.ArrayList; import java.util.List;
 final class NowPlayingService {
  interface Listener { void changed(TrackSnapshot snapshot); }
  static final List<Listener> listeners = new ArrayList<>(); static TrackSnapshot current; static int enrichments;
+ static java.util.function.UnaryOperator<String> hostIsrcs = mediaId -> "";
  static void register(Listener listener) { listeners.add(listener); }
  static TrackSnapshot getLatestSnapshot() { return current; }
  static void publish(TrackSnapshot next) { current=next; for (Listener listener : listeners) listener.changed(next); }

@@ -17,7 +17,7 @@ test_classpath = classpath(classes, json_jar(), compiled_classes("spotify-module
 files = [SHARED / name for name in ["NowPlayingService.java", "TrackSnapshot.java", "LyricsProviderSelectionPlan.java", "LyricsResult.java", "SyncDataApplier.java", "SyncDataV6Codec.java", "LyricsRepository.java", "LrcRedWordSync.java", "ProviderLookupWindow.java", "EmbeddedTrackLookup.java"]]
 files += [MODULE / name for name in ["NativeTrackIdentity.java", "SpotifyMetadataBridge.java", "SpotifyNativeMetadataClient.java", "SpotifyMetadataProfile.java"]]
 files += [ROOT / "tests/android/os/Handler.java", ROOT / "tests/android/os/Looper.java",
-          ROOT / "tests/kr/ivlis/ivlyricsandroid/NativeMetadataRegression.java"]
+          ROOT / "tests/android/util/Log.java", ROOT / "tests/kr/ivlis/ivlyricsandroid/NativeMetadataRegression.java"]
 subprocess.run([java_tool("javac"), "-cp", test_classpath, "-d", str(classes), *map(str, files)], check=True)
 result = subprocess.run([java_tool("java"), "-cp", test_classpath,
                          "kr.ivlis.ivlyricsandroid.NativeMetadataRegression", *sys.argv[1:]],

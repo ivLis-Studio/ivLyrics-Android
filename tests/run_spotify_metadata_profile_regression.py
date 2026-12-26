@@ -72,6 +72,7 @@ final class NowPlayingService {
     static TrackSnapshot current;
     static Consumer<TrackSnapshot> listener;
     static int enrichments;
+    static java.util.function.UnaryOperator<String> hostIsrcs = mediaId -> "";
     static void register(Consumer<TrackSnapshot> observer) { listener = observer; }
     static TrackSnapshot getLatestSnapshot() { return current; }
     static void publish(String uri) {
