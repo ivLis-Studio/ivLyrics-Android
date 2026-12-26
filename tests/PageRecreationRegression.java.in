@@ -83,7 +83,9 @@ public final class PageRecreationRegression {
         int onboardingStep, spotifyInstructionStep, motionStageTurn;
         int orientationBeforeMotionMode = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED;
         boolean embedded, onboardingSpotifyHelpExpanded, motionModeVisible, setUp = true;
-        boolean lyricsPageVisible, lyricsPageOpenBeforeMotionMode, pendingOpenLyricsPageFromIntent;
+        boolean lyricsPageVisible, lyricsPageOpenBeforeMotionMode, pendingOpenLyricsPageFromIntent, restoringLyricsPage;
+        /** Used without Spotify, for the lyrics of searched songs. */
+        boolean withoutSpotify;
         boolean pictureInPictureUiActive, pictureInPictureActionsInitialized, lyricsPageVisibleBeforePictureInPicture;
         boolean pictureInPictureUiShown;
         final Track currentTrack = null;
@@ -94,6 +96,7 @@ public final class PageRecreationRegression {
         void applyLandscapeControlsAutoHideSetting() { }
         void requestDefaultRemoteFocus(boolean force) { }
         boolean isInitialSetupComplete() { return setUp; }
+        boolean isSetupFinished() { return setUp || withoutSpotify; }
         boolean isLandscapeLayout() {
             return !embedded && (window.pictureInPicture || !window.heldUpright
                     || window.orientation == ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
@@ -140,11 +143,16 @@ public final class PageRecreationRegression {
     }
 
     static Page open(boolean current, Window window, boolean embedded, Bundle state, Intent intent, boolean setUp) {
+        return open(current, window, embedded, state, intent, setUp, false);
+    }
+
+    static Page open(boolean current, Window window, boolean embedded, Bundle state, Intent intent, boolean setUp, boolean withoutSpotify) {
         Page page = current ? new Current() : new Frozen();
         page.window = window;
         page.embedded = embedded;
         page.intent = intent;
         page.setUp = setUp;
+        page.withoutSpotify = withoutSpotify;
         page.create(state);
         page.resume();
         return page;
@@ -154,7 +162,7 @@ public final class PageRecreationRegression {
     static Page recreate(boolean current, Page page) {
         Bundle state = new Bundle();
         page.onSaveInstanceState(state);
-        return open(current, page.window, page.embedded, state, page.intent, page.setUp);
+        return open(current, page.window, page.embedded, state, page.intent, page.setUp, page.withoutSpotify);
     }
 
     static void orientation(boolean current) {
@@ -217,6 +225,16 @@ public final class PageRecreationRegression {
         page.resume();
         check(page.lyricsPageVisible, "the next tap on the shortcut opens it");
         check(!open(current, new Window(), false, null, bubble, false).lyricsPageVisible, "the first use comes before it");
+
+        page = open(current, new Window(), false, null, bubble, false, true);
+        check(!page.lyricsPageVisible, "without Spotify the shortcut leads to its setup");
+        page.showLyricsPage(true);
+        Page searched = recreate(current, page);
+        check(searched.lyricsPageVisible == current, "the lyrics of a searched song are open again");
+        searched.showLyricsPage(false);
+        searched.handleLaunchIntent(bubble);
+        searched.resume();
+        check(!searched.lyricsPageVisible, "which leaves the shortcut as it was");
 
         Window sideways = new Window();
         sideways.heldUpright = false;

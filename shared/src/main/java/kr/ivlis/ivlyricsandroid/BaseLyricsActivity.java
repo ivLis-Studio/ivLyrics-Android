@@ -794,6 +794,7 @@ public class BaseLyricsActivity extends Activity implements
     private boolean landscapeControlsVisible = true;
     private boolean consumeLandscapeRevealGesture;
     private boolean pendingOpenLyricsPageFromIntent;
+    private boolean restoringLyricsPage;
     private boolean lyricsMetaLongPressTriggered;
     private Runnable lyricsMetaLongPressRunnable;
     private Runnable pendingLyricsProviderReload;
@@ -978,7 +979,7 @@ public class BaseLyricsActivity extends Activity implements
             return;
         }
         // The launch intent still tells how the first instance opened.
-        pendingOpenLyricsPageFromIntent = lyricsPageOpen;
+        pendingOpenLyricsPageFromIntent = restoringLyricsPage = lyricsPageOpen;
         // Behind motion lyrics the page waits for an upright window, as when the mode closes.
         lyricsPageOpenBeforeMotionMode = lyricsPageOpen && isLandscapeLayout();
     }
@@ -12933,7 +12934,10 @@ public class BaseLyricsActivity extends Activity implements
             return;
         }
         pendingOpenLyricsPageFromIntent = false;
-        if (!isInitialSetupComplete()) {
+        // Without Spotify the shortcut leads to its setup, but the lyrics of a searched song come back.
+        boolean allowed = restoringLyricsPage ? isSetupFinished() : isInitialSetupComplete();
+        restoringLyricsPage = false;
+        if (!allowed) {
             return;
         }
         handler.postDelayed(() -> {
