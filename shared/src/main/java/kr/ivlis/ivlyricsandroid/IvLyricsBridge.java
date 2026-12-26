@@ -914,7 +914,7 @@ public final class IvLyricsBridge {
                 ai.loadSupplements(track, base, snapshot, sourceLanguage, false, new AiCallback(request, requestBase));
             }
             if (snapshot.culturalAnnotationsEnabled) {
-                ai.loadCulturalAnnotations(track, base, snapshot, sourceLanguage, false, new AiCallback(request, requestBase));
+                ai.loadCulturalAnnotations(track, base, snapshot.forResearch(), sourceLanguage, false, new AiCallback(request, requestBase));
             }
             if (snapshot.japaneseFuriganaEnabled && "ja".equals(sourceLanguage)) {
                 furigana.loadFurigana(track, base, false, new FuriganaRepository.Callback() {

@@ -360,12 +360,13 @@ public final class SupplementLoadingRegression {
             void loadSupplements(TrackSnapshot track, LyricsResult base, AiLyricsSettings.Snapshot settings, String source,
                     boolean clearCache, AiCallback callback) { requests++; }
             void loadCulturalAnnotations(TrackSnapshot track, LyricsResult base, AiLyricsSettings.Snapshot settings, String source,
-                    boolean clearCache, AiCallback callback) { }
+                    boolean clearCache, AiCallback callback) { explainer = settings.provider.id; }
         }
         private static final class Furigana {
             void loadFurigana(TrackSnapshot track, LyricsResult base, boolean clearCache, FuriganaRepository.Callback callback) { }
         }
         int requests;
+        String explainer = "";
         boolean pronunciationLoading, translationLoading;
         AiLyricsRepository.TranslationRows translationRows;
         final SettingsHolder settings;
@@ -422,6 +423,19 @@ public final class SupplementLoadingRegression {
         check(new Page(settings, "ko", SONG.subList(0, 1)).state().equals("1 generating pronunciation"), "pronunciation alone still loads");
         check(new Card(settings, "ko", SONG.subList(0, 1)).state().equals("1 pronunciation"), "in a card too");
         check(new Page(settings, "ko", SONG).state().equals("1 generating pronunciation translation"), "both load in a mixed song");
+
+        // The key belongs to a provider that was never chosen for research, as after opening only its page.
+        AiLyricsSettings.ProviderProfile profile = AiLyricsSettings.ProviderProfile.defaults(AiLyricsSettings.aiProviderById("chatgpt"));
+        put(profile, "apiKeys", "synthetic-key");
+        put(profile, "model", "synthetic-model");
+        for (String none : List.of("apiKeys", "model", "baseUrl", "pollinationsAccessToken")) put(settings, none, "");
+        put(settings, "provider", AiLyricsSettings.aiProviderById("gemini"));
+        put(settings, "providerProfiles", Map.of("chatgpt", profile));
+        put(settings, "aiProviderOrder", List.of("gemini", "chatgpt"));
+        put(settings, "aiProviderEnabled", Map.of("gemini", true, "chatgpt", true));
+        check(new Card(settings, "ko", SONG).explainer.isEmpty(), "a card explains nothing while explanations are off");
+        put(settings, "culturalAnnotationsEnabled", true);
+        check(new Card(settings, "ko", SONG).explainer.equals("chatgpt"), "a card asks the provider that is ready, as the page does");
     }
 
     private static StreamConnection streamConnection;
