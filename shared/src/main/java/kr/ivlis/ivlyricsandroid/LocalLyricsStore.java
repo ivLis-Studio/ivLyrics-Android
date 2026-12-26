@@ -24,7 +24,8 @@ final class LocalLyricsStore {
     /** Far beyond any song. A file within the size limit can hold half a million lines, and all of them are measured. */
     static final int MAX_LINES = 20_000;
     private static final Pattern TIMESTAMP = Pattern.compile("\\[(\\d{1,6}):([0-5]?\\d)(?:[.,](\\d{1,3}))?\\]");
-    private static final Pattern OFFSET = Pattern.compile("(?im)^\\s*\\[offset:([+-]?\\d{1,9})\\]\\s*$");
+    // Spaces of its own line alone: with \s, every blank line would look through all that follow.
+    private static final Pattern OFFSET = Pattern.compile("(?im)^[^\\S\\r\\n]*\\[offset:([+-]?\\d{1,9})\\][^\\S\\r\\n]*$");
     private static final Pattern METADATA = Pattern.compile("(?i)^\\[(?:ar|al|ti|au|length|by|offset|re|ve):.*\\]$");
     private static final Map<SharedPreferences, Map<String, Long>> EDIT_GENERATIONS = new WeakHashMap<>();
     private final SharedPreferences prefs;

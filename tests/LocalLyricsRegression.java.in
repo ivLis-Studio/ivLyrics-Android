@@ -64,6 +64,10 @@ public final class LocalLyricsRegression {
         for (String text : List.of("", " \n", "[ti:Song]\n[ar:Artist]", "[00:01]\n[00:02] ")) rejects(() -> LocalLyricsStore.parse(text, 0));
         check(LocalLyricsStore.parse("[00:01]A\n".repeat(20_000), 0).lines.size() == 20_000);
         check(LocalLyricsStore.parse("[00:01][00:31][01:02]Chorus\n".repeat(100), 0).lines.size() == 300);
+        check(LocalLyricsStore.parse("Hello\n \t[offset:-500] \r\n[00:01]A", 0).lines.get(0).startTimeMs == 500);
+        long started = System.nanoTime();
+        rejects(() -> LocalLyricsStore.parse("\n".repeat(200_000), 0));
+        check(System.nanoTime() - started < 3_000_000_000L);
         for (String text : List.of("[00:01]A\n".repeat(20_001), "A\n".repeat(20_001), "[00:01]".repeat(300) + "A".repeat(4_000))) {
             rejects(() -> LocalLyricsStore.parse(text, 0));
         }
