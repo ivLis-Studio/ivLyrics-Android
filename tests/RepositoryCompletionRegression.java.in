@@ -601,6 +601,53 @@ public final class RepositoryCompletionRegression {
         }
     }
 
+    /** Local AI drops the song it translates for the next request, so a skipped one must not ask after the one playing. */
+    private static void skippedSongsLeaveLocalAiAlone() throws Exception {
+        AiLyricsRepository repository = new AiLyricsRepository();
+        heldAnswers = new Semaphore(0);
+        started.clear();
+        LocalAiProvider.received.clear();
+        LocalAiProvider.engine = (rows, listener) -> rows.stream().map(row -> "T:" + row).toList();
+        try {
+            Map<String, Observer> observers = new LinkedHashMap<>();
+            for (String song : List.of("A", "B", "C", "D")) {
+                TrackSnapshot track = new TrackSnapshot(song, "Artist", "Album", "com.spotify.music",
+                        "spotify:track:" + song.repeat(22), "", 10000, 1000, 1000, 1, true, null, "");
+                LyricsResult lyrics = new LyricsResult(List.of(line(1000, "Song " + song + " one"), line(4000, "Song " + song + " two")),
+                        "fixture", "base", false);
+                Observer observer = new Observer();
+                observers.put(song, observer);
+                repository.loadSupplements(track, lyrics, settings(true, "ko", "local-ai", "chatgpt"), "en", false, observer.callback());
+                // Three slow pronunciations keep every thread busy, so C's translation is still waiting when D begins.
+                if (observers.size() <= 3) awaitStarted(observers.size());
+                if (observers.size() <= 2) awaitLocalAi(observers.size());
+            }
+            heldAnswers.release(2);
+            awaitLocalAi(3);
+            heldAnswers.release(100);
+            for (Observer observer : observers.values()) await(observer);
+            check(localAiSongs().equals(List.of("A", "B", "D")), "Local AI stays with the song playing: " + localAiSongs());
+            check(observers.get("D").errors == 0 && observers.get("D").completed > 0, "which is translated");
+            check(observers.get("C").errors == 1, "and the skipped song asks nobody else");
+        } finally {
+            heldAnswers = null;
+            repository.shutdown();
+            Handler.drain();
+        }
+    }
+
+    private static List<String> localAiSongs() {
+        synchronized (LocalAiProvider.received) {
+            return LocalAiProvider.received.stream().map(rows -> rows.get(0).substring(5, 6)).toList();
+        }
+    }
+
+    private static void awaitLocalAi(int count) throws Exception {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        while (LocalAiProvider.received.size() < count && System.nanoTime() < deadline) Thread.sleep(2);
+        check(LocalAiProvider.received.size() >= count, count + " songs reached Local AI: " + localAiSongs());
+    }
+
     /** A wrong split of the pronunciation has to disappear with the rest of the song's cache. */
     @SuppressWarnings("unchecked")
     private static void clearedPronunciationTiming() throws Exception {
@@ -644,6 +691,7 @@ public final class RepositoryCompletionRegression {
         foreignWordsInKoreanSongs();
         clearedPronunciationTiming();
         newestSongFirst();
+        skippedSongsLeaveLocalAiAlone();
         System.out.println("Repository completion regression passed: " + assertions + " assertions");
     }
 }

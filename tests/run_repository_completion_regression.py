@@ -35,18 +35,19 @@ fixture.write_text((ROOT / "tests/RepositoryCompletionRegression.java.in").read_
 local_ai = work / "LocalAiProvider.java"
 local_ai.write_text('''package kr.ivlis.ivlyricsandroid;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 /** Local AI without its engine: the regression decides which rows arrive and in which order. */
 final class LocalAiProvider {
     interface Engine { List<String> translate(List<String> rows, LocalAiTranslator.LineListener listener) throws Exception; }
-    static final List<List<String>> received = new ArrayList<>();
+    static final List<List<String>> received = Collections.synchronizedList(new ArrayList<>());
     static Engine engine;
     static List<String> translate(android.content.Context context, AiLyricsSettings.Snapshot settings, List<String> rows,
             String targetLanguage, LocalAiTranslator.LineListener listener) throws Exception {
         received.add(rows);
         return engine.translate(rows, listener);
     }
-    static boolean isSuperseded(Throwable error) { return false; }
+    static boolean isSuperseded(Throwable error) { return error instanceof LocalAiRuntime.SupersededException; }
     static String userMessage(Throwable error, String uiLang) { return String.valueOf(error.getMessage()); }
 }
 ''')

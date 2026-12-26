@@ -2279,6 +2279,12 @@ final class AiLyricsRepository {
         executor.execute(new SongTask(song, order, work));
     }
 
+    private boolean isNewestSong(String trackKey) {
+        synchronized (songTaskLock) {
+            return trackKey.equals(newestSongKey);
+        }
+    }
+
     /**
      * AI work of one song. A skipped song's requests still run and are cached, but the song now playing
      * goes first instead of waiting for all of them. Work without a song has the user waiting for it.
@@ -2489,6 +2495,9 @@ final class AiLyricsRepository {
                             reportSupplementProvider(trackKey, callback, false, provider.label);
                             values = translateDeepL(rows, targetLang, profile, true);
                         } else if (provider.localModel) {
+                            // The engine drops what it is translating for each new request. A skipped song's turn
+                            // can come late and must not take the engine from the song now playing.
+                            if (!isNewestSong(trackKey)) throw new LocalAiRuntime.SupersededException();
                             session.setProvider(false, provider.label);
                             reportSupplementProvider(trackKey, callback, false, provider.label);
                             log.write("translation attempt: provider=" + provider.label);
