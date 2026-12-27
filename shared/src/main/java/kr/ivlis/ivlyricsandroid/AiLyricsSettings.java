@@ -206,7 +206,8 @@ final class AiLyricsSettings implements SharedPreferences.OnSharedPreferenceChan
                     "Google AI Studio API 사용",
                     "https://generativelanguage.googleapis.com/v1beta",
                     "gemini-2.5-flash",
-                    "https://aistudio.google.com/apikey"
+                    "https://aistudio.google.com/apikey",
+                    "gemini-3.5-flash-lite"
             ),
             new Provider(
                     "chatgpt",
@@ -214,7 +215,8 @@ final class AiLyricsSettings implements SharedPreferences.OnSharedPreferenceChan
                     "OpenAI 호환 API 지원",
                     "https://api.openai.com/v1",
                     "gpt-4o-mini",
-                    "https://platform.openai.com/api-keys"
+                    "https://platform.openai.com/api-keys",
+                    "gpt-6-luna"
             ),
             new Provider(
                     "claude",
@@ -222,7 +224,8 @@ final class AiLyricsSettings implements SharedPreferences.OnSharedPreferenceChan
                     "Claude Messages API 사용",
                     "https://api.anthropic.com/v1",
                     "claude-sonnet-4-20250514",
-                    "https://console.anthropic.com/settings/keys"
+                    "https://console.anthropic.com/settings/keys",
+                    "claude-sonnet-5-6"
             ),
             new Provider(
                     "openrouter",
@@ -230,7 +233,8 @@ final class AiLyricsSettings implements SharedPreferences.OnSharedPreferenceChan
                     "여러 AI 모델 라우팅",
                     "https://openrouter.ai/api/v1",
                     "anthropic/claude-3.5-sonnet",
-                    "https://openrouter.ai/keys"
+                    "https://openrouter.ai/keys",
+                    "~anthropic/claude-sonnet-latest"
             ),
             new Provider(
                     "groq",
@@ -238,7 +242,8 @@ final class AiLyricsSettings implements SharedPreferences.OnSharedPreferenceChan
                     "빠른 OpenAI 호환 추론",
                     "https://api.groq.com/openai/v1",
                     "llama-3.3-70b-versatile",
-                    "https://console.groq.com/keys"
+                    "https://console.groq.com/keys",
+                    "openai/gpt-oss-120b"
             ),
             new Provider(
                     "paxsenix",
@@ -827,10 +832,13 @@ final class AiLyricsSettings implements SharedPreferences.OnSharedPreferenceChan
     ) {
         Provider provider = providerById(providerId);
         ProviderProfile previous = loadProviderProfiles().get(provider.id);
+        // The form shows the successor of the default model. Saving the form keeps the default.
+        boolean keepsDefault = previous != null && provider.isDefaultModel(previous.model, baseUrl)
+                && model != null && model.trim().equals(provider.requestModel(previous.model, baseUrl));
         ProviderProfile profile = new ProviderProfile(
                 apiKeys,
                 baseUrl == null || baseUrl.trim().isEmpty() ? provider.defaultBaseUrl : baseUrl,
-                model,
+                keepsDefault ? previous.model : model,
                 maxTokens,
                 temperature,
                 previous == null ? Collections.emptyList() : previous.openAIConnections
@@ -2069,7 +2077,13 @@ final class AiLyricsSettings implements SharedPreferences.OnSharedPreferenceChan
         final String label;
         final String description;
         final String defaultBaseUrl;
+        /**
+         * Saved until the user chooses another model. The keys of every cached translation hold
+         * this name, so it stays when the provider retires the model.
+         */
         final String defaultModel;
+        /** What the default model stands for since the provider retired it, or empty. */
+        final String successor;
         final String apiKeyUrl;
         final boolean keyless;
         final boolean defaultEnabled;
@@ -2092,8 +2106,23 @@ final class AiLyricsSettings implements SharedPreferences.OnSharedPreferenceChan
         /** Plain line pronunciation: an AI provider, or Pronunciation Lab. */
         boolean canPronounce() { return fullAi() || pronunciationOnly; }
 
+        /** The model a request asks for. Another server may still serve one of the same name. */
+        String requestModel(String saved, String baseUrl) {
+            return !successor.isEmpty() && isDefaultModel(saved, baseUrl) ? successor : saved;
+        }
+
+        boolean isDefaultModel(String saved, String baseUrl) {
+            String address = baseUrl == null ? "" : baseUrl.trim().replaceFirst("/+$", "");
+            return (address.isEmpty() || address.equals(defaultBaseUrl)) && saved != null && saved.trim().equals(defaultModel);
+        }
+
         Provider(String id, String label, String description, String defaultBaseUrl, String defaultModel, String apiKeyUrl) {
-            this(id, label, description, defaultBaseUrl, defaultModel, apiKeyUrl, false, false);
+            this(id, label, description, defaultBaseUrl, defaultModel, apiKeyUrl, "");
+        }
+
+        Provider(String id, String label, String description, String defaultBaseUrl, String defaultModel, String apiKeyUrl,
+                 String successor) {
+            this(id, label, description, defaultBaseUrl, defaultModel, apiKeyUrl, successor, false, false, false, false);
         }
 
         Provider(
@@ -2135,11 +2164,28 @@ final class AiLyricsSettings implements SharedPreferences.OnSharedPreferenceChan
                 boolean localModel,
                 boolean pronunciationOnly
         ) {
+            this(id, label, description, defaultBaseUrl, defaultModel, apiKeyUrl, "", keyless, defaultEnabled, localModel, pronunciationOnly);
+        }
+
+        private Provider(
+                String id,
+                String label,
+                String description,
+                String defaultBaseUrl,
+                String defaultModel,
+                String apiKeyUrl,
+                String successor,
+                boolean keyless,
+                boolean defaultEnabled,
+                boolean localModel,
+                boolean pronunciationOnly
+        ) {
             this.id = id;
             this.label = label;
             this.description = description;
             this.defaultBaseUrl = defaultBaseUrl;
             this.defaultModel = defaultModel;
+            this.successor = successor;
             this.apiKeyUrl = apiKeyUrl;
             this.keyless = keyless;
             this.defaultEnabled = defaultEnabled;
@@ -2798,6 +2844,16 @@ final class AiLyricsSettings implements SharedPreferences.OnSharedPreferenceChan
                     localAiIdleMinutes,
                     syncedPronunciationEnabled
             );
+        }
+
+        /** model as the provider knows it today. The keys of saved results hold model itself. */
+        String requestModel() {
+            return provider == null ? model : provider.requestModel(model, baseUrl);
+        }
+
+        /** The app chose the model, so it may also choose how long that one thinks. */
+        boolean usesDefaultModel() {
+            return provider != null && provider.isDefaultModel(model, baseUrl);
         }
 
         List<Snapshot> openAIConnectionSnapshots() {

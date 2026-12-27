@@ -43,6 +43,8 @@ class AiLyricsSettings {
     static class Provider {
         final String id, defaultBaseUrl, defaultModel;
         Provider(String value) { id=value; defaultBaseUrl="https://"+value+".test/v1"; defaultModel="primary"; }
+        String requestModel(String saved, String baseUrl) { return saved; }
+        boolean isDefaultModel(String saved, String baseUrl) { return false; }
     }
     static class SharedPreferences {
         final Map<String,Object> values = new HashMap<>();

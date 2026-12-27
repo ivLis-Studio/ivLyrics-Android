@@ -67,6 +67,9 @@ public final class OpenAIRequestParamsRegression {
                 this.baseUrl = baseUrl;
                 this.model = model;
             }
+
+            String requestModel() { return model; }
+            boolean usesDefaultModel() { return "default-model".equals(model); }
         }
     }
 
@@ -356,8 +359,25 @@ public final class OpenAIRequestParamsRegression {
                 && !responses.optBoolean("store", true) && responses.optString("input").equals("fixture"), "Responses web search options retained");
         check(sendsTemperature(repository.openAiResponsesBody("fixture", settings("chatgpt", "gpt-4.1"))),
                 "Responses body keeps temperature for gpt-4.1");
-        JSONObject claude = repository.claudeBody("fixture", settings("claude", "claude-opus-5-5"));
-        check(sendsTemperature(claude) && claude.optInt("max_tokens") == 4096, "Claude body unchanged");
+        for (String model : List.of("claude-3-5-sonnet-20241022", "claude-3-haiku-20240307", "claude-sonnet-4-20250514",
+                "claude-opus-4-1-20250805", "claude-sonnet-4-5", "claude-haiku-4-5-20251001", "claude-opus-4-6", "anthropic/claude-sonnet-4.6")) {
+            JSONObject claude = repository.claudeBody("fixture", settings("claude", model));
+            check(sendsTemperature(claude) && claude.optInt("max_tokens") == 4096 && !claude.has("output_config"), model + " takes a temperature");
+        }
+        for (String model : List.of("claude-opus-4-7", "claude-sonnet-5", "claude-opus-5-5", "claude-sonnet-5-6", "claude-fable-5-2", "my-model")) {
+            JSONObject claude = repository.claudeBody("fixture", settings("claude", model));
+            check(omitsSampling(claude) && claude.optInt("max_tokens") == 4096 && !claude.has("output_config"), model + " rejects a temperature");
+        }
+        check(repository.claudeBody("fixture", settings("claude", "default-model")).getJSONObject("output_config")
+                .getString("effort").equals("low"), "the default Claude model thinks briefly");
+        for (String provider : List.of("chatgpt", "openrouter", "groq", "pollinations", "paxsenix")) {
+            boolean thinks = !provider.equals("pollinations") && !provider.equals("paxsenix");
+            check(repository.openAiCompatibleBody("fixture", settings(provider, "default-model")).optString("reasoning_effort")
+                    .equals(thinks ? "low" : ""), provider + " default model");
+            check(!repository.openAiCompatibleBody("fixture", settings(provider, "chosen-model")).has("reasoning_effort")
+                    && !repository.openAiCompatibleBody("fixture", settings(provider, "default-model"), "search-model").has("reasoning_effort"),
+                    provider + " leaves other models alone");
+        }
 
         JSONObject sampled = new JSONObject().put("temperature", 0.3).put("max_tokens", 10);
         check(openAiParameterAdjustmentFor("HTTP 400: " + TEMPERATURE_UNSUPPORTED, sampled) == OPENAI_OMIT_SAMPLING,

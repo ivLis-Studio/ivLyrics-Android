@@ -7309,7 +7309,7 @@ public class BaseLyricsActivity extends Activity implements
         AiLyricsSettings.Snapshot snapshot = aiLyricsSettings.snapshot();
         List<SettingsKit.Option> options = new ArrayList<>();
         for (AiLyricsSettings.Snapshot ready : snapshot.researchSnapshots()) {
-            options.add(new SettingsKit.Option(ready.provider.id, ready.provider.label, ready.model));
+            options.add(new SettingsKit.Option(ready.provider.id, ready.provider.label, ready.requestModel()));
         }
         showSettingsChoiceSheet(researchKinds(), null, options, snapshot.forResearch().provider.id, id -> {
             aiLyricsSettings.setProvider(id);
@@ -7419,7 +7419,7 @@ public class BaseLyricsActivity extends Activity implements
                 AiLyricsSettings.Snapshot current = openProviderSnapshot();
                 if (!current.provider.id.equals(tested.provider.id)
                         || !textOf(apiKeysInput).equals(tested.apiKeys)
-                        || !textOf(modelInput).equals(tested.model)
+                        || !textOf(modelInput).equals(tested.requestModel())
                         || !textOf(baseUrlInput).equals(tested.baseUrl)
                         || !java.util.Objects.equals(current.pollinationsAccessToken, tested.pollinationsAccessToken)) return;
                 showSavedToast(ui(error == null ? "pollinations.status_valid" : "pollinations.status_invalid")
@@ -13175,7 +13175,7 @@ public class BaseLyricsActivity extends Activity implements
             apiKeysInput.setText(open.apiKeys);
         }
         if (modelInput != null) {
-            modelInput.setText(open.model);
+            modelInput.setText(open.requestModel());
         }
         if (baseUrlInput != null) {
             baseUrlInput.setText(open.baseUrl);

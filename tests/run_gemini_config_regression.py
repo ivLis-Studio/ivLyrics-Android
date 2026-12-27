@@ -13,6 +13,7 @@ public class GeminiConfigRegression {
     static class AiLyricsSettings {
         static class Snapshot {
             String model;
+            String requestModel() { return model; }
             int maxTokens = 32768;
             float temperature = 1;
         }
@@ -26,12 +27,15 @@ public class GeminiConfigRegression {
         var settings = new AiLyricsSettings.Snapshot();
         for (String model : new String[]{"gemini-3.1-flash-lite", "models/gemini-3.5-flash-lite", "gemini-3.5-flash-lite-preview",
                 "gemini-3-pro-preview", "gemini-3.7-flash", "gemini-2.5-flash", "gemini-2.5-flash-lite",
-                "gemini-2.5-pro", "gemini-2.0-flash", "gemma-3-27b-it"}) {
+                "gemini-2.5-pro", "gemini-2.0-flash", "gemma-3-27b-it",
+                "gemini-4-neon", "gemini-4-carbon", "gemini-helium", "gemini-flash-latest"}) {
             settings.model = model;
             JSONObject body = builder.geminiBody("fixture", settings);
             JSONObject config = body.getJSONObject("generationConfig");
             JSONObject thinking = config.optJSONObject("thinkingConfig");
-            if (model.contains("gemini-3")) {
+            boolean named = java.util.List.of("gemini-4-neon", "gemini-4-carbon", "gemini-helium", "gemini-flash-latest").contains(model);
+            check(config.has("temperature") == !(named || model.contains("gemini-3.5") || model.contains("gemini-3.7")), model + " temperature");
+            if (model.contains("gemini-3") || named) {
                 check(!thinking.has("thinkingBudget"), model + " must not send a zero budget");
                 check(thinking.getString("thinkingLevel").equals(model.contains("flash-lite") ? "minimal" : "low"), model);
             } else if (model.startsWith("gemini-2.5-flash")) {
@@ -43,7 +47,7 @@ public class GeminiConfigRegression {
             check(builder.geminiBody("research", settings, 65536).getJSONObject("generationConfig").getInt("maxOutputTokens") == 65536, "research override retained");
             check(body.getJSONArray("contents").getJSONObject(0).getJSONArray("parts").getJSONObject(0).getString("text").equals("fixture"), "prompt retained");
         }
-        System.out.println("Gemini request regression passed (10 model variants, normal and research bodies)");
+        System.out.println("Gemini request regression passed (14 model variants, normal and research bodies)");
     }
 }
 '''

@@ -1563,7 +1563,7 @@ final class AiLyricsRepository {
                                 log.write("metadata translation skipped: provider=" + provider.label + " is not fully configured");
                                 continue;
                             }
-                            log.write("ai metadata attempt: provider=" + provider.label + " / model=" + providerSettings.model);
+                            log.write("ai metadata attempt: provider=" + provider.label + " / model=" + providerSettings.requestModel());
                             translation = withOpenAIConnections(providerSettings, null, connection -> {
                                 String raw = callProviderRaw(buildMetadataTranslationPrompt(title, artist, targetLang), connection);
                                 return parseMetadataTranslation(raw, title, artist, sourceLang, targetLang);
@@ -1657,7 +1657,7 @@ final class AiLyricsRepository {
         }
 
         emitLog(trackKey, callback, "ai tmi: provider=" + settings.provider.label
-                + " / model=" + settings.model
+                + " / model=" + settings.requestModel()
                 + " / target=" + targetLang);
 
         executeForSong(trackKey, () -> {
@@ -2423,7 +2423,7 @@ final class AiLyricsRepository {
                             values = pronunciationLabLines(requests, sourceLang, pronunciationLang, settings.pronunciationNotation);
                         } else {
                             log.write("ai pronunciation attempt: provider=" + label
-                                    + " / model=" + providerSettings.model);
+                                    + " / model=" + providerSettings.requestModel());
                             values = loadSupplementValuesStreamFirst(
                                     prompt,
                                     providerSettings,
@@ -2526,7 +2526,7 @@ final class AiLyricsRepository {
                             session.setProvider(false, provider.label);
                             reportSupplementProvider(trackKey, callback, false, provider.label);
                             log.write("ai translation stream request: provider=" + provider.label
-                                    + " / model=" + providerSettings.model + " / lines=" + rows.size());
+                                    + " / model=" + providerSettings.requestModel() + " / lines=" + rows.size());
                             values = loadSupplementValuesStreamFirst(
                                     prompt,
                                     providerSettings,
@@ -3205,7 +3205,7 @@ final class AiLyricsRepository {
             int maxTokens
     ) throws Exception {
         String endpoint = trimRight(settings.baseUrl, "/")
-                + "/models/" + urlPath(settings.model)
+                + "/models/" + urlPath(settings.requestModel())
                 + ":streamGenerateContent?alt=sse&key=" + urlQuery(apiKey);
         JSONObject body = geminiBody(prompt, settings, maxTokens);
         if (webSearch) body.put("tools", new JSONArray().put(new JSONObject().put("google_search", new JSONObject())));
@@ -3236,7 +3236,7 @@ final class AiLyricsRepository {
 
     private String callGemini(String prompt, AiLyricsSettings.Snapshot settings, String apiKey) throws Exception {
         String endpoint = trimRight(settings.baseUrl, "/")
-                + "/models/" + urlPath(settings.model)
+                + "/models/" + urlPath(settings.requestModel())
                 + ":generateContent?key=" + urlQuery(apiKey);
         JSONObject body = geminiBody(prompt, settings);
 
@@ -3280,9 +3280,13 @@ final class AiLyricsRepository {
         body.put("contents", contents);
         JSONObject config = new JSONObject();
         config.put("maxOutputTokens", maxTokens);
-        config.put("temperature", settings.temperature);
-        String model = settings.model.replaceFirst("^models/", "").toLowerCase(java.util.Locale.ROOT);
-        if (model.matches("^gemini-3[.-].*")) {
+        String model = settings.requestModel().replaceFirst("^models/", "").toLowerCase(java.util.Locale.ROOT);
+        // Gemini 3.5 and later no longer take a temperature.
+        if (!model.startsWith("gemini-") || model.matches("^gemini-(?:[12]\\.|3-|3\\.[0-4]\\b).*")) {
+            config.put("temperature", settings.temperature);
+        }
+        // Later generations have names (gemini-helium) or think at length by default (gemini-4-neon).
+        if (model.matches("^gemini-(?:3[.-]|[4-9]|[a-z]).*")) {
             boolean supportsMinimal = model.matches("^gemini-3\\.(1|5)-flash-lite($|-.*)");
             config.put("thinkingConfig", new JSONObject().put("thinkingLevel", supportsMinimal ? "minimal" : "low"));
         } else if (model.matches("^gemini-2\\.5-flash($|-.*)")) {
@@ -3321,7 +3325,10 @@ final class AiLyricsRepository {
     ) throws Exception {
         String endpoint = trimRight(settings.baseUrl, "/") + "/messages";
         JSONObject body = claudeBody(prompt, settings, maxTokens);
-        if (webSearch) body.put("tools", new JSONArray().put(claudeWebSearchTool(settings.model)));
+        if (webSearch) {
+            body.put("tools", new JSONArray().put(claudeWebSearchTool(settings.requestModel())));
+            body.remove("output_config");
+        }
         body.put("stream", true);
         Map<String, String> headers = claudeHeaders(apiKey);
         return postJsonSse(endpoint, body, headers, (eventName, data) -> {
@@ -3385,15 +3392,28 @@ final class AiLyricsRepository {
 
     private JSONObject claudeBody(String prompt, AiLyricsSettings.Snapshot settings, int maxTokens) throws JSONException {
         JSONObject body = new JSONObject();
-        body.put("model", settings.model);
+        String model = settings.requestModel();
+        body.put("model", model);
         body.put("max_tokens", maxTokens);
-        body.put("temperature", settings.temperature);
+        if (claudeTakesTemperature(model)) {
+            body.put("temperature", Math.min(1f, settings.temperature));
+        }
+        // The default model always thinks first. A little is enough for lyrics and shows them sooner.
+        if (settings.usesDefaultModel()) {
+            body.put("output_config", new JSONObject().put("effort", "low"));
+        }
         JSONArray messages = new JSONArray();
         messages.put(new JSONObject()
                 .put("role", "user")
                 .put("content", prompt));
         body.put("messages", messages);
         return body;
+    }
+
+    /** Claude 4.7 and later answer a temperature with HTTP 400. */
+    static boolean claudeTakesTemperature(String model) {
+        return model != null && model.toLowerCase(Locale.ROOT)
+                .matches("(?:.*/)?claude-(?:[0-3].*|instant.*|[a-z]+-4(?:[.-][0-6](?:-.*)?|-20\\d{6})?)");
     }
 
     private Map<String, String> claudeHeaders(String apiKey) {
@@ -3437,9 +3457,12 @@ final class AiLyricsRepository {
         body.remove("max_completion_tokens");
         body.put(researchTokenField(settings.provider.id), maxTokens);
         applyOpenAiResearchOptions(body, settings.provider.id, webSearch);
+        if (webSearch) {
+            body.remove("reasoning_effort");
+        }
         if ("groq".equals(settings.provider.id)
-                && settings.model != null
-                && settings.model.matches("(?i)^groq/compound(?:-mini)?$")) {
+                && settings.requestModel() != null
+                && settings.requestModel().matches("(?i)^groq/compound(?:-mini)?$")) {
             body.put("compound_custom", new JSONObject().put("tools", new JSONObject()
                     .put("enabled_tools", new JSONArray().put("code_interpreter"))));
         }
@@ -3539,7 +3562,7 @@ final class AiLyricsRepository {
     // its Agent API (PerplexityAgentApi). The OpenAI parameter fallback still applies, so a
     // served model that rejects temperature is resent once without it.
     private String callPerplexityAgent(String prompt, AiLyricsSettings.Snapshot settings, String apiKey) throws Exception {
-        JSONObject body = PerplexityAgentApi.requestBody(prompt, settings.model, settings.maxTokens,
+        JSONObject body = PerplexityAgentApi.requestBody(prompt, settings.requestModel(), settings.maxTokens,
                 settings.temperature, false, false);
         String raw = PerplexityAgentApi.responseText(new JSONObject(postOpenAiJson(settings,
                 PerplexityAgentApi.agentEndpoint(settings.baseUrl), body, openAiCompatibleHeaders(settings, apiKey))));
@@ -3557,7 +3580,7 @@ final class AiLyricsRepository {
             boolean webSearch,
             int maxTokens
     ) throws Exception {
-        JSONObject body = PerplexityAgentApi.requestBody(prompt, settings.model, maxTokens,
+        JSONObject body = PerplexityAgentApi.requestBody(prompt, settings.requestModel(), maxTokens,
                 settings.temperature, true, webSearch);
         PerplexityAgentApi.StreamState stream = new PerplexityAgentApi.StreamState();
         String raw = postOpenAiJsonSse(settings, PerplexityAgentApi.agentEndpoint(settings.baseUrl), body,
@@ -3570,11 +3593,11 @@ final class AiLyricsRepository {
 
     private JSONObject openAiResponsesBody(String prompt, AiLyricsSettings.Snapshot settings) throws JSONException {
         JSONObject body = new JSONObject()
-                .put("model", settings.model)
+                .put("model", settings.requestModel())
                 .put("input", prompt)
                 .put("max_output_tokens", settings.maxTokens);
         // Reasoning models reject sampling parameters; other models keep the configured temperature.
-        if (!isOpenAiReasoningModel(settings.model)) {
+        if (!isOpenAiReasoningModel(settings.requestModel())) {
             body.put("temperature", settings.temperature);
         }
         return body
@@ -3687,7 +3710,7 @@ final class AiLyricsRepository {
     }
 
     private JSONObject openAiCompatibleBody(String prompt, AiLyricsSettings.Snapshot settings) throws JSONException {
-        return openAiCompatibleBody(prompt, settings, settings.model);
+        return openAiCompatibleBody(prompt, settings, settings.requestModel());
     }
 
     private JSONObject openAiCompatibleBody(
@@ -3706,6 +3729,12 @@ final class AiLyricsRepository {
         // Reasoning models reject sampling parameters; other models keep the configured temperature.
         if (!isOpenAiReasoningModel(model)) {
             body.put("temperature", settings.temperature);
+        }
+        // The default models of these providers think first. A little is enough for lyrics and shows them sooner.
+        if (settings.usesDefaultModel() && model.equals(settings.requestModel())
+                && ("chatgpt".equals(settings.provider.id) || "openrouter".equals(settings.provider.id)
+                || "groq".equals(settings.provider.id))) {
+            body.put("reasoning_effort", "low");
         }
         return body;
     }
@@ -3861,7 +3890,7 @@ final class AiLyricsRepository {
         int fallback = Math.max(configured, "gemini".equals(providerId)
                 ? DEFAULT_GEMINI_RESEARCH_MAX_TOKENS
                 : DEFAULT_RESEARCH_MAX_TOKENS);
-        String cacheKey = providerId + "|" + trimRight(settings.baseUrl, "/") + "|" + settings.model;
+        String cacheKey = providerId + "|" + trimRight(settings.baseUrl, "/") + "|" + settings.requestModel();
         Integer cached = researchModelLimitCache.get(cacheKey);
         if (cached != null && cached > 0) return cached;
 
@@ -3878,7 +3907,7 @@ final class AiLyricsRepository {
                 headers.putAll(openAiCompatibleHeaders(settings, apiKey));
             }
             JSONObject response = new JSONObject(getText(endpoint, headers));
-            int advertised = advertisedResearchTokenLimit(providerId, settings.model, response);
+            int advertised = advertisedResearchTokenLimit(providerId, settings.requestModel(), response);
             if (advertised > 0) resolved = advertised;
         } catch (Exception ignored) {
             // Model metadata is optional. A missing field, incompatible custom

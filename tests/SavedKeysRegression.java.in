@@ -60,6 +60,35 @@ public final class SavedKeysRegression {
         check(restarted.snapshot() == recovered && retry.getLong(restarted) == 0L, "a complete snapshot is kept");
     }
 
+    /** Providers retire models. The saved name of a default stays, since the key of every cached translation holds it. */
+    static void retiredDefaultModels() throws Exception {
+        Context context = new Context();
+        AiLyricsSettings settings = new AiLyricsSettings(context);
+        String cached = settings.snapshot().cacheKey();
+        String[][] models = {
+                {"gemini", "gemini-2.5-flash", "gemini-3.5-flash-lite"}, {"chatgpt", "gpt-4o-mini", "gpt-6-luna"},
+                {"claude", "claude-sonnet-4-20250514", "claude-sonnet-5-6"},
+                {"openrouter", "anthropic/claude-3.5-sonnet", "~anthropic/claude-sonnet-latest"},
+                {"groq", "llama-3.3-70b-versatile", "openai/gpt-oss-120b"}, {"perplexity", "perplexity/sonar", "perplexity/sonar"},
+                {"pollinations", "openai", "openai"}};
+        for (String[] model : models) {
+            AiLyricsSettings.Snapshot untouched = settings.snapshot().forProvider(model[0]);
+            check(untouched.model.equals(model[1]) && cached.contains(":model=" + model[1] + ":"), model[0] + " keeps the saved name");
+            check(untouched.requestModel().equals(model[2]) && untouched.usesDefaultModel(), model[0] + " asks for " + model[2]);
+            settings.setProviderProfile(model[0], "", untouched.baseUrl + "/", untouched.requestModel(), 16000, .3f);
+            settings.setProviderProfile(model[0], "", untouched.baseUrl, untouched.requestModel(), 16000, .3f);
+            check(settings.snapshot().cacheKey().equals(cached), model[0] + ": saving the form as it is shown changes nothing");
+        }
+        settings.setProviderProfile("chatgpt", "", "https://proxy.test/v1", "gpt-6-luna", 16000, .3f);
+        AiLyricsSettings.Snapshot proxy = settings.snapshot().forProvider("chatgpt");
+        check(proxy.requestModel().equals("gpt-6-luna") && !proxy.usesDefaultModel(), "another server is asked for the model that the form showed");
+        settings.setProviderProfile("chatgpt", "", "https://proxy.test/v1", "gpt-4o-mini", 16000, .3f);
+        check(settings.snapshot().forProvider("chatgpt").requestModel().equals("gpt-4o-mini"), "another server may still serve a retired model");
+        settings.setProviderProfile("chatgpt", "", "", "gpt-6.2-sol", 16000, .3f);
+        AiLyricsSettings.Snapshot chosen = settings.snapshot().forProvider("chatgpt");
+        check(chosen.requestModel().equals("gpt-6.2-sol") && !chosen.usesDefaultModel(), "a chosen model is asked as it is");
+    }
+
     /** Damaged data and a lost keystore key stay unreadable, and a new key can be saved over them. */
     static void unreadableKeys() throws Exception {
         Context context = new Context();
@@ -155,6 +184,7 @@ public final class SavedKeysRegression {
 
     public static void main(String[] args) throws Exception {
         Security.addProvider(new Keystore());
+        retiredDefaultModels();
         busyKeystore();
         unreadableKeys();
         otherInstances();
