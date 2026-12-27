@@ -487,13 +487,17 @@ final class LyricsRepository {
                         postLyricsIfCurrent(requestGeneration, callback, key, finalCached);
                     }
                 }
-                LyricsResult missing = reusableCached == null ? MISSING_LYRICS.find(key) : null;
-                if (missing != null
-                        && missing.selectionPolicyKey.equals(missingLyricsKey(track, providerSettings))
-                        && (track.isrc.isEmpty() || track.isrc.equals(missing.isrc))) {
-                    log.write("no lyrics: every source answered recently");
+                MissingLyrics.Answer missing = reusableCached == null ? MISSING_LYRICS.find(key) : null;
+                if (missing != null && !(missing.result.selectionPolicyKey.equals(missingLyricsKey(track, providerSettings))
+                        && (track.isrc.isEmpty() || track.isrc.equals(missing.result.isrc)))) {
+                    missing = null;
+                }
+                Set<String> answered = new LinkedHashSet<>();
+                for (LyricsProviderSettings.ProviderConfig config : providerSettings.enabledProviders()) answered.add(config.provider.id);
+                if (missing != null && missing.providers.containsAll(answered)) {
+                    log.write("no lyrics: every provider answered recently");
                     LyricsResult nothing = LyricsResult.empty(ui("repo.lyrics_not_found"))
-                            .withMetadata(missing.isrc, missing.spotifyTrackId);
+                            .withMetadata(missing.result.isrc, missing.result.spotifyTrackId);
                     postLyricsIfCurrent(requestGeneration, callback, key, nothing);
                     requestSpotifyArtwork(track, nothing, key, callback, request);
                     return;
@@ -506,7 +510,8 @@ final class LyricsRepository {
                         requestGeneration,
                         callback,
                         log,
-                        reusableCached
+                        reusableCached,
+                        missing == null ? Collections.emptySet() : missing.providers
                 ));
                 request.throwIfCancelled();
                 if (requestGeneration != providerPolicyGeneration.get()) {
@@ -522,7 +527,11 @@ final class LyricsRepository {
                     log.write("unison cache: skipped to match provider policy");
                 }
                 if (result.lines.isEmpty() && !result.isrc.isEmpty()) {
-                    MISSING_LYRICS.remember(key, result.withSelection("", missingLyricsKey(track, providerSettings)));
+                    answered.removeAll(request.failedProviders());
+                    if (missing != null) answered.addAll(missing.providers);
+                    if (!answered.isEmpty()) {
+                        MISSING_LYRICS.remember(key, result.withSelection("", missingLyricsKey(track, providerSettings)), answered, missing);
+                    }
                 }
                 LyricsResult cachedPresentation = withoutCachedContributorIdentities(reusableCached);
                 if (shouldPublishRevalidatedLyrics(cachedPresentation, result)) {
@@ -814,7 +823,8 @@ final class LyricsRepository {
             long requestGeneration,
             Callback callback,
             LogSink log,
-            LyricsResult cachedBase
+            LyricsResult cachedBase,
+            Set<String> withoutLyrics
     ) throws Exception {
         boolean hasCachedIsrc = cachedBase != null && !cachedBase.isrc.isEmpty();
         log.write(embeddedSpotify
@@ -920,7 +930,8 @@ final class LyricsRepository {
                         trackKey,
                         requestGeneration,
                         callback,
-                        log
+                        log,
+                        withoutLyrics
                 );
             }
             if (LyricsProviderSelectionPlan.canApplyIvLyricsSyncToCachedResult(cachedBase, providerSettings)) {
@@ -973,10 +984,12 @@ final class LyricsRepository {
                 trackKey,
                 requestGeneration,
                 callback,
-                log
+                log,
+                withoutLyrics
         );
     }
 
+    /** Leaves out the providers that are known to be without lyrics for this song. */
     private LyricsResult selectLyricsProvider(
             TrackSnapshot track,
             String isrc,
@@ -985,7 +998,8 @@ final class LyricsRepository {
             String trackKey,
             long requestGeneration,
             Callback callback,
-            LogSink log
+            LogSink log,
+            Set<String> withoutLyrics
     ) {
         LyricsProviderSettings.Snapshot settings = lyricsProviderSettings.snapshotForTrack(trackKey);
         Set<String> syncDataProviders = availableSyncDataProviders(isrc, log);
@@ -995,10 +1009,13 @@ final class LyricsRepository {
                 + " / opendb=" + syncDataProviders);
 
         Map<String, ProviderCandidate> attempts = new HashMap<>();
+        for (String providerId : withoutLyrics) attempts.put(providerId, null);
         // Lookups start in the configured order, three at a time; results are still taken in
         // that order, so a faster lower-priority source never replaces a higher one.
+        List<LyricsProviderSettings.ProviderConfig> concurrent = concurrentProviders(plan.providers);
+        concurrent.removeIf(config -> withoutLyrics.contains(config.provider.id));
         ProviderLookupWindow<ProviderCandidate> lookups = new ProviderLookupWindow<>(
-                concurrentProviders(plan.providers),
+                concurrent,
                 providerLookupExecutor,
                 MAX_CONCURRENT_PROVIDER_LOOKUPS,
                 () -> shutdown,
@@ -1031,12 +1048,7 @@ final class LyricsRepository {
         } finally {
             lookups.cancel();
         }
-        LyricsResult nothing = LyricsResult.empty(ui("repo.lyrics_not_found"));
-        RequestCancellation request = RequestCancellation.current();
-        // The recording is named only where every source answered, so that the next lookup can rely on it.
-        return request != null && !request.isIncomplete()
-                ? nothing.withMetadata(isrc, spotifyTrackId)
-                : nothing;
+        return LyricsResult.empty(ui("repo.lyrics_not_found")).withMetadata(isrc, spotifyTrackId);
     }
 
     private ProviderCandidate loadProviderOnce(
@@ -1074,7 +1086,8 @@ final class LyricsRepository {
         } catch (Exception error) {
             String message = error.getMessage() == null ? error.getClass().getSimpleName() : error.getMessage();
             log.write(config.provider.id + " error: " + message);
-            RequestCancellation.sourceFailed();
+            RequestCancellation request = RequestCancellation.current();
+            if (request != null) request.failedProviders().add(config.provider.id);
         }
         if (candidate == null && result != null && !result.lines.isEmpty()) {
             candidate = candidateFromResult(result);
@@ -3048,6 +3061,7 @@ final class LyricsRepository {
             publishSpotifyMetadata(metadataSink, selected);
             return attachSpotifyEnglishMetadata(token, selected, log);
         } catch (Exception error) {
+            RequestCancellation.sourceFailed();
             log.write("spotify search error: " + error.getMessage());
             return null;
         }

@@ -655,7 +655,7 @@ public final class LrclibPlaybackRegression {
         reset(); replies = url -> new Reply(404, "");
         settings.setTypeFirst(false); settings.setPreferSyncDataProvider(false);
         for (var provider : LyricsProviderSettings.PROVIDERS) settings.setProviderEnabled(provider.id, List.of("lrclib", "unison").contains(provider.id));
-        call(repo, "selectLyricsProvider", SONG, "", "", null, SONG.stableKey(), 0L, null, log);
+        call(repo, "selectLyricsProvider", SONG, "", "", null, SONG.stableKey(), 0L, null, log, Set.of());
         // Unison is looked up beside LRCLIB; LRCLIB's own fallback still runs completely, in order.
         List<String> lrclib = order().stream().filter(value -> !value.startsWith("unison.boidu.dev:")).toList();
         check(lrclib.size() == 10 && lrclib.get(9).startsWith("lrclib.net:")

@@ -57,7 +57,8 @@ public final class OpenDbRegression {
         public InputStream getErrorStream() { return new ByteArrayInputStream(new byte[0]); }
         public InputStream getInputStream() {
             String path = getURL().getPath();
-            String text = getURL().getHost().equals(failingHost) ? "<html>" : files.getOrDefault(path, "<html>");
+            String text = !getURL().getHost().equals(failingHost) ? files.getOrDefault(path, "<html>")
+                    : failingStatus == 201 ? "{\"error\":\"busy\"}" : "<html>";
             return new ByteArrayInputStream(text.getBytes(StandardCharsets.UTF_8)) {
                 /** Android's HTTP streams stop on disconnect and on a thread interrupt. */
                 @Override public int read(byte[] target, int offset, int length) {
@@ -304,14 +305,17 @@ public final class OpenDbRegression {
     static LyricsRepository embedded(SharedPreferences index, Map<String, Object> settings) throws Exception {
         LyricsRepository repo = repository(index);
         publish("{\"items\":{}}", List.of(), change("", ""));
-        // Mirrors that failed in the last run rest for a minute.
-        Field mirrors = LyricsPlusLyricsProvider.class.getDeclaredField("MIRROR_UNAVAILABLE_UNTIL");
-        mirrors.setAccessible(true);
-        ((Map<?, ?>) mirrors.get(null)).clear();
+        wakeMirrors();
         put(field(repo, "lyricsProviderSettings"), "preferences", java.lang.reflect.Proxy.newProxyInstance(
                 SharedPreferences.class.getClassLoader(), new Class<?>[]{SharedPreferences.class},
                 (proxy, method, args) -> settings.getOrDefault((String) args[0], args[1])));
         return repo;
+    }
+    /** Mirrors of LyricsPlus that failed rest for a minute. */
+    static void wakeMirrors() throws Exception {
+        Field mirrors = LyricsPlusLyricsProvider.class.getDeclaredField("MIRROR_UNAVAILABLE_UNTIL");
+        mirrors.setAccessible(true);
+        ((Map<?, ?>) mirrors.get(null)).clear();
     }
     static Object field(Object target, String name) throws Exception {
         Field field = target.getClass().getDeclaredField(name); field.setAccessible(true); return field.get(target);
@@ -400,8 +404,9 @@ public final class OpenDbRegression {
         page.shutdown();
 
         for (String source : sources) {
-            // 200 comes with a page instead of an answer, as from a proxy.
-            for (int status : new int[]{500, 403, 302, 0, 200}) {
+            // 200 comes with a page instead of an answer, as from a proxy, and 201 with another form of answer.
+            for (int status : new int[]{500, 403, 302, 0, 200, 201}) {
+                if (status == 201 && source.equals("ivlis.kr")) continue; // The index can be any object.
                 index = prefs();
                 card = embedded(index, settings);
                 page = embedded(index, settings);
@@ -410,8 +415,12 @@ public final class OpenDbRegression {
                 failingHost = source;
                 lookUp(card, song);
                 failingHost = "";
-                check(!lookUp(page, song).isEmpty(), "a song is looked up again after " + source + " failed with " + status);
-                if (unavailableMinutes(index) > 0) check(!lookUp(card, song).isEmpty(), "and while the sync index pauses after its failure");
+                wakeMirrors();
+                Set<String> again = lookUp(page, song);
+                check(!again.isEmpty(), "a song is looked up again after " + source + " failed with " + status);
+                check(again.size() == 1 || Collections.disjoint(again, Set.of("lrclib.net", "lrc.red", "unison.boidu.dev")),
+                        "but only at the provider that failed, not at " + again.size() + " servers");
+                check(lookUp(card, song).isEmpty() == (unavailableMinutes(index) == 0), "and once more only while the sync index pauses after its failure");
                 card.shutdown();
                 page.shutdown();
             }
@@ -423,6 +432,19 @@ public final class OpenDbRegression {
         lookUp(card, song);
         check(count("/lyrics/sync-data?") > 0 && !lookUp(card, song).isEmpty(), "and after its community sync could not be read");
         card.shutdown();
+
+        // lrc.red knows the song and has no lyrics for it, a damaged file, or an unreadable record.
+        String record = "{\"isrc\":\"USAAA2600001\",\"title\":\"Song\"}";
+        for (String[] answer : new String[][]{{record, null}, {record, "<tt>"}, {"<html>", null}}) {
+            card = embedded(prefs(), settings);
+            card.forgetMissingLyrics(song.stableKey());
+            files.put("/s/USAAA2600001.json", answer[0]);
+            if (answer[1] != null) files.put("/s/USAAA2600001.ttml", answer[1]);
+            lookUp(card, song);
+            boolean answered = answer[0].equals(record) && answer[1] == null;
+            check(lookUp(card, song).equals(answered ? Set.of() : Set.of("lrc.red")), "lrc.red " + (answered ? "has answered" : "is asked again"));
+            card.shutdown();
+        }
 
         IvLyricsBridge.embedded = false;
         card = embedded(prefs(), settings);

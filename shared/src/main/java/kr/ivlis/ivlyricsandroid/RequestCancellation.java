@@ -1,6 +1,7 @@
 package kr.ivlis.ivlyricsandroid;
 
 import java.net.HttpURLConnection;
+import java.util.Collections;
 import java.util.HashSet;
 import java.util.Set;
 import java.util.concurrent.CancellationException;
@@ -10,6 +11,8 @@ import java.util.concurrent.Executors;
 /** Request-scoped cancellation shared by all synchronous provider adapters. */
 final class RequestCancellation {
     private static final ThreadLocal<RequestCancellation> CURRENT = new ThreadLocal<>();
+    /** The provider whose lookup runs on this thread. LRCLIB is looked up on the thread of the request itself. */
+    private static final ThreadLocal<String> PROVIDER = ThreadLocal.withInitial(() -> "lrclib");
     private static final Executor DISCONNECT = Executors.newFixedThreadPool(2, runnable -> {
         Thread thread = new Thread(runnable, "ivlyrics-http-cancel");
         thread.setDaemon(true);
@@ -17,14 +20,15 @@ final class RequestCancellation {
     });
     private final Set<HttpURLConnection> connections = new HashSet<>();
     private volatile boolean cancelled;
-    private volatile boolean incomplete;
+    private final Set<String> failedProviders = Collections.synchronizedSet(new HashSet<>());
 
     static RequestCancellation current() { return CURRENT.get(); }
     boolean isCancelled() { return cancelled; }
-    /** Whether a source failed to answer. Finding nothing then does not mean that there is nothing. */
-    boolean isIncomplete() { return incomplete; }
+    /** Providers with a source that failed to answer. Finding nothing there does not mean that there is nothing. */
+    Set<String> failedProviders() { return failedProviders; }
+    boolean isIncomplete() { return !failedProviders.isEmpty(); }
     static void sourceFailed() { sourceFailed(CURRENT.get()); }
-    static void sourceFailed(RequestCancellation request) { if (request != null) request.incomplete = true; }
+    static void sourceFailed(RequestCancellation request) { if (request != null) request.failedProviders.add(PROVIDER.get()); }
     void throwIfCancelled() { if (cancelled) throw new CancellationException(); }
     static void check() { RequestCancellation request = CURRENT.get(); if (request != null) request.throwIfCancelled(); }
 
@@ -42,12 +46,13 @@ final class RequestCancellation {
         finally { if (previous == null) CURRENT.remove(); else CURRENT.set(previous); }
     }
 
-    /** Runs work on another thread as part of this request, so cancelling it also stops that work. */
-    <T> T call(java.util.concurrent.Callable<T> work) throws Exception {
+    /** Runs a provider's lookup on another thread as part of this request, so cancelling it also stops that lookup. */
+    <T> T call(String provider, java.util.concurrent.Callable<T> lookup) throws Exception {
         RequestCancellation previous = CURRENT.get();
         CURRENT.set(this);
-        try { throwIfCancelled(); return work.call(); }
-        finally { if (previous == null) CURRENT.remove(); else CURRENT.set(previous); }
+        PROVIDER.set(provider);
+        try { throwIfCancelled(); return lookup.call(); }
+        finally { PROVIDER.remove(); if (previous == null) CURRENT.remove(); else CURRENT.set(previous); }
     }
 
     void cancel() {

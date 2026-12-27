@@ -89,7 +89,7 @@ final class ProviderLookupWindow<T> {
         waiting.remove(config);
         future = executor.submit(() -> request == null
                 ? lookup.load(config)
-                : request.call(() -> lookup.load(config)));
+                : request.call(config.provider.id, () -> lookup.load(config)));
         started.put(config.provider.id, future);
         return future;
     }

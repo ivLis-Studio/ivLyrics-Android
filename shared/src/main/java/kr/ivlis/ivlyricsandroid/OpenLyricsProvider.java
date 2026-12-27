@@ -197,6 +197,8 @@ final class OpenLyricsProvider {
             JSONObject metadata = body.optJSONObject("server-a".equals(source) ? "metadata" : "track");
             String returned = metadata == null ? "" : TrackSnapshot.normalizeIsrc(metadata.optString("isrc", ""));
             if (!returned.isEmpty() && !returned.equals(normalized)) return null;
+            boolean known = "server-a".equals(source) ? !body.isNull("primary") || !body.isNull("tracks") : !body.isNull("lines") || !body.isNull("plain");
+            if (body.has("error") || !known) RequestCancellation.sourceFailed();
             return parseOpenResponse(body, source, durationMs, normalized, trackId);
         } catch (Exception ignored) { return null; }
     }
@@ -322,17 +324,20 @@ final class OpenLyricsProvider {
                     + "?id=" + encode(match.candidate.id)
                     + "&word=" + detailed
                     + "&v=2";
-            HttpResult response = get(lyricsUrl);
-            Object body = parseJson(response.body);
-            if (response.status >= 200 && response.status < 300 && body instanceof JSONObject) {
-                JSONObject payload = (JSONObject) body;
-                JSONArray lyrics = payload.optJSONArray("lyrics");
-                if (lyrics != null && lyrics.length() > 0) {
-                    return new Candidate("structured_api", payload, match.score);
-                }
-            }
+            JSONObject payload = fetchLyricsPayload(lyricsUrl);
+            if (payload != null) return new Candidate("structured_api", payload, match.score);
         }
         return null;
+    }
+
+    /** The lyrics of a song that was found, or null without any. Another form of answer leaves open whether there are some. */
+    private static JSONObject fetchLyricsPayload(String url) throws Exception {
+        HttpResult response = get(url);
+        if (response.status < 200 || response.status >= 300) return null;
+        Object body = parseJson(response.body);
+        JSONArray lyrics = body instanceof JSONObject ? ((JSONObject) body).optJSONArray("lyrics") : null;
+        if (lyrics == null) RequestCancellation.sourceFailed();
+        return lyrics == null || lyrics.length() == 0 ? null : (JSONObject) body;
     }
 
     private static Candidate fetchCatalogCandidate(TrackSnapshot track) throws Exception {
@@ -364,13 +369,8 @@ final class OpenLyricsProvider {
         if (match == null) return null;
 
         String lyricsUrl = CATALOG_LYRICS_URL + "?id=" + encode(match.candidate.id) + "&v=2";
-        HttpResult response = get(lyricsUrl);
-        Object body = parseJson(response.body);
-        if (response.status < 200 || response.status >= 300 || !(body instanceof JSONObject)) return null;
-        JSONObject payload = (JSONObject) body;
-        JSONArray lyrics = payload.optJSONArray("lyrics");
-        if (lyrics == null || lyrics.length() == 0) return null;
-        return new Candidate("catalog_api", payload, match.score);
+        JSONObject payload = fetchLyricsPayload(lyricsUrl);
+        return payload == null ? null : new Candidate("catalog_api", payload, match.score);
     }
 
     static Variants parsePayloadVariants(

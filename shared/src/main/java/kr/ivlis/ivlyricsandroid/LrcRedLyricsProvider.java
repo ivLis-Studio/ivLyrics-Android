@@ -102,6 +102,8 @@ final class LrcRedLyricsProvider {
                 if (record != null && (!record.optString("title", "").isEmpty() || !record.optString("isrc", "").isEmpty())) {
                     recordIsrc = firstNonEmpty(normalizeIsrc(record.optString("isrc", "")), resolvedIsrc);
                     logger.write("lrc.red: ISRC match " + recordIsrc);
+                } else if (response.ok()) {
+                    RequestCancellation.sourceFailed();
                 }
             } catch (CancellationException | SocketTimeoutException | HttpStatusException stop) {
                 throw stop;
@@ -147,12 +149,16 @@ final class LrcRedLyricsProvider {
         UnisonLyricsProvider.ParsedLyrics parsed = null;
         try {
             HttpResult ttml = get(API_BASE + "/s/" + urlEncode(recordIsrc) + ".ttml");
-            if (!ttml.ok()) throw new IllegalStateException("TTML fetch failed (" + ttml.status + ")");
-            parsed = UnisonLyricsProvider.parseTtmlLyrics(ttml.body, track.durationMs);
-            if (parsed.lines.isEmpty()) parsed = null;
+            if (ttml.ok()) {
+                parsed = UnisonLyricsProvider.parseTtmlLyrics(ttml.body, track.durationMs);
+                if (parsed.lines.isEmpty()) parsed = null;
+            } else {
+                logger.write("lrc.red: TTML unavailable, trying LRC: " + ttml.status);
+            }
         } catch (CancellationException | SocketTimeoutException | HttpStatusException stop) {
             throw stop;
         } catch (Exception ttmlError) {
+            RequestCancellation.sourceFailed();
             logger.write("lrc.red: TTML unavailable, trying LRC: " + ttmlError.getMessage());
         }
         if (parsed == null) {
@@ -165,6 +171,7 @@ final class LrcRedLyricsProvider {
             } catch (CancellationException | SocketTimeoutException | HttpStatusException stop) {
                 throw stop;
             } catch (Exception lrcError) {
+                RequestCancellation.sourceFailed();
                 logger.write("lrc.red: LRC unavailable: " + lrcError.getMessage());
             }
         }

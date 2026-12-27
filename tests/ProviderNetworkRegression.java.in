@@ -184,7 +184,7 @@ public final class ProviderNetworkRegression {
                 RequestCancellation request = new RequestCancellation();
                 AtomicReference<LyricsResult> result = new AtomicReference<>();
                 Future<?> lyrics = lyricsWorker.submit(() -> request.run(() -> {
-                    try { result.set((LyricsResult) call(repo, "loadLyricsBlocking", SONG, SONG.stableKey(), 0L, callback, log, cached)); }
+                    try { result.set((LyricsResult) call(repo, "loadLyricsBlocking", SONG, SONG.stableKey(), 0L, callback, log, cached, Set.of())); }
                     catch (Exception error) { throw new RuntimeException(error); }
                 }));
                 check(BitmapFactory.entered.await(1, TimeUnit.SECONDS), "artwork decode started");
