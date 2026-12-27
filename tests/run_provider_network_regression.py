@@ -49,7 +49,7 @@ for name, source in stubs.items():
 fixture = work / "ProviderNetworkRegression.java"
 fixture.write_text((ROOT / "tests/ProviderNetworkRegression.java.in").read_text())
 files += [SHARED / name for name in (
-    "LyricsRepository.java", "LyricsPlusLyricsProvider.java", "RequestCancellation.java", "LatestLyricsRequest.java",
+    "LyricsRepository.java", "MissingLyrics.java", "LyricsPlusLyricsProvider.java", "RequestCancellation.java", "LatestLyricsRequest.java",
     "LyricsResult.java", "LyricsLine.java", "TrackSnapshot.java", "LyricsProviderSettings.java",
     "LocalLyricsStore.java", "LocalLyricsI18n.java", "LyricsSearchI18n.java", "LrcRedWordSync.java", "ProviderLookupWindow.java",
 )]

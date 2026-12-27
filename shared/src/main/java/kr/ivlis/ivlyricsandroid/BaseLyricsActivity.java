@@ -13762,7 +13762,7 @@ public class BaseLyricsActivity extends Activity implements
             return;
         }
         showCurrentTrackReloadLoading(snapshot);
-        lyricsRepository.forgetMissingLyrics();
+        lyricsRepository.forgetMissingLyrics(snapshot.stableKey());
         currentLyricsKey = "";
         resetWordSyncState();
         currentArtworkKey = "";

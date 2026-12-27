@@ -76,7 +76,6 @@ final class LyricsRepository {
     private static final long SPOTIFY_TOKEN_REFRESH_GRACE_MS = 30_000L;
     private static final long SYNC_DATA_SERVER_CACHE_BYPASS_MS = 30L * 1_000L;
     private static final long LYRICS_CACHE_MAX_AGE_MS = DiskCachePolicy.MAX_AGE_MS;
-    private static final long MISSING_LYRICS_MAX_AGE_MS = 5L * 60L * 1_000L;
     private static final long OPENDB_FRESH_MS = 6L * 60L * 60L * 1_000L;
     private static final long OPENDB_UNAVAILABLE_RETRY_MS = 5L * 60L * 1_000L;
     private static final int SPOTIFY_ARTWORK_CACHE_MAX_ENTRIES = 8;
@@ -123,11 +122,8 @@ final class LyricsRepository {
         }
     };
     private final EmbeddedTrackLookup embeddedTrackLookup = new EmbeddedTrackLookup();
-    /**
-     * The last song without lyrics, after an answer from every source. Inside Spotify the card and the page
-     * look up the same song in turns, each with a repository of its own.
-     */
-    private static volatile MemoryLyricsCacheEntry missingLyrics;
+    /** Inside Spotify the card and the page look up the same song in turns, each with a repository of its own. */
+    private static final MissingLyrics MISSING_LYRICS = new MissingLyrics();
     private final LocalLyricsStore localLyrics;
     private final Map<String, Bitmap> spotifyArtworkCache = new LinkedHashMap<String, Bitmap>(
             SPOTIFY_ARTWORK_CACHE_MAX_ENTRIES + 1,
@@ -315,7 +311,7 @@ final class LyricsRepository {
         if (key == null || key.trim().isEmpty() || result == null || result.lines.isEmpty()) {
             return;
         }
-        missingLyrics = null;
+        MISSING_LYRICS.forget(key);
         cache.put(key, new MemoryLyricsCacheEntry(
                 result,
                 System.currentTimeMillis()
@@ -355,13 +351,13 @@ final class LyricsRepository {
     }
 
     private synchronized void clearMemoryLyricsCache() {
-        missingLyrics = null;
+        MISSING_LYRICS.clear();
         cache.clear();
     }
 
-    /** The next lookup asks every source again. */
-    void forgetMissingLyrics() {
-        missingLyrics = null;
+    /** The next lookup of this song asks every source again. */
+    void forgetMissingLyrics(String trackKey) {
+        MISSING_LYRICS.forget(trackKey);
     }
 
     /** What a lookup depends on, apart from the ISRC, which Spotify may name later. */
@@ -491,14 +487,15 @@ final class LyricsRepository {
                         postLyricsIfCurrent(requestGeneration, callback, key, finalCached);
                     }
                 }
-                MemoryLyricsCacheEntry missing = missingLyrics;
-                long age = missing == null ? -1L : System.currentTimeMillis() - missing.savedAtMs;
-                if (embeddedSpotify && reusableCached == null && age >= 0L && age < MISSING_LYRICS_MAX_AGE_MS
-                        && missing.result.selectionPolicyKey.equals(missingLyricsKey(track, providerSettings))
-                        && (track.isrc.isEmpty() || track.isrc.equals(missing.result.isrc))) {
-                    log.write("no lyrics: every source answered a moment ago");
-                    postLyricsIfCurrent(requestGeneration, callback, key, LyricsResult.empty(ui("repo.lyrics_not_found"))
-                            .withMetadata(missing.result.isrc, missing.result.spotifyTrackId));
+                LyricsResult missing = reusableCached == null ? MISSING_LYRICS.find(key) : null;
+                if (missing != null
+                        && missing.selectionPolicyKey.equals(missingLyricsKey(track, providerSettings))
+                        && (track.isrc.isEmpty() || track.isrc.equals(missing.isrc))) {
+                    log.write("no lyrics: every source answered recently");
+                    LyricsResult nothing = LyricsResult.empty(ui("repo.lyrics_not_found"))
+                            .withMetadata(missing.isrc, missing.spotifyTrackId);
+                    postLyricsIfCurrent(requestGeneration, callback, key, nothing);
+                    requestSpotifyArtwork(track, nothing, key, callback, request);
                     return;
                 }
                 // Every surface and cache reads this copy. Its lines fold radicals and keep
@@ -525,8 +522,7 @@ final class LyricsRepository {
                     log.write("unison cache: skipped to match provider policy");
                 }
                 if (result.lines.isEmpty() && !result.isrc.isEmpty()) {
-                    missingLyrics = new MemoryLyricsCacheEntry(
-                            result.withSelection("", missingLyricsKey(track, providerSettings)), System.currentTimeMillis());
+                    MISSING_LYRICS.remember(key, result.withSelection("", missingLyricsKey(track, providerSettings)));
                 }
                 LyricsResult cachedPresentation = withoutCachedContributorIdentities(reusableCached);
                 if (shouldPublishRevalidatedLyrics(cachedPresentation, result)) {
@@ -612,6 +608,7 @@ final class LyricsRepository {
         }
         syncMetadataReportGeneration.incrementAndGet();
         removeMemoryCachedLyrics(key);
+        MISSING_LYRICS.forget(key);
         if (diskCache != null) {
             diskCache.remove(key);
         }
@@ -1037,7 +1034,7 @@ final class LyricsRepository {
         LyricsResult nothing = LyricsResult.empty(ui("repo.lyrics_not_found"));
         RequestCancellation request = RequestCancellation.current();
         // The recording is named only where every source answered, so that the next lookup can rely on it.
-        return embeddedSpotify && request != null && !request.isIncomplete()
+        return request != null && !request.isIncomplete()
                 ? nothing.withMetadata(isrc, spotifyTrackId)
                 : nothing;
     }
@@ -3146,6 +3143,8 @@ final class LyricsRepository {
             }
             return merged;
         } catch (Exception error) {
+            // LRCLIB is also searched with the English title.
+            RequestCancellation.sourceFailed();
             log.write("spotify english metadata error: " + error.getMessage());
             return match;
         }

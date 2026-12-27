@@ -357,10 +357,22 @@ public final class OpenDbRegression {
         check(!lookUp(card, song).isEmpty(), "other settings are a reason to look again");
         settings.put("enabled_unison", true);
         lookUp(card, song);
-        page.forgetMissingLyrics();
+        page.forgetMissingLyrics(song.stableKey());
         check(!lookUp(page, song).isEmpty(), "and so is a reload by hand");
-        call(card, "putMemoryCachedLyrics", "another song", new LyricsResult(List.of(new LyricsLine(0, 1000, "Hello", List.of())), "LRCLIB", "", false));
+        LyricsResult hello = new LyricsResult(List.of(new LyricsLine(0, 1000, "Hello", List.of())), "LRCLIB", "", false);
+        call(card, "putMemoryCachedLyrics", song.stableKey(), hello);
+        call(card, "removeMemoryCachedLyrics", song.stableKey());
         check(!lookUp(page, song).isEmpty(), "and lyrics that were found since");
+
+        // A playlist comes back to its songs without lyrics after others that have some.
+        TrackSnapshot next = new TrackSnapshot("Next", "Artist", "Album", "test", "spotify:track:0VjIjW4GlUZAMYd2vXMi3b", "USAAA2600003", 180000, 0, 1, 1f, false, null, "");
+        check(!lookUp(card, next).isEmpty(), "each song is looked up");
+        call(card, "putMemoryCachedLyrics", "another song", hello);
+        check(lookUp(card, song).isEmpty() && lookUp(page, next).isEmpty(), "and remembered while other songs play");
+        card.clearCacheForTrack(song.stableKey());
+        check(!lookUp(page, song).isEmpty() && lookUp(page, next).isEmpty(), "clearing the cache of one song looks up that song");
+        call(card, "clearMemoryLyricsCache");
+        check(!lookUp(page, song).isEmpty() && !lookUp(page, next).isEmpty(), "clearing the cache looks up every song");
 
         // Lyrics chosen by hand while the card was still looking, whose answer came last.
         lookUp(card, song);
@@ -375,9 +387,14 @@ public final class OpenDbRegression {
         for (java.io.File file : folder.listFiles()) deleteAll(file);
         folder.delete();
 
+        // Half an hour at first, then for as long as the song has been without lyrics, up to a day.
+        card.forgetMissingLyrics(song.stableKey());
         lookUp(card, song);
-        Object note = field(card, "missingLyrics");
-        put(note, "savedAtMs", System.currentTimeMillis() + 3_600_000L);
+        for (int[] step : new int[][]{{29, 0}, {2, 1}, {30, 0}, {2, 1}, {62, 0}, {2, 1}, {10 * 24 * 60, 1}, {23 * 60, 0}, {2 * 60, 1}}) {
+            letPass(step[0], card, song);
+            check(!lookUp(page, song).isEmpty() == (step[1] == 1), step[0] + " minutes later the song is " + (step[1] == 1 ? "looked up again" : "remembered"));
+        }
+        letPass(-60, card, song);
         check(!lookUp(page, song).isEmpty(), "an answer from before the clock was set back does not count");
         card.shutdown();
         page.shutdown();
@@ -388,7 +405,7 @@ public final class OpenDbRegression {
                 index = prefs();
                 card = embedded(index, settings);
                 page = embedded(index, settings);
-                card.forgetMissingLyrics();
+                card.forgetMissingLyrics(song.stableKey());
                 failingStatus = status;
                 failingHost = source;
                 lookUp(card, song);
@@ -401,7 +418,7 @@ public final class OpenDbRegression {
         }
         index = prefs();
         card = embedded(index, settings);
-        card.forgetMissingLyrics();
+        card.forgetMissingLyrics(song.stableKey());
         publish(LISTED, List.of(), change("", ""));
         lookUp(card, song);
         check(count("/lyrics/sync-data?") > 0 && !lookUp(card, song).isEmpty(), "and after its community sync could not be read");
@@ -409,9 +426,16 @@ public final class OpenDbRegression {
 
         IvLyricsBridge.embedded = false;
         card = embedded(prefs(), settings);
-        lookUp(card, song);
-        check(!lookUp(card, song).isEmpty(), "outside Spotify every lookup asks, as before");
+        card.forgetMissingLyrics(song.stableKey());
+        TrackSnapshot unnamed = song.withIsrc("");
+        check(!lookUp(card, unnamed).isEmpty() && !lookUp(card, unnamed).isEmpty(), "a song is looked up again while its ISRC is unknown");
+        check(!lookUp(card, song).isEmpty() && lookUp(card, song).isEmpty(), "the app of its own looks a song up once as well");
         card.shutdown();
+    }
+    /** Moves what is remembered of the song into the past. */
+    static void letPass(long minutes, LyricsRepository repo, TrackSnapshot song) throws Exception {
+        Object answer = ((Map<?, ?>) field(field(repo, "MISSING_LYRICS"), "songs")).get(song.stableKey());
+        for (String time : List.of("sinceMs", "askedAtMs")) put(answer, time, (long) field(answer, time) - minutes * MINUTE);
     }
     static LyricsDiskCache disk(java.io.File folder) throws Exception {
         Field unsafe = Class.forName("sun.misc.Unsafe").getDeclaredField("theUnsafe");

@@ -108,7 +108,7 @@ public final class LocalLyricsBridgeRegression {
         final Set<String> localLyrics = new HashSet<>();
         int invalidations, forgotten;
         void invalidateProviderSelection() { invalidations++; }
-        void forgetMissingLyrics() { forgotten++; }
+        void forgetMissingLyrics(String trackKey) { if (trackKey.equals("song")) forgotten++; }
         void loadLyrics(TrackSnapshot track, Callback callback) { requests.add(callback); }
         boolean hasLocalLyrics(TrackSnapshot track) { return localLyrics.contains(track.stableKey()); }
     }

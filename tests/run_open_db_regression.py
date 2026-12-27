@@ -31,7 +31,7 @@ for name, source in stubs.items():
 fixture = work / "OpenDbRegression.java"
 fixture.write_text((ROOT / "tests/OpenDbRegression.java.in").read_text())
 files += [SHARED / name for name in (
-    "LyricsRepository.java", "RequestCancellation.java", "LatestLyricsRequest.java", "LyricsResult.java", "LyricsLine.java",
+    "LyricsRepository.java", "MissingLyrics.java", "RequestCancellation.java", "LatestLyricsRequest.java", "LyricsResult.java", "LyricsLine.java",
     "TrackSnapshot.java", "LyricsProviderSettings.java", "LocalLyricsStore.java", "LocalLyricsI18n.java",
     "LyricsSearchI18n.java", "LrcRedWordSync.java", "ProviderLookupWindow.java",
     "OpenLyricsProvider.java", "LrcRedLyricsProvider.java", "EmbeddedTrackLookup.java",
