@@ -15,6 +15,9 @@ from pathlib import Path
 
 
 TEMPLATE_PATH = Path(".github/release-notes-template.md")
+# Notes written for one release, named after its tag. A release with many changes takes
+# the AI longer than its server keeps a request open.
+WRITTEN_NOTES_DIR = Path(".github/release-notes")
 
 
 def run_git(args, allow_fail=False):
@@ -438,6 +441,21 @@ def load_template():
     """).strip() + "\n"
 
 
+def written_release_content(tag):
+    path = WRITTEN_NOTES_DIR / f"{tag}.json"
+    if not path.is_file():
+        return {}
+    content = json.loads(path.read_text(encoding="utf-8"))
+    for language in ("ko", "en"):
+        notes = content.get(language) or {}
+        sections = notes.get("sections")
+        if not notes.get("summary") or not sections or not all(
+            section.get("title") and section.get("items") for section in sections
+        ):
+            raise RuntimeError(f"{path} needs a summary and sections with items in {language}.")
+    return content
+
+
 def markdown_sections(sections, fallback_title, fallback_text):
     rendered = []
     for section in sections:
@@ -447,6 +465,9 @@ def markdown_sections(sections, fallback_title, fallback_text):
             continue
         bullets = []
         for item in items:
+            if isinstance(item, str):
+                bullets.append(f"- {item.strip()}")
+                continue
             item_title = str(item.get("title") or "").strip()
             details = str(item.get("details") or "").strip()
             if item_title and details:
@@ -777,7 +798,7 @@ def main():
     version = read_gradle_version()
     assets = apk_assets(os.environ.get("APK_DIR", "release-apks"))
 
-    content = ai_release_content(
+    content = written_release_content(current_tag) or ai_release_content(
         current_tag, previous, version, commits, stat_text, assets
     )
     require_ai = os.environ.get("RELEASE_NOTES_REQUIRE_AI", "").strip().lower() in {"1", "true", "yes"}
