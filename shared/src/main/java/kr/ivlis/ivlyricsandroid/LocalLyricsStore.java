@@ -104,6 +104,7 @@ final class LocalLyricsStore {
     }
 
     static LyricsResult parse(String text, long durationMs) throws IOException {
+        // In an LRC file, a positive offset shows the lyrics earlier.
         long offset = 0;
         Matcher offsetMatcher = OFFSET.matcher(text);
         while (offsetMatcher.find()) offset = Long.parseLong(offsetMatcher.group(1));
@@ -120,7 +121,7 @@ final class LocalLyricsStore {
                 String fraction = stamps.group(3);
                 long millis = fraction == null ? 0 : Long.parseLong((fraction + "000").substring(0, 3));
                 times.add(Math.max(0, Long.parseLong(stamps.group(1)) * 60_000
-                        + Long.parseLong(stamps.group(2)) * 1000 + millis + offset));
+                        + Long.parseLong(stamps.group(2)) * 1000 + millis - offset));
                 end = stamps.end();
             }
             if (times.isEmpty()) {

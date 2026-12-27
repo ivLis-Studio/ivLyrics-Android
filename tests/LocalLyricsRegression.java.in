@@ -49,7 +49,7 @@ public final class LocalLyricsRegression {
         return store;
     }
     public static void main(String[] args) throws Exception {
-        String lrc = "[ar:Artist]\r\n[offset:-250]\r[00:20.50][00:01.5]안녕 🌈\n[00:10,001]World\n[00:10.001]번역";
+        String lrc = "[ar:Artist]\r\n[offset:+250]\r[00:20.50][00:01.5]안녕 🌈\n[00:10,001]World\n[00:10.001]번역";
         LyricsResult result = LocalLyricsStore.parse(lrc, 21000);
         check(result.providerId.equals("local") && result.syncType.equals("line"));
         check(result.lines.size() == 4);
@@ -58,13 +58,13 @@ public final class LocalLyricsRegression {
         check(result.lines.get(1).startTimeMs == 9751);
         check(result.lines.get(1).endTimeMs == 20250 && result.lines.get(2).endTimeMs == 20250);
         check(result.lines.get(3).endTimeMs == 21000);
-        check(LocalLyricsStore.parse("[offset:-5000]\n[00:01]A", 0).lines.get(0).startTimeMs == 0);
-        check(LocalLyricsStore.parse("[offset:1000]\n[00:01]A", 0).lines.get(0).startTimeMs == 2000);
+        check(LocalLyricsStore.parse("[offset:5000]\n[00:01]A", 0).lines.get(0).startTimeMs == 0);
+        check(LocalLyricsStore.parse("[offset:-1000]\n[00:01]A", 0).lines.get(0).startTimeMs == 2000);
         check(LocalLyricsStore.parse("[ti:Song]\nHello\rWorld", 0).lines.size() == 2);
         for (String text : List.of("", " \n", "[ti:Song]\n[ar:Artist]", "[00:01]\n[00:02] ")) rejects(() -> LocalLyricsStore.parse(text, 0));
         check(LocalLyricsStore.parse("[00:01]A\n".repeat(20_000), 0).lines.size() == 20_000);
         check(LocalLyricsStore.parse("[00:01][00:31][01:02]Chorus\n".repeat(100), 0).lines.size() == 300);
-        check(LocalLyricsStore.parse("Hello\n \t[offset:-500] \r\n[00:01]A", 0).lines.get(0).startTimeMs == 500);
+        check(LocalLyricsStore.parse("Hello\n \t[offset:500] \r\n[00:01]A", 0).lines.get(0).startTimeMs == 500);
         long started = System.nanoTime();
         rejects(() -> LocalLyricsStore.parse("\n".repeat(200_000), 0));
         check(System.nanoTime() - started < 3_000_000_000L);
